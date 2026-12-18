@@ -1,6 +1,16 @@
 # Harken prototype plan
 
-Status: Proposed plan, 2026-12-14. Planning only; no implementation or live-session testing authorized by this document.
+Status: Original proposed plan, 2026-12-14. Planning only; no implementation or live-session testing authorized by this document.
+
+Development 0.3.0 update: the original gates below describe the initial plan,
+not current setup instructions. Opt-in coordinated sending now forwards ordinary
+text/screenshots once to the same CLI even while working/running; the native CLI
+owns when to process them. There is no Harken prompt scheduler or queue UI.
+Commands/skills/model selection remain idle/done-only and blocked by earlier
+unconfirmed accepted input; `/compact` confirmation is unchanged. Strict atomic
+identity/draft safety remains unimplemented. See [current requirements](requirements.md),
+[submission limits](guarded-submission.md), and [migration](queue.md). Current
+0.3.x components are incompatible with the unchanged published 0.2.3 packages.
 
 ## Goal
 

@@ -6,7 +6,6 @@ const claudeProviderIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="20" h
 const controlPaths = {
   send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   pending: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
-  queue: '<path d="M4 6h12M4 12h8M4 18h8m5-3 3 3-3 3m-4-3h7"/>',
   model: '<rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
   handsfree: '<path d="M4 13v-1a8 8 0 0 1 16 0v1M4 12H3v6h4v-6H4m16 0h1v6h-4v-6h3M17 18v1a2 2 0 0 1-2 2h-3"/>',
   stop: '<path d="M4 10h4l5-4v12l-5-4H4zM17 9l5 6m0-6-5 6"/>',
@@ -28,18 +27,20 @@ const shortcutsDialog = document.createElement('dialog'); shortcutsDialog.id = '
 shortcutsDialog.innerHTML = '<div class="settings-header"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button type="button" id="shortcuts-close" aria-label="Close keyboard shortcuts" autofocus>Close</button></div><div class="settings-body"><p>Mod = Ctrl on Windows/Linux, Cmd on Mac.</p><table><thead><tr><th>Action</th><th>Shortcut</th></tr></thead><tbody id="shortcuts-list"></tbody></table><p>Chrome may reserve Mod+1..9 for browser tabs; use Alt+1..9. Mod+K is desktop-only. Ctrl+Tab switches recent threads in desktop; browsers reserve it for browser tabs. Use Alt+Q in either client. Hold Ctrl/Alt to cycle, Shift reverses, release to switch, Escape cancels.</p><h3>Hands-free voice commands</h3><p>Exact standalone utterances: "submit message", "discard", "stop listening". Voice commands require hands-free mode. Escape stops listening, not the coding agent.</p></div>';
 document.body.append(shortcutsDialog);
 const shortcutRows = [
+  ['Search active conversations', 'Mod+Shift+F'],
   ['Thread switcher', 'Mod+Shift+K'], ['Thread switcher (desktop)', 'Mod+K'],
   ['Thread switcher selection', 'Type a number or search, Up/Down, Enter'],
   ['Recent threads (desktop)', 'Ctrl+Tab / Ctrl+Shift+Tab'],
   ['Recent threads (browser/desktop)', 'Alt+Q / Alt+Shift+Q'],
   ['Recent thread selection', 'Hold modifier to cycle; release to switch; Escape cancels'],
   ['Numbered thread 1-9', 'Mod+1..9 or Alt+1..9'],
+  ['Numbered thread 10-19', 'Ctrl+Shift+0..9 (Cmd also on Mac); Alt+Shift+0..9 fallback'],
   ['Search sidebar (outside text fields)', '/'],
   ['Model picker', 'Mod+Shift+M'], ['Step provider in picker', 'Mod+Shift+Up/Down'],
   ['Provider list / search', 'Left / Right'], ['Move through providers', 'Up/Down'],
   ['Choose focused provider', 'Enter or Space'], ['Close picker/dialog', 'Escape'],
-  ['Send or queue (default)', 'Enter'], ['Newline', 'Shift+Enter'],
-  ['Send or queue (optional setting)', 'Mod+Enter'],
+  ['Send (default)', 'Enter'], ['Newline', 'Shift+Enter'],
+  ['Send (optional setting)', 'Mod+Enter'],
   ['Start/stop dictation', 'Mod+Shift+D'], ['Discard recording / stop hands-free', 'Escape'],
   ['Paste screenshot or text', 'Ctrl+V (Cmd+V on Mac)'],
   ['Resize focused sidebar divider', 'Left/Right; Home resets'],
@@ -85,7 +86,7 @@ const invoke = (command, args) => {
 let desktopConnected = false, connectedTarget = '';
 let connectionGeneration = 0;
 // Release identity of these bundled UI assets; checked against package metadata in tests.
-const UI_VERSION = '0.2.3', PROTOCOL_VERSION = 1;
+const UI_VERSION = '0.3.0', PROTOCOL_VERSION = 1;
 $('release-label').textContent = `Beta v${UI_VERSION}`;
 // Strict SemVer, including valid optional prerelease/build identifiers. Compare
 // canonical decimal components as strings to avoid numeric precision loss.
@@ -146,7 +147,7 @@ async function checkCompatibility() {
   compatibilityError = !compatibleVersion(version, protocol)
     ? `Harken Beta version mismatch: Web UI ${UI_VERSION} / protocol ${PROTOCOL_VERSION}; server ${version} / protocol ${protocol}. Install matching major.minor client/server releases with protocol 1 and reload. Sending and model changes are disabled.` : '';
   compatibilityChecked = true;
-  $('about-compatibility').textContent = compatibilityError || `Compatible ${versionLine(UI_VERSION)}.x / protocol ${PROTOCOL_VERSION}. Patch differences are informational; exact versions are shown above.`;
+  $('about-compatibility').textContent = compatibilityError;
   if (compatibilityError) throw new Error(compatibilityError);
 }
 let token = desktop ? '' : new URLSearchParams(location.hash.slice(1)).get('token') || '';
@@ -182,7 +183,7 @@ async function updateBrowserToken(event) {
   if (!/^[A-Za-z0-9_-]{1,1024}$/.test(candidate)) {
     status.textContent = 'Paste the token only, without spaces or the server URL.'; return;
   }
-  if (sending || queueBusy || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) {
+  if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) {
     status.textContent = 'Wait for the current action to finish before updating the token. Nothing retried.'; return;
   }
   browserTokenUpdating = true; $('web-token-connect').disabled = true;
@@ -196,7 +197,7 @@ async function updateBrowserToken(event) {
     const health = await response.json();
     if (health.status !== 'ok') throw new Error('Invalid server health response.');
     // Reuse the normal startup path so old requests cannot overwrite new state.
-    // Do not clear saved drafts, receipts or queue intent, and never replay them.
+    // Do not clear saved drafts or receipts, and never replay them.
     try { sessionStorage.setItem('harken.token', candidate); }
     catch { throw new Error('Tab storage is blocked. Allow session storage to update the token here.'); }
     location.reload();
@@ -284,14 +285,14 @@ function renderMarkdown(source) {
   }
   return fragment;
 }
-async function api(path) {
+async function api(path, signal) {
   if (desktop) {
     const generation = connectionGeneration;
     const value = await invoke('get_json', {path});
-    if (generation !== connectionGeneration) throw new Error('Connection changed.');
+    if (generation !== connectionGeneration || signal?.aborted) throw new Error('Connection changed or request canceled.');
     return value;
   }
-  const response = await fetch(path, {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', signal:AbortSignal.timeout(10000)});
+  const response = await fetch(path, {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)});
   const value = await response.json();
   if (!response.ok) {
     const error = new Error(value.error || 'Connection unavailable'); error.status = response.status; throw error;
@@ -304,6 +305,10 @@ $('messages').addEventListener('scroll', () => {
   followConversation = view.scrollHeight - view.scrollTop - view.clientHeight < 100;
 });
 $('notice').setAttribute('role', 'status');
+function setConnectionStatus(text, state = 'disconnected') {
+  $('connection').textContent = text;
+  $('connection').dataset.state = state;
+}
 function showConnectionNotice(state, text) {
   $('notice').dataset.connection = state;
   $('notice').textContent = text;
@@ -343,7 +348,7 @@ function updateActivity() {
   if (activityNode.parentElement !== $('messages')) $('messages').append(activityNode);
 }
 setInterval(updateActivity, 1000);
-let sendEnabled = false, sending = false;
+let sendEnabled = false, busySendEnabled = false, sending = false;
 const drafts = new Map(), submissions = new Map(), statusReady = new Set();
 const screenshotDrafts = new Map();
 let attachmentsEnabled = false, uploadingScreenshot = false;
@@ -404,47 +409,79 @@ function save(kind, id, value) {
 }
 // Local send failures are conversation notices, not delivery receipts or toasts.
 // Keep them per endpoint/thread, including across refreshes in this tab.
-const sendRejections = new Map();
-const rejectionNode = document.createElement('section');
-rejectionNode.id = 'send-rejections';
-rejectionNode.setAttribute('role', 'log');
-rejectionNode.setAttribute('aria-label', 'Not sent messages');
-let rejectionViewKey = null, rejectionViewEntries = null;
-function renderSendRejections() {
-  const key = scope() + ':' + selected;
+const sendRejections = new Map(), rejectionNodes = new Map();
+let rejectionViewKey = null;
+function rejectionEntries(id) {
+  const key = scope() + ':' + id;
   if (!sendRejections.has(key)) {
-    const stored = saved('sendRejections', selected, []);
-    sendRejections.set(key, Array.isArray(stored) ? stored.filter(text => typeof text === 'string').slice(-10) : []);
+    const stored = saved('sendRejections', id, []);
+    const afterId = [...(visibleHistory.get(key)?.keys() || [])].at(-1) || null;
+    // Old versions stored only text. Its original time is unrecoverable; assign
+    // a stable time once on migration, never again on each poll or reload.
+    const entries = (Array.isArray(stored) ? stored : []).flatMap(entry => {
+      if (typeof entry === 'string') return [{id:crypto.randomUUID(), text:entry, timestamp:new Date().toISOString(), afterId}];
+      return entry && typeof entry.id === 'string' && typeof entry.text === 'string' && typeof entry.timestamp === 'string' && Number.isFinite(Date.parse(entry.timestamp))
+        ? [{id:entry.id, text:entry.text, timestamp:entry.timestamp, afterId:typeof entry.afterId === 'string' ? entry.afterId : null}] : [];
+    }).slice(-10);
+    sendRejections.set(key, entries); save('sendRejections', id, entries);
   }
-  const entries = selected ? sendRejections.get(key) : [];
-  rejectionNode.hidden = !entries.length;
-  if (key !== rejectionViewKey || entries !== rejectionViewEntries) {
-    rejectionNode.replaceChildren();
-    for (const text of entries) {
-      const message = document.createElement('p'); message.className = 'send-rejection';
-      message.textContent = text; rejectionNode.append(message);
+  return sendRejections.get(key);
+}
+function renderSendRejections() {
+  const key = scope() + ':' + selected, view = $('messages');
+  const entries = selected ? rejectionEntries(selected) : [];
+  const keep = new Set(entries.map(entry => entry.id));
+  for (const [id, node] of rejectionNodes) if (key !== rejectionViewKey || !keep.has(id)) { node.remove(); rejectionNodes.delete(id); }
+  rejectionViewKey = key;
+  const timeline = [...view.children].filter(node => node.dataset.messageId);
+  const buckets = Array.from({length:timeline.length + 1}, () => []);
+  for (const entry of entries) {
+    const anchor = timeline.findIndex(node => node.dataset.messageId === entry.afterId);
+    // If retention removed the anchor and remaining records lack times,
+    // keep the older warning before them rather than pinning it to the end.
+    let position = anchor < 0 ? 0 : anchor + 1;
+    for (let index = anchor + 1; index < timeline.length; index++) {
+      const stamp = Date.parse(timeline[index].dataset.messageTimestamp);
+      if (!Number.isFinite(stamp)) continue;
+      if (stamp > Date.parse(entry.timestamp)) { position = index; break; }
+      position = index + 1;
     }
-    rejectionViewKey = key; rejectionViewEntries = entries;
+    let node = rejectionNodes.get(entry.id);
+    if (!node) {
+      node = document.createElement('div'); node.className = 'send-rejection'; node.setAttribute('role', 'status');
+      const text = document.createElement('span'); text.className = 'send-rejection-text'; text.textContent = entry.text;
+      const time = document.createElement('time'); time.dateTime = entry.timestamp;
+      const date = new Date(entry.timestamp);
+      time.textContent = date.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); time.title = date.toLocaleString();
+      node.append(text, time); rejectionNodes.set(entry.id, node);
+    }
+    buckets[position].push(node);
   }
-  if (!rejectionNode.hidden && rejectionNode.parentElement !== $('messages')) $('messages').append(rejectionNode);
+  // Insert individual notices between transcript records, not in a section
+  // repeatedly appended after all newer replies. Leave live receipts/activity last.
+  buckets.forEach((nodes, index) => {
+    let before = timeline[index] || (outgoingNode.parentElement === view ? outgoingNode : activityNode.parentElement === view ? activityNode : null);
+    for (const node of [...nodes].reverse()) {
+      if (node.parentElement !== view || node.nextSibling !== before) view.insertBefore(node, before);
+      before = node;
+    }
+  });
 }
 function showSendRejection(reason, id = selected) {
-  const key = scope() + ':' + id;
-  const stored = sendRejections.get(key) ?? saved('sendRejections', id, []);
-  const entries = Array.isArray(stored) ? stored.filter(text => typeof text === 'string').slice(-10) : [];
+  const key = scope() + ':' + id, entries = [...rejectionEntries(id)];
   const text = 'Not sent: ' + reason + ' Draft preserved.';
-  if (entries.at(-1) !== text) entries.push(text);
+  if (entries.at(-1)?.text !== text) entries.push({id:crypto.randomUUID(), text, timestamp:new Date().toISOString(), afterId:[...(visibleHistory.get(key)?.keys() || [])].at(-1) || null});
   sendRejections.set(key, entries.slice(-10));
   save('sendRejections', id, sendRejections.get(key));
   if (selected !== id) return;
   followConversation = true; composer();
-  rejectionNode.lastElementChild?.scrollIntoView({block:'nearest'});
+  rejectionNodes.get(entries.at(-1)?.id)?.scrollIntoView({block:'nearest'});
 }
 const reservedSkillNames = new Set(('clear compact cost context rename model exit quit help status config settings permissions permission allowed-tools add-dir agents mcp plugin plugins hooks init login logout ide terminal-setup vim sandbox resume fork rewind reset restore teleport remote-control remote-env export feedback bug doctor release-notes theme output-style memory plan fast voice tasks todos usage upgrade install-github-app install-slack-app keybindings keybindings-help desktop mobile').split(' '));
 let allowedSkills = new Set();
 const skillSettings = document.createElement('section');
 skillSettings.setAttribute('aria-labelledby', 'skills-title');
-skillSettings.innerHTML = '<h3 id="skills-title">Personal skills</h3><p id="skills-policy">Not connected.</p><p>Configure exact skill names in &lt;state-dir&gt;/config.json on the server, then restart it. The file must be private (mode 0600). No wildcards or built-in command overrides.</p><pre>{"allowed_skills": ["/pr", "/my-review"]}</pre><p>Skills run with the existing CLI session\'s tools and permissions and may modify files or call external services. Whitelisting is not action approval. Single-line arguments only; no queues or screenshots. Harken does not verify that a named skill is installed.</p>';
+skillSettings.innerHTML = '<h3 id="skills-title">Personal skills</h3><p id="skills-policy">Not connected.</p><p>Configure exact skill names in &lt;state-dir&gt;/config.json on the server, then restart it. The file must be private (mode 0600). No wildcards or built-in command overrides.</p><pre>{"allowed_skills": ["/pr", "/my-review"]}</pre><p>Skills run with the existing CLI session\'s tools and permissions and may modify files or call external services. Whitelisting is not action approval. Idle sessions and single-line arguments only; no screenshots. Harken does not verify that a named skill is installed.</p>';
 document.querySelector('.settings-body').append(skillSettings);
 function updateAllowedSkills(value) {
   const valid = Array.isArray(value) && value.length <= 64 && value.every(name => typeof name === 'string' && name === name.trim() && name.length <= 81 && /^\/[A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*$/.test(name) && !reservedSkillNames.has(name.slice(1).toLowerCase()));
@@ -462,7 +499,7 @@ function stopAgentMode() {
 }
 function canInterrupt() {
   const recent = interrupts.get(scope() + ':' + selected) || saved('interrupt', selected);
-  return interruptEnabled && sendEnabled && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !queueBusy && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
+  return interruptEnabled && sendEnabled && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
     && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && (!recent || Date.now() - recent.startedAt >= 5000);
 }
 async function stopAgent() {
@@ -470,8 +507,6 @@ async function stopAgent() {
   const id = selected, generation = connectionGeneration, key = scope() + ':' + id;
   const intent = {request_id:crypto.randomUUID(), startedAt:Date.now(), state:'unknown', detail:'Interrupt delivery unknown. No automatic retry.'};
   interrupts.set(key, intent); save('interrupt', id, intent);
-  const q = queues.get(id);
-  if (q) queues.set(id, {...q, paused:true, reason:'Stop agent requested; explicit Resume required'});
   stopHandsfree(); stopSpeech(false);
   interruptBusy = true; composer();
   let detail = 'Interrupt delivery unknown. Inspect the terminal; no automatic retry.';
@@ -485,99 +520,21 @@ async function stopAgent() {
     if (generation !== connectionGeneration) return;
     if (data.interrupt?.request_id !== intent.request_id || data.interrupt?.thread !== id) throw new Error('Invalid interrupt response');
     const record = {...intent, ...data.interrupt}; interrupts.set(key, record); save('interrupt', id, record);
-    if (data.queue) queues.set(id, data.queue);
     detail = record.detail;
   } catch { /* One attempt only, even if the reply is lost. */ }
   finally {
     interruptBusy = false;
     if (generation === connectionGeneration) {
       const historyKey = scope() + ':' + id, history = visibleHistory.get(historyKey) || new Map();
-      history.set('interrupt-' + intent.request_id, {id:'interrupt-' + intent.request_id,role:'system',kind:'command',text:detail}); visibleHistory.set(historyKey, history);
+      history.set('interrupt-' + intent.request_id, {id:'interrupt-' + intent.request_id,role:'system',kind:'command',text:detail,timestamp:new Date(intent.startedAt).toISOString()}); visibleHistory.set(historyKey, history);
       if (selected === id) { composer(); void refresh(); }
     }
   }
 }
-let queueEnabled = false, queueBusy = false;
-const queues = new Map();
-let queueEditing = null;
-const queuePanel = document.createElement('section'); queuePanel.id = 'prompt-queue'; queuePanel.hidden = true;
-document.querySelector('.composer').before(queuePanel);
-async function queueAction(action, extra = {}) {
-  const id = selected, generation = connectionGeneration;
-  if (!id || queueBusy || interruptBusy || !statusReady.has(id)) return;
-  queueBusy = true;
-  if (action === 'enqueue') save('enqueueUnknown', id, extra);
-  try {
-    const payload = {action, thread:id, ...extra};
-    let data;
-    if (desktop) data = await invoke('queue_action', {payload});
-    else {
-      const response = await mutationFetch('/api/queue', {method:'POST', headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload), signal:AbortSignal.timeout(20000)});
-      data = await response.json(); if (!response.ok) throw new Error(data.error);
-    }
-    if (generation !== connectionGeneration) return;
-    queues.set(id, data.queue);
-    if (action === 'enqueue') {
-      rememberPrompt(id, extra.text);
-      if (voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) {
-        voiceResult('Prompt queued. It will be sent when the session is ready.');
-        voiceSendTracking = null;
-        voiceFeedbackTimer = setTimeout(() => { voiceFeedback.hidden = true; }, 3500);
-      }
-      save('enqueueUnknown', id, null);
-      if ((drafts.get(id) ?? saved('draft', id, '')) === extra.text) {
-        drafts.set(id, ''); save('draft', id, ''); if (selected === id) $('prompt').value = '';
-      }
-    }
-  } catch {
-    // Enqueue ambiguity is durable in this tab: inspect GET status, never retry blindly.
-    if (action === 'enqueue') save('enqueueUnknown', id, extra);
-    $('notice').textContent = 'Queue action unconfirmed. Draft preserved; inspect queue before doing anything again.';
-  } finally { queueBusy = false; renderQueue(); composer(); }
+function directSendReady(thread) {
+  return thread && (['idle', 'done'].includes(thread.status) || (busySendEnabled && ['working', 'running'].includes(thread.status)));
 }
-function renderQueue() {
-  if (queueEditing?.thread === selected) return;
-  queueEditing = null;
-  const q = queues.get(selected); queuePanel.replaceChildren();
-  queuePanel.hidden = !queueEnabled || !q || (!q.items?.some(i => !['submitted','observed','acknowledged','closed-unresolved','discarded','removed'].includes(i.state)) && !saved('enqueueUnknown', selected));
-  if (queuePanel.hidden) return;
-  if (saved('enqueueUnknown', selected)) { const warning = document.createElement('p'); warning.textContent = 'Enqueue unconfirmed. Draft preserved. Do not enqueue again; inspect status.'; queuePanel.append(warning); }
-  const backgroundLabel = document.createElement('label');
-  const background = document.createElement('input'); background.type = 'checkbox';
-  background.checked = q.continue_when_disconnected === 1 || q.continue_when_disconnected === true;
-  background.disabled = queueBusy;
-  background.onchange = () => queueAction('configure', {background:background.checked});
-  backgroundLabel.append(background, 'Continue when disconnected'); queuePanel.append(backgroundLabel);
-  const heading = document.createElement('div'); heading.textContent = 'Prompt queue / ' + (q.paused ? 'Paused: ' + q.reason : 'FIFO / ' + (q.reason || 'Ready')); queuePanel.append(heading);
-  for (const [label, action] of [[q.paused ? 'Resume' : 'Pause', q.paused ? 'resume' : 'pause'], ['Send next', 'sendnext']]) {
-    const button = document.createElement('button'); button.textContent = label; button.type = 'button';
-    button.disabled = queueBusy || (action === 'sendnext' && (q.paused || !['idle','done'].includes(threads.find(t => t.id === selected)?.status)));
-    button.onclick = () => queueAction(action); queuePanel.append(button);
-  }
-  for (const item of q.items || []) {
-    if (['submitted','observed','acknowledged','closed-unresolved','discarded','removed'].includes(item.state)) continue;
-    const card = document.createElement('div'); card.className = 'queued-card';
-    const text = document.createElement('div'); text.textContent = item.text; card.append(text);
-    const state = document.createElement('small'); state.textContent = item.state; card.append(state);
-    if (item.state === 'queued') {
-      const edit = document.createElement('button'); edit.textContent = 'Edit'; edit.type = 'button';
-      edit.onclick = () => {
-        queueEditing = {thread:selected, item:item.id};
-        const input = document.createElement('textarea'); input.value = item.text; input.setAttribute('aria-label', 'Edit queued prompt');
-        const saveButton = document.createElement('button'); saveButton.textContent = 'Save'; saveButton.onclick = async () => { await queueAction('edit', {item_id:item.id, text:input.value}); queueEditing = null; renderQueue(); };
-        const cancel = document.createElement('button'); cancel.textContent = 'Cancel'; cancel.onclick = () => { queueEditing = null; renderQueue(); };
-        card.replaceChildren(input, saveButton, cancel); input.focus();
-      };
-      const remove = document.createElement('button'); remove.textContent = 'Remove'; remove.type = 'button'; remove.onclick = () => queueAction('remove', {item_id:item.id});
-      card.append(edit, remove);
-    }
-    queuePanel.append(card);
-  }
-}
-function shouldQueue() {
-  const thread = threads.find(t => t.id === selected);
-  return queueEnabled && (['working','running'].includes(thread?.status) || queues.get(selected)?.items?.some(i => i.state === 'queued'));
-}
+const acceptedReceipt = 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.';
 let clearApproval = null;
 const clearPanel = document.createElement('div');
 clearPanel.id = 'clear-confirmation'; clearPanel.hidden = true;
@@ -682,7 +639,7 @@ function composer() {
   const thread = threads.find(t => t.id === selected);
   const record = submissions.get(selected) || saved('submission', selected);
   const pending = record && ['unknown', 'submitted'].includes(record.state);
-  const available = sendEnabled && thread && (['idle', 'done'].includes(thread.status) || shouldQueue()) && (!pending || (record.state === 'submitted' && shouldQueue())) && !(['acknowledged', 'closed-unresolved'].includes(record?.state) && $('prompt').value === record?.text) && !saved('enqueueUnknown', selected) && !queueBusy && !sending && !interruptBusy && !browserTokenUpdating && statusReady.has(selected) && (!desktop || desktopConnected);
+  const available = sendEnabled && directSendReady(thread) && !pending && !(['acknowledged', 'closed-unresolved'].includes(record?.state) && $('prompt').value === record?.text) && !switchingModel && !sending && !interruptBusy && !browserTokenUpdating && statusReady.has(selected) && (!desktop || desktopConnected);
   // Drafting is local and must not depend on agent readiness or send consent.
   $('prompt').disabled = !thread;
   $('prompt').placeholder = '';
@@ -704,34 +661,37 @@ function composer() {
     : desktop && !desktopConnected ? 'Reconnect to the Harken server.'
     : browserTokenUpdating ? 'Updating connection token. No messages will be resent.'
     : sending ? 'Submitting your message... Do not resend.'
-    : shouldQueue() ? 'Queue an ordinary prompt for a future idle turn. Paused queues require explicit Resume.'
     : pending ? (record.state === 'submitted' ? 'Sent to Herdr. Waiting for the message to appear in the session transcript...' : 'Delivery uncertain. Your draft is preserved. Inspect the original terminal; do not resend.')
-    : !['idle', 'done'].includes(thread.status) ? 'Waiting for the session to become idle (currently ' + thread.status + ').'
+    : !directSendReady(thread) ? 'Waiting for the session to become idle (currently ' + thread.status + ').'
     : !statusReady.has(selected) ? 'Waiting for submission-status verification. Check the connection notice above.'
     : !$('prompt').value.trim() ? 'Type a message.' : 'Ready to send.';
-  $('send-button').title = stopMode ? 'Stop agent: pause queue and send one Escape. Work already done is not undone.' : reason;
-  $('send-button').innerHTML = stopMode ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : controlIcon(sending || pending ? 'pending' : shouldQueue() ? 'queue' : 'send');
+  $('send-button').title = stopMode ? 'Stop agent: send one Escape. Work already done is not undone; CLI-managed pending input is not canceled.' : reason;
+  $('send-button').innerHTML = stopMode ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : controlIcon('send');
   $('send-button').setAttribute('aria-busy', String(sending || interruptBusy));
-  renderQueue();
-  $('delivery-status').dataset.state = sending ? 'sending' : pending ? record.state : !available && $('prompt').value.trim() ? 'blocked' : 'ready';
+  $('delivery-status').dataset.state = sending ? 'sending' : record?.state === 'accepted' ? 'accepted' : pending ? record.state : !available && $('prompt').value.trim() ? 'blocked' : 'ready';
   const outgoing = $('outgoing-message');
-  outgoing.hidden = !(record && ['unknown', 'submitted', 'rejected', 'acknowledged', 'closed-unresolved'].includes(record.state));
+  outgoing.hidden = !(record && ['unknown', 'submitted', 'accepted', 'rejected', 'acknowledged', 'closed-unresolved'].includes(record.state));
   $('outgoing-text').textContent = outgoing.hidden ? '' : record.text || '';
   const deliveryAge = record?.startedAt ? Date.now() - record.startedAt : Infinity;
-  $('delivery-status').textContent = record?.state === 'submitted' ? (deliveryAge < 20000 ? 'Submitted. Waiting for session confirmation.' : 'Delivery could not be matched to the transcript. It may already have arrived. Do not resend; check the terminal.')
+  $('delivery-status').textContent = record?.state === 'accepted' ? acceptedReceipt : record?.state === 'submitted' ? (deliveryAge < 20000 ? 'Submitted. Waiting for session confirmation.' : 'Delivery could not be matched to the transcript. It may already have arrived. Do not resend; check the terminal.')
     : record?.state === 'unknown' ? (sending ? 'Sending...' : 'Delivery not confirmed. Do not resend; check the terminal.')
     : record?.state === 'rejected' ? 'Not sent: ' + record.detail
-    : record?.state === 'acknowledged' ? 'Receipt explicitly acknowledged by you. Not proof of completion. Queue paused; Resume manually.'
-    : record?.state === 'closed-unresolved' ? 'Closed without resending. Receipt remains unproven. Queue paused; Resume manually.' : '';
+    : record?.state === 'acknowledged' ? 'Receipt explicitly acknowledged by you. Not proof of completion.'
+    : record?.state === 'closed-unresolved' ? 'Closed without resending. Receipt remains unproven.' : '';
   resolveButton.hidden = true; // Receipt uncertainty expires automatically; no review workflow.
   resolveButton.disabled = !thread || !['idle', 'done'].includes(thread.status);
   outgoing.append(resolveButton);
-  $('send-button').setAttribute('aria-label', stopMode ? (interruptBusy ? 'Interrupting agent' : 'Stop agent') : sending ? 'Sending' : available ? 'Send' : pending ? 'Pending: ' + reason : reason);
+  $('send-button').setAttribute('aria-label', stopMode ? (interruptBusy ? 'Interrupting agent' : 'Stop agent') : 'Send');
   // The transient message lives in the timeline and survives conversation redraws.
   if (outgoing.parentElement !== $('messages')) $('messages').append(outgoing);
   renderSendRejections();
   updateActivity();
-  if (followConversation) requestAnimationFrame(() => { if (followConversation) $('messages').scrollTop = $('messages').scrollHeight; });
+  if (followConversation) {
+    const id = selected, generation = connectionGeneration;
+    requestAnimationFrame(() => {
+      if (followConversation && selected === id && connectionGeneration === generation) $('messages').scrollTop = $('messages').scrollHeight;
+    });
+  }
 }
 function explainBlockedSend() {
   composer();
@@ -791,7 +751,7 @@ function validRename(text) {
   const name = text.slice(8);
   return Boolean(name && name === name.trim() && new TextEncoder().encode(name).length <= 120 && !/[\x00-\x1f\x7f-\x9f]/.test(name));
 }
-function promptRejection(text, queued) {
+function promptRejection(text) {
   if (new TextEncoder().encode(text).length > 32768) return 'The prompt exceeds the 32 KiB limit. Shorten it and try again.';
   if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return 'The prompt contains unsupported control characters. Remove them and try again.';
   if (text.trimStart().startsWith('<')) return 'Prompts starting with "<" are blocked as command-like input. Start with plain text instead.';
@@ -800,13 +760,15 @@ function promptRejection(text, queued) {
     const command = /^\/[A-Za-z0-9][A-Za-z0-9_:-]{0,79}(?=\s|$)/.exec(text.trimStart())?.[0];
     return (command ? command + ' is not supported here, or its syntax is invalid.' : 'This slash command is not supported by Harken.') + ' Supported: /cost, /context, /clear, /compact (requires confirmation), and /rename <name> (single line, up to 120 bytes).' + (allowedSkills.size ? ' Enabled personal skills: ' + [...allowedSkills].sort().join(', ') + ' (single-line arguments only).' : '') + ' Run other commands in the original CLI, or whitelist a personal skill in the server config.json (see Settings).';
   }
-  return queued ? 'Commands cannot be queued. Wait until the session is idle and the prompt queue is empty, or run the command in the original CLI.' : null;
+  if (!['idle', 'done'].includes(threads.find(t => t.id === selected)?.status)) return 'Commands and personal skills require an idle session. Wait until the session is idle, or run the command in the original CLI.';
+  const prior = submissions.get(selected) || saved('submission', selected);
+  return prior?.state === 'accepted' ? 'Commands and personal skills must wait for the earlier prompt receipt to be observed or its delivery notification to expire. Nothing retried.' : null;
 }
 async function submitPrompt(confirmedAction = false) {
   if (stopAgentMode()) return; // Enter/voice/confirmation never doubles as agent Stop.
   if ($('send-button').disabled) { cancelClear(); explainBlockedSend(); return; }
   const id = selected, generation = connectionGeneration, originalText = $('prompt').value;
-  const rejection = promptRejection(originalText, shouldQueue());
+  const rejection = promptRejection(originalText);
   if (rejection) { cancelClear(); showSendRejection(rejection); return; }
   let attachmentIds = [];
   if (screenshotDrafts.has(id)) {
@@ -815,12 +777,12 @@ async function submitPrompt(confirmedAction = false) {
     catch (error) { showSendRejection(error.message || 'Screenshot upload failed; nothing sent.', id); return; }
     finally { uploadingScreenshot = false; composer(); }
   }
-  const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
-  if (shouldQueue()) {
-    await queueAction('enqueue', {item_id:crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {})});
-    if (!saved('enqueueUnknown', id) && attachmentIds.length) { URL.revokeObjectURL(screenshotDrafts.get(id).url); screenshotDrafts.delete(id); composer(); }
-    return;
+  // Uploads await I/O. Recheck current readiness without replaying anything if
+  // the thread, draft, capability, receipt or another mutation changed meanwhile.
+  if (selected !== id || generation !== connectionGeneration || $('prompt').value !== originalText || $('send-button').disabled) {
+    cancelClear(); showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
   }
+  const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
   if (text === '/compact') {
     if (!confirmedAction) {
       clearPanel.id = text === '/compact' ? 'compact-confirmation' : 'clear-confirmation';
@@ -881,9 +843,15 @@ async function loadModelCatalog() {
 async function selectModel(model) {
   const id = selected, generation = connectionGeneration;
   const thread = threads.find(t => t.id === id);
-  if (switchingModel || interruptBusy || !sendEnabled || !thread || !['idle','done'].includes(thread.status)) return;
+  if (thread && !['idle','done'].includes(thread.status)) {
+    showSendRejection('Model changes require an idle session. Wait until the session is idle, or change the model in the original CLI.', id); return;
+  }
+  const pending = submissions.get(id) || saved('submission', id);
+  if (switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !sendEnabled || !thread || !statusReady.has(id) || ['unknown','submitted','accepted'].includes(pending?.state)) {
+    showSendRejection('Model change unavailable while another action or delivery verification is pending. Nothing sent.', id); return;
+  }
   const request = {thread:id, model, request_id:crypto.randomUUID()};
-  switchingModel = true; modelChanges.set(id, {model, state:'Requesting model change...'}); updatePicker();
+  switchingModel = true; modelChanges.set(id, {model, state:'Requesting model change...'}); composer(); updatePicker();
   try {
     let data;
     if (desktop) data = await invoke('model_select', {thread:id, requestId:request.request_id, model});
@@ -895,7 +863,7 @@ async function selectModel(model) {
     modelChanges.set(id, {model, state:data.submission?.state === 'rejected' ? 'Rejected: ' + data.submission.detail : 'Requested; awaiting session confirmation (not resent).'});
     if (data.submission) { submissions.set(id, data.submission); save('submission', id, data.submission); }
   } catch { if (generation === connectionGeneration) modelChanges.set(id, {model, state:'Delivery unconfirmed. No automatic retry.'}); }
-  finally { switchingModel = false; if (selected === id) updatePicker(); }
+  finally { switchingModel = false; if (selected === id) { composer(); updatePicker(); } }
 }
 const providerNames = {claude: 'Claude Code', codex: 'Codex'};
 // Adapted from T3 Code ProviderModelPicker.logic.ts at e305ce7; see THIRD_PARTY_NOTICES.
@@ -965,7 +933,8 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
     const matches = entries.filter(entry => [entry.model, entry.label, entry.description, providerNames[provider]].filter(Boolean).join(' ').toLowerCase().includes(query));
     for (const entry of matches) {
       const choice = document.createElement('button'); choice.type = 'button'; choice.className = 'model-option model-choice';
-      choice.disabled = switchingModel || !sendEnabled || !['idle','done'].includes(thread.status);
+      choice.disabled = switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !sendEnabled || !statusReady.has(thread.id) || ['unknown','submitted'].includes((submissions.get(thread.id) || saved('submission', thread.id))?.state);
+      choice.title = !['idle','done'].includes(thread.status) ? 'Model changes require an idle session.' : 'Change the attached session model.';
       const name = document.createElement('strong'); name.textContent = entry.label || entry.model;
       const description = document.createElement('small'); description.textContent = entry.description || entry.model;
       choice.append(name, description); choice.onclick = () => selectModel(entry.model); results.append(choice);
@@ -1075,6 +1044,144 @@ try { sendShortcut.value = localStorage.getItem('harken.sendShortcut') === 'mod-
 sendShortcut.addEventListener('change', () => {
   try { localStorage.setItem('harken.sendShortcut', sendShortcut.value); } catch {}
 });
+const conversationSearch = document.createElement('dialog'); conversationSearch.id = 'conversation-search';
+conversationSearch.setAttribute('aria-labelledby', 'conversation-search-title');
+conversationSearch.innerHTML = '<div class="settings-header"><h2 id="conversation-search-title">Search active conversations</h2><button id="conversation-search-close" type="button" aria-label="Close conversation search">Close</button></div><div class="conversation-search-body"><p class="conversation-search-help">Current transcripts of authorized live sessions only, including idle/done. No archives or pre-clear conversations. Older matches open temporarily; normal history retention stays unchanged.</p><form id="conversation-search-form"><label for="conversation-query">Keyword or exact phrase</label><div class="conversation-query-row"><input id="conversation-query" autocomplete="off" maxlength="256" placeholder="Search prompts and responses..."><button type="submit">Search</button><button id="conversation-search-cancel" type="button" hidden>Cancel</button></div></form><p id="conversation-search-status" role="status"></p><section id="conversation-results" aria-label="Search results"></section><div class="conversation-search-pages"><button id="conversation-prev" type="button" hidden>Previous</button><button id="conversation-next" type="button" hidden>Next</button></div><section id="search-exchange" aria-label="Temporary search result" hidden><h3 id="search-exchange-title">Temporary exchange</h3><p id="search-exchange-notice"></p><button id="search-exchange-close" type="button">Close exchange</button><div id="search-exchange-messages"></div></section></div>';
+document.body.append(conversationSearch);
+const conversationSearchTrigger = document.createElement('button');
+conversationSearchTrigger.id = 'conversation-search-trigger'; conversationSearchTrigger.type = 'button';
+conversationSearchTrigger.innerHTML = controlIcon('search'); conversationSearchTrigger.title = 'Search active conversations (Ctrl/Cmd+Shift+F)';
+conversationSearchTrigger.setAttribute('aria-label', 'Search active conversations');
+conversationSearchTrigger.setAttribute('aria-haspopup', 'dialog'); conversationSearchTrigger.setAttribute('aria-controls', 'conversation-search');
+$('settings-trigger').before(conversationSearchTrigger);
+let conversationSearchEpoch = 0, conversationSearchAbort = null, conversationQuery = '', conversationOffset = 0, conversationNext = null, conversationReturnFocus = null;
+function clearTemporaryExchange() {
+  $('search-exchange-messages').replaceChildren(); $('search-exchange').hidden = true;
+  $('search-exchange-title').textContent = 'Temporary exchange'; $('search-exchange-notice').textContent = '';
+}
+function cancelConversationSearch() {
+  conversationSearchEpoch++; conversationSearchAbort?.abort(); conversationSearchAbort = null;
+  $('conversation-search-cancel').hidden = true;
+}
+function resetConversationSearch() {
+  cancelConversationSearch(); clearTemporaryExchange(); $('conversation-results').replaceChildren();
+  $('conversation-prev').hidden = true; $('conversation-next').hidden = true;
+  $('conversation-query').value = ''; $('conversation-search-status').textContent = '';
+  conversationQuery = ''; conversationOffset = 0; conversationNext = null;
+}
+function openConversationSearch() {
+  if (document.querySelector('dialog[open]') || !clearPanel.hidden) return;
+  conversationReturnFocus = document.activeElement; closePicker();
+  stopHandsfree(); stopSpeech(false); resetConversationSearch();
+  conversationSearch.showModal(); conversationSearchTrigger.setAttribute('aria-expanded','true'); $('conversation-query').focus();
+}
+function highlightedSearchText(text, query) {
+  const fragment = document.createDocumentFragment();
+  const folded = text.toLowerCase(), needle = query.toLowerCase(); let cursor = 0, index;
+  if (!needle) { fragment.append(document.createTextNode(text)); return fragment; }
+  while ((index = folded.indexOf(needle, cursor)) !== -1) {
+    fragment.append(document.createTextNode(text.slice(cursor,index)));
+    const mark = document.createElement('mark'); mark.textContent = text.slice(index,index+query.length); fragment.append(mark); cursor = index+query.length;
+  }
+  fragment.append(document.createTextNode(text.slice(cursor))); return fragment;
+}
+function searchThreadLabel(id) {
+  const thread = threads.find(item=>item.id===id);
+  if (!thread) return 'Session no longer listed';
+  const number = orderedThreads().findIndex(item=>item.id===id)+1;
+  return (number ? number + '. ' : '') + thread.title + ' / ' + thread.project;
+}
+function searchFailure(error) {
+  if ([403,404,409,410].includes(error.status) || /HTTP (403|404|409|410)\b/.test(error.message || '')) return 'Result unavailable or session changed. Search again; no archived transcript was opened.';
+  if (error.status === 429 || /HTTP 429\b/.test(error.message || '')) return 'Another search is still running. Wait briefly and search again.';
+  if (error.status === 401 || error.message === 'Harken server rejected the token.') return 'Token rejected. Close search and update the connection token.';
+  return 'Search unavailable or canceled. Check the connection and updated server; no messages were sent.';
+}
+async function loadSearchExchange(result, query) {
+  cancelConversationSearch(); clearTemporaryExchange();
+  const epoch = conversationSearchEpoch, generation = connectionGeneration, endpoint = scope();
+  const controller = new AbortController(); conversationSearchAbort = controller; $('conversation-search-cancel').hidden = false;
+  $('conversation-search-status').textContent = 'Loading the matched exchange; rechecking the live session...';
+  try {
+    const data = await api('/api/search/exchange?token='+encodeURIComponent(result.match_token),controller.signal);
+    if (epoch !== conversationSearchEpoch || generation !== connectionGeneration || endpoint !== scope() || !conversationSearch.open) return;
+    if (data.thread !== result.thread || data.session !== result.session || data.match_id !== result.message_id || !Array.isArray(data.messages)) throw new Error('Invalid exchange');
+    $('search-exchange-title').textContent = searchThreadLabel(result.thread);
+    $('search-exchange-notice').textContent = 'Temporary search view only. Not restored to thread history and not read aloud.' + (data.bounded ? ' This exchange is truncated by the read limit.' : '');
+    const view = $('search-exchange-messages');
+    for (const message of data.messages) {
+      const article = document.createElement('article'); article.className = message.role === 'user' ? 'user' : 'assistant';
+      if (message.id === data.match_id) article.classList.add('search-match');
+      const heading = document.createElement('div'); heading.className = 'role'; heading.textContent = message.role === 'user' ? 'YOU' : 'CODING BUDDY';
+      const text = document.createElement('div'); text.className = 'search-exchange-text'; text.append(highlightedSearchText(String(message.text || ''),query));
+      article.append(heading,text); view.append(article);
+    }
+    $('search-exchange').hidden = false; $('conversation-search-status').textContent = 'Matched exchange loaded. Normal history unchanged.';
+    $('search-exchange').scrollIntoView({block:'start'});
+  } catch (error) {
+    if (epoch === conversationSearchEpoch && conversationSearch.open) $('conversation-search-status').textContent = searchFailure(error);
+  } finally {
+    if (epoch === conversationSearchEpoch) { conversationSearchAbort = null; $('conversation-search-cancel').hidden = true; }
+  }
+}
+async function runConversationSearch(offset = 0) {
+  const query = offset ? conversationQuery : $('conversation-query').value.trim();
+  if (!query || new TextEncoder().encode(query).length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(query)) {
+    $('conversation-search-status').textContent = 'Enter a keyword or literal phrase, at most 256 UTF-8 bytes, without control characters.'; return;
+  }
+  cancelConversationSearch(); clearTemporaryExchange(); $('conversation-results').replaceChildren();
+  conversationQuery = query; conversationOffset = offset; conversationNext = null;
+  $('conversation-prev').hidden = true; $('conversation-next').hidden = true;
+  const epoch = conversationSearchEpoch, generation = connectionGeneration, endpoint = scope();
+  const controller = new AbortController(); conversationSearchAbort = controller; $('conversation-search-cancel').hidden = false;
+  $('conversation-search-status').textContent = 'Searching current live-session transcripts...';
+  try {
+    const data = await api('/api/search?q='+encodeURIComponent(query)+'&offset='+offset+'&limit=20',controller.signal);
+    if (epoch !== conversationSearchEpoch || generation !== connectionGeneration || endpoint !== scope() || !conversationSearch.open) return;
+    if (!Array.isArray(data.results)) throw new Error('Invalid search response');
+    for (const result of data.results) {
+      if (!['user','assistant'].includes(result.role) || typeof result.match_token !== 'string' || typeof result.excerpt !== 'string') continue;
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'conversation-result';
+      const heading = document.createElement('strong'); heading.textContent = searchThreadLabel(result.thread);
+      const meta = document.createElement('small');
+      const date = typeof result.timestamp === 'string' ? new Date(result.timestamp) : null;
+      meta.textContent = (result.role === 'user' ? 'Prompt' : 'Response') + (date && Number.isFinite(date.getTime()) ? ' / '+date.toLocaleString() : ' / Time unavailable');
+      const excerpt = document.createElement('div'); excerpt.append(highlightedSearchText(result.excerpt,query));
+      button.append(heading,meta,excerpt); button.onclick = () => loadSearchExchange(result,query); $('conversation-results').append(button);
+    }
+    conversationNext = Number.isInteger(data.next_offset) ? data.next_offset : null;
+    $('conversation-prev').hidden = offset === 0; $('conversation-next').hidden = conversationNext === null;
+    const coverage = data.coverage;
+    $('conversation-search-status').textContent = data.results.length + ' matches on this page. ' + (!coverage || coverage.complete !== true ? 'Search incomplete: ' : '') + (coverage?.detail || 'Coverage not reported by server.');
+  } catch (error) {
+    if (epoch === conversationSearchEpoch && conversationSearch.open) $('conversation-search-status').textContent = searchFailure(error);
+  } finally {
+    if (epoch === conversationSearchEpoch) { conversationSearchAbort = null; $('conversation-search-cancel').hidden = true; }
+  }
+}
+conversationSearchTrigger.onclick = openConversationSearch;
+$('conversation-search-form').onsubmit = event => {event.preventDefault(); void runConversationSearch();};
+$('conversation-prev').onclick = () => runConversationSearch(Math.max(0,conversationOffset-20));
+$('conversation-next').onclick = () => {if (conversationNext !== null) void runConversationSearch(conversationNext);};
+$('conversation-search-cancel').onclick = () => {cancelConversationSearch(); $('conversation-search-status').textContent = 'Search canceled. No messages were sent.';};
+$('search-exchange-close').onclick = clearTemporaryExchange;
+$('conversation-search-close').onclick = () => conversationSearch.close();
+conversationSearch.addEventListener('close', () => {
+  resetConversationSearch(); conversationSearchTrigger.setAttribute('aria-expanded','false');
+  if (conversationReturnFocus?.isConnected) conversationReturnFocus.focus({preventScroll:true});
+});
+window.addEventListener('keydown', event => {
+  if (conversationSearch.open) {
+    event.stopImmediatePropagation();
+    if (event.key === 'Escape') {event.preventDefault(); conversationSearch.close();}
+    return;
+  }
+  if (event.isComposing || event.keyCode === 229) return;
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !document.querySelector('dialog[open]') && clearPanel.hidden) {
+    event.preventDefault(); if (!event.repeat) openConversationSearch();
+  }
+}, true);
 // MRU is tab-local and endpoint-scoped; visiting a thread, not polling or
 // highlighting it, changes recency. Frozen candidates never retarget by number.
 const recentThreads = new Map();
@@ -1164,7 +1271,6 @@ window.addEventListener('keyup', event => {
 const threadSwitcher = $('thread-switcher');
 const threadSearch = $('thread-switcher-search');
 let threadSnapshot = [], threadMatches = [], threadCursor = 0, threadReturnFocus = null;
-$('thread-switcher-trigger').innerHTML = controlIcon('search');
 function openThreadSwitcher() {
   if (threadSwitcher.open || document.querySelector('dialog[open]') || !clearPanel.hidden) return;
   threadReturnFocus = document.activeElement;
@@ -1177,7 +1283,6 @@ function openThreadSwitcher() {
   threadSearch.value = ''; threadCursor = 0;
   renderThreadMatches();
   threadSwitcher.showModal();
-  $('thread-switcher-trigger').setAttribute('aria-expanded', 'true');
   threadSearch.focus();
 }
 function highlightThreadMatch() {
@@ -1221,11 +1326,9 @@ function renderThreadMatches() {
   $('thread-switcher-status').textContent = threadMatches.length ? threadMatches.length + ' matching threads' : 'No matching threads.';
   highlightThreadMatch();
 }
-$('thread-switcher-trigger').onclick = openThreadSwitcher;
 $('thread-switcher-close').onclick = () => threadSwitcher.close();
 threadSearch.addEventListener('input', renderThreadMatches);
 threadSwitcher.addEventListener('close', () => {
-  $('thread-switcher-trigger').setAttribute('aria-expanded', 'false');
   if (threadReturnFocus?.isConnected && document.activeElement !== $('prompt')) threadReturnFocus.focus();
 });
 threadSwitcher.addEventListener('click', event => {
@@ -1271,9 +1374,13 @@ document.addEventListener('keydown', event => {
     else $('model-search').focus();
     return;
   }
-  const numberedThreadShortcut = (modPressed(event) && !event.altKey) || (event.altKey && !event.ctrlKey && !event.metaKey);
-  if (numberedThreadShortcut && !event.shiftKey && /^[1-9]$/.test(event.key) && $('model-popup').hidden && !settingsDialog.open && !receiptDialog.open) {
-    const target = $('projects').querySelectorAll('button.thread')[Number(event.key) - 1];
+  const numberedThreadShortcut = (modPressed(event) && !event.altKey) || (event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey) || (event.altKey && !event.ctrlKey && !event.metaKey);
+  // Use physical digit codes for Shift+number: event.key is !/@/# on many
+  // layouts. Numpad digits are accepted when reported as ordinary numbers.
+  const digit = /^Digit[0-9]$/.test(event.code) ? Number(event.code.slice(5)) : /^[0-9]$/.test(event.key) ? Number(event.key) : null;
+  if (numberedThreadShortcut && digit !== null && (event.shiftKey || digit > 0) && $('model-popup').hidden && !document.querySelector('dialog[open]') && clearPanel.hidden) {
+    const threadNumber = event.shiftKey ? 10 + digit : digit;
+    const target = $('projects').querySelectorAll('button.thread')[threadNumber - 1];
     if (target) { event.preventDefault(); if (!event.repeat) target.click(); }
     return;
   }
@@ -1365,6 +1472,83 @@ resizeHandle.addEventListener('keydown', event => {
 window.addEventListener('resize', () => setSidebarWidth(preferredSidebarWidth, false));
 // Order is local to a connected endpoint; retain absent IDs for returning sessions.
 const visibleHistory = new Map();
+const HISTORY_MIN_PROMPTS = 20, HISTORY_AGE_MS = 24 * 60 * 60 * 1000;
+function retainRecentExchanges(messages, now = Date.now()) {
+  const ordinaryPrompt = message => message.role === 'user' && message.kind !== 'command';
+  const hasPrompts = messages.some(ordinaryPrompt);
+  const hasAnswers = messages.some(message => message.role === 'assistant');
+  const startsExchange = hasPrompts ? ordinaryPrompt : hasAnswers ? message => message.role === 'assistant' : () => true;
+  const groups = []; let group = null;
+  for (const message of messages) {
+    if (startsExchange(message)) {
+      group = {protectedUnit:true, messages:[], recent:false}; groups.push(group);
+    } else if (!group) {
+      group = {protectedUnit:false, messages:[], recent:false}; groups.push(group);
+    }
+    group.messages.push(message);
+    // Use event timestamps, not arrival/poll time: expired server records must
+    // not renew themselves merely by being fetched again. Missing timestamps
+    // never qualify an older exchange, but the latest 20 stay regardless.
+    const stamp = message.timestamp;
+    const timestamp = typeof stamp === 'string' && /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}/.test(stamp)
+      ? Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp) ? stamp : stamp + 'Z') : NaN;
+    if (Number.isFinite(timestamp) && timestamp >= now - HISTORY_AGE_MS) group.recent = true;
+  }
+  let remaining = groups.filter(item => item.protectedUnit).length;
+  return groups.flatMap(item => {
+    const protected_ = item.protectedUnit && remaining-- <= HISTORY_MIN_PROMPTS;
+    return protected_ || item.recent ? item.messages : [];
+  });
+}
+function mergeTranscriptHistory(history, messages) {
+  // An expired record can reappear in a bounded server poll. Insert it before
+  // the next already-known record instead of appending it as a "newest" prompt.
+  const ordered = [...history.values()]; let next = null;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!history.has(message.id)) {
+      const position = next === null ? ordered.length : ordered.findIndex(item => item.id === next);
+      ordered.splice(position < 0 ? ordered.length : position, 0, message);
+    }
+    history.set(message.id, message); next = message.id;
+  }
+  const merged = ordered.map(message => [message.id, history.get(message.id)]);
+  history.clear(); for (const [key, value] of merged) history.set(key, value);
+}
+function pruneReadbackHistory(id, retained) {
+  const keep = new Set(retained.filter(message => message.role === 'assistant').map(message => message.id));
+  for (const cache of [readSnapshots, readPending]) {
+    const entries = cache.get(id);
+    if (entries) for (const key of entries.keys()) if (!keep.has(key)) entries.delete(key);
+  }
+  // Fingerprints have their own short deduplication lifetime, not retention.
+  const recent = readRecentText.get(id);
+  if (recent) for (const [key, time] of recent) if (time < Date.now() - 120000) recent.delete(key);
+}
+function trimVisibleHistory(key, history, id, now = Date.now()) {
+  const retained = retainRecentExchanges([...history.values()], now);
+  const keep = new Set(retained.map(message => message.id));
+  for (const [messageId, message] of history) if (!keep.has(messageId)) {
+    history.delete(messageId);
+    if (message.role === 'assistant') readSpoken.delete(id + messageId);
+  }
+  visibleHistory.set(key, history); pruneReadbackHistory(id, retained);
+  return retained;
+}
+// Apply age cleanup to inactive caches too; no transcript, draft, receipt
+// or attachment storage is touched. The selected view rerenders on its next poll.
+setInterval(() => {
+  const prefix = scope() + ':';
+  for (const [key, history] of visibleHistory) {
+    const id = key.slice(key.lastIndexOf(':') + 1);
+    if (key.startsWith(prefix)) trimVisibleHistory(key, history, id);
+    else {
+      const retained = retainRecentExchanges([...history.values()]);
+      const keep = new Set(retained.map(message => message.id));
+      for (const messageId of history.keys()) if (!keep.has(messageId)) history.delete(messageId);
+    }
+  }
+}, 60000);
 let orderScope = null, threadOrder = [], orderInteraction = null;
 function orderedThreads() {
   const currentScope = scope();
@@ -1518,7 +1702,7 @@ function navigation() {
       number.setAttribute('aria-hidden', 'true');
       button.dataset.threadNumber = String(threadNumber);
       button.dataset.threadId = thread.id;
-      button.title = threadNumber + '. ' + thread.title + ' / ' + thread.status + ' / ' + thread.server + (threadNumber <= 9 ? ' / Ctrl+' + threadNumber + ' (Alt fallback)' : '');
+      button.title = threadNumber + '. ' + thread.title + ' / ' + thread.status + ' / ' + thread.server + (threadNumber <= 9 ? ' / Ctrl+' + threadNumber + ' (Alt fallback)' : threadNumber <= 19 ? ' / Ctrl+Shift+' + (threadNumber - 10) + ' (Alt+Shift fallback)' : '');
       badge.title = projectName + ' / ' + thread.server;
       button.append(number, badge, label, state); button.onclick = () => selectThread(thread.id);
       const row = document.createElement('div'); row.className = 'thread-row'; row.dataset.threadId = thread.id;
@@ -1537,7 +1721,7 @@ async function refresh() {
     threads = listing.threads.map(t => ({...t, model: previousThreads.get(t.id)?.model || t.model, model_notice: previousThreads.get(t.id)?.model_notice || t.model_notice}));
     sendEnabled = listing.send_enabled === true;
     updateAllowedSkills(listing.allowed_skills);
-    queueEnabled = listing.queue_enabled === true;
+    busySendEnabled = listing.busy_send_enabled === true;
     interruptEnabled = listing.interrupt_enabled === true;
     attachmentsEnabled = listing.attachments_enabled === true;
     composer();
@@ -1555,17 +1739,21 @@ async function refresh() {
     } else if (thread) {
       $('title').textContent = thread.title; $('project').textContent = thread.project;
       if (sendEnabled) {
+        const beforeStatus = submissions.get(id);
         const result = await api('/api/submission?thread=' + encodeURIComponent(id));
         if (id !== selected) return;
+        // A status request begun before a new POST must not overwrite its intent
+        // or re-arm Send while that one UI mutation is still in flight.
         const local = submissions.get(id) || saved('submission', id);
-        if (result.submission) {
+        const statusCurrent = submissions.get(id) === beforeStatus && !sending && !(local?.state === 'unknown' && Date.now() - local.startedAt < 30000 && result.submission && result.submission.request_id !== local.request_id);
+        if (statusCurrent && result.submission) {
           const record = {...result.submission, text:local?.text, startedAt:local?.startedAt};
           submissions.set(id, record); save('submission', id, record);
           voiceDelivery(id, record);
           if (['observed', 'context-clear-requested', 'context-changed', 'context-cleared'].includes(record.state) && local?.request_id === record.request_id && local?.text !== undefined && (drafts.get(id) ?? saved('draft', id, '')) === local.text) {
             drafts.set(id, ''); save('draft', id, ''); $('prompt').value = '';
           }
-        } else if (local && ['unknown', 'submitted'].includes(local.state) && (!local.startedAt || Date.now() - local.startedAt >= 30000)) {
+        } else if (statusCurrent && !result.submission && local && ['unknown', 'submitted'].includes(local.state) && (!local.startedAt || Date.now() - local.startedAt >= 30000)) {
           // A pre-dispatch failure may never create a journal row. Do not let
           // stale browser-only intent block a fresh/cleared session forever.
           const discarded = {...local, state:'discarded', detail:'Local delivery notification expired; server has no pending request. Not resent.'};
@@ -1576,7 +1764,9 @@ async function refresh() {
         const clearRecord = result.context_clear || (['context-clear-requested','context-changed','context-cleared'].includes(result.submission?.state) ? result.submission : null);
         if (clearRecord?.request_id && ['context-clear-requested','context-changed','context-cleared'].includes(clearRecord.state)) {
           const clearState = clearRecord.state === 'context-cleared' ? 'context-changed' : clearRecord.state; // Legacy servers overstated SID-only evidence.
+          const clearTime = Number.isFinite(clearRecord.created_at) ? clearRecord.created_at * 1000 : local?.request_id === clearRecord.request_id ? local.startedAt : undefined;
           const clearEvent = {id:'clear-event-' + clearRecord.request_id, role:'system', kind:'command', command:'/clear', state:clearState,
+            timestamp:Number.isFinite(clearTime) ? new Date(clearTime).toISOString() : undefined,
             text:clearState === 'context-changed' ? 'Conversation changed after clear request. Harken history retained; reset completion not independently verified.' : 'Context clear requested. Harken history retained; completion not yet confirmed.'};
           const key = scope() + ':' + id;
           const history = visibleHistory.get(key) || new Map();
@@ -1585,22 +1775,6 @@ async function refresh() {
           visibleHistory.set(key, history);
         }
         statusReady.add(id);
-        if (queueEnabled) {
-          const data = await api('/api/queue?thread=' + encodeURIComponent(id));
-          if (id !== selected) return;
-          queues.set(id, data.queue);
-          if (saved('queueDisconnected', id)) {
-            if (!data.queue.continue_when_disconnected) await queueAction('pause');
-            save('queueDisconnected', id, null);
-          }
-          const uncertain = saved('enqueueUnknown', id);
-          if (uncertain && data.queue.items?.some(i => i.id === uncertain.item_id && i.text === uncertain.text)) {
-            save('enqueueUnknown', id, null);
-            if ($('prompt').value === uncertain.text) { drafts.set(id, ''); save('draft', id, ''); $('prompt').value = ''; }
-          }
-          // POST ticks maintain client presence; the Harken server also drains all resumed queues. GET never dispatches.
-          if (!sending && !queueBusy && !queues.get(id)?.paused && !saved('queueDisconnected', id) && !saved('enqueueUnknown', id) && submissions.get(id)?.state !== 'unknown') await queueAction('tick');
-        }
         composer();
       }
       const data = await api('/api/messages?thread=' + encodeURIComponent(id));
@@ -1621,17 +1795,17 @@ async function refresh() {
       updatePicker(thread);
       $('notice').textContent = '';
       const messages = data.messages.map(normalizeTranscriptMessage);
-      observeReadback(id, thread.status, messages);
       const historyKey = scope() + ':' + id;
       const history = visibleHistory.get(historyKey) || new Map();
-      for (const message of messages) history.set(message.id, message);
+      mergeTranscriptHistory(history, messages);
       // Repair already-viewed raw envelopes even if the current transcript
       // window no longer contains them after a context clear.
       for (const [key, message] of history) history.set(key, normalizeTranscriptMessage(message));
-      // Retain already viewed messages across context clears, not Claude context.
-      while (history.size > 200) history.delete(history.keys().next().value);
-      visibleHistory.set(historyKey, history);
-      const displayedMessages = displayTranscriptMessages([...history.values()]);
+      // Preserve the latest 20 prompt exchanges at any age, plus exchanges
+      // active in 24 hours; never split a prompt from its following responses.
+      const retained = trimVisibleHistory(historyKey, history, id);
+      observeReadback(id, thread.status, messages.filter(message => history.has(message.id)));
+      const displayedMessages = displayTranscriptMessages(retained);
       const signature = JSON.stringify(displayedMessages);
       if (signature !== previous) {
         const view = $('messages');
@@ -1641,10 +1815,12 @@ async function refresh() {
         for (const message of displayedMessages) {
           if (message.kind === 'command') {
             const event = document.createElement('div'); event.className = 'command-event'; event.textContent = message.text;
+            event.dataset.messageId = message.id; event.dataset.messageTimestamp = message.timestamp || '';
             if (message.command === '/clear' && ['context-clear-requested','context-changed','context-cleared'].includes(message.state)) { event.dataset.state = message.state; event.setAttribute('role', 'status'); }
             view.append(event); continue;
           }
           const article = document.createElement('article'); article.className = message.role;
+          article.dataset.messageId = message.id; article.dataset.messageTimestamp = message.timestamp || '';
           const role = document.createElement('div'); role.className = 'role'; role.textContent = message.role === 'user' ? 'YOU' : 'CODING BUDDY';
           const date = typeof message.timestamp === 'string' ? new Date(message.timestamp) : null;
           if (date && Number.isFinite(date.getTime())) {
@@ -1666,28 +1842,29 @@ async function refresh() {
         composer();
         followConversation = shouldFollow;
         view.scrollTop = shouldFollow ? view.scrollHeight : oldScrollTop;
-        if (shouldFollow) requestAnimationFrame(() => { if (followConversation) view.scrollTop = view.scrollHeight; });
+        if (shouldFollow) {
+          const generation = connectionGeneration;
+          requestAnimationFrame(() => { if (followConversation && selected === id && generation === connectionGeneration) view.scrollTop = view.scrollHeight; });
+        }
       }
     }
     if ($('notice').dataset.connection) { $('notice').textContent = ''; delete $('notice').dataset.connection; }
-    $('connection').textContent = sendEnabled ? 'Connected / coordinated LIVE' : 'Connected / read only';
-    for (const badge of document.querySelectorAll('.badge')) badge.textContent = sendEnabled ? 'Coordinated LIVE' : 'Read only';
+    setConnectionStatus('Connected', 'connected');
   } catch (error) {
     if (handsfree) stopHandsfree();
-    if (selected && queueEnabled && !queues.get(selected)?.continue_when_disconnected) save('queueDisconnected', selected, true);
-    sendEnabled = false; queueEnabled = false; interruptEnabled = false; attachmentsEnabled = false;
+    sendEnabled = false; busySendEnabled = false; interruptEnabled = false; attachmentsEnabled = false;
     updateAllowedSkills([]);
     statusReady.clear(); composer();
     if (desktop && !desktopConnected) return;
     const failure = String(error.message || error);
     if (desktop && (failure.includes('Harken server rejected the token.') || failure.startsWith('SSH exited.'))) {
       desktopConnected = false;
-      $('connection').textContent = 'Reconnect required';
+      setConnectionStatus('Reconnect required');
       showConnectionNotice('error', failure + ' Reconnect using the desktop connection form.');
       return;
     }
     const tokenRejected = !desktop && error.status === 401;
-    $('connection').textContent = tokenRejected ? 'Token rejected' : 'Disconnected / retrying';
+    setConnectionStatus(tokenRejected ? 'Token rejected' : 'Disconnected / retrying');
     if (tokenRejected) {
       showConnectionNotice('rejected', 'Server rejected the connection token. Paste the current server token to reconnect in this tab.');
       offerTokenUpdate();
@@ -1717,6 +1894,8 @@ $('cli-filter').addEventListener('change', () => {
 $('search').addEventListener('input', navigation);
 window.addEventListener('focus', refresh);
 function clearConnectionView() {
+  if (conversationSearch.open) conversationSearch.close();
+  resetConversationSearch();
   finishRecentThreads(false);
   compatibilityChecked = false; compatibilityError = '';
   updateAllowedSkills([]); interruptEnabled = false;
@@ -1725,19 +1904,19 @@ function clearConnectionView() {
   stopHandsfree(); stopSpeech(false); dictProviders = []; $('dict-provider').replaceChildren();
   for (const shot of screenshotDrafts.values()) URL.revokeObjectURL(shot.url);
   screenshotDrafts.clear(); attachmentsEnabled = false;
-  threads = []; selected = null; previous = ''; sendEnabled = false; statusReady.clear(); submissions.clear(); drafts.clear(); $('prompt').value = ''; composer();
+  threads = []; selected = null; previous = ''; sendEnabled = false; busySendEnabled = false; statusReady.clear(); submissions.clear(); drafts.clear(); $('prompt').value = ''; composer();
   navigation(); $('messages').replaceChildren();
   $('title').textContent = 'Select a thread'; $('project').textContent = 'WORKSPACE';
 }
 if (desktop) {
   try { $('ssh-target').value = localStorage.getItem('harken.sshTarget') || ''; } catch {}
   $('desktop-connect').hidden = false;
-  $('connection').textContent = 'Not connected';
+  setConnectionStatus('Not connected');
   $('desktop-connect').addEventListener('submit', async event => {
     event.preventDefault();
     desktopConnected = false; connectionGeneration++; clearConnectionView();
     $('connect-button').disabled = true; $('disconnect-button').disabled = true;
-    $('connection').textContent = 'Verifying SSH and Harken server...';
+    setConnectionStatus('Verifying SSH and Harken server...', 'connecting');
     const secret = $('server-token').value;
     $('server-token').value = '';
     try {
@@ -1750,15 +1929,14 @@ if (desktop) {
       desktopConnected = true; $('notice').textContent = 'Connected to existing Harken server.';
       void loadDictationProviders();
     } catch (error) {
-      $('connection').textContent = 'Not connected'; $('notice').textContent = String(error.message || error);
+      setConnectionStatus('Not connected'); $('notice').textContent = String(error.message || error);
     } finally { $('connect-button').disabled = false; $('disconnect-button').disabled = false; }
     refresh();
   });
   $('disconnect-button').addEventListener('click', async () => {
-    if (selected && queueEnabled && !queues.get(selected)?.continue_when_disconnected) { save('queueDisconnected', selected, true); await queueAction('pause'); }
     desktopConnected = false; connectionGeneration++; clearConnectionView();
     await invoke('disconnect');
-    $('connection').textContent = 'Disconnected'; $('notice').textContent = 'SSH forwarding stopped. Token discarded.';
+    setConnectionStatus('Disconnected'); $('notice').textContent = 'SSH forwarding stopped. Token discarded.';
   });
 }
 // Dictation is browser-first: native webview microphone/transport support is not claimed.
@@ -2076,7 +2254,8 @@ function voiceDelivery(thread, record) {
   if (record.state === 'observed') {
     voiceResult('Delivered to Coding Buddy.'); voiceSendTracking = null;
     voiceFeedbackTimer = setTimeout(() => { voiceFeedback.hidden = true; }, 3500);
-  } else if (record.state === 'submitted') voiceResult('Message submitted. Waiting for delivery confirmation...');
+  } else if (record.state === 'accepted') { voiceResult(acceptedReceipt); voiceSendTracking = null; }
+  else if (record.state === 'submitted') voiceResult('Message submitted. Waiting for delivery confirmation...');
   else if (record.state === 'rejected') { voiceResult('Not sent: ' + record.detail); voiceSendTracking = null; }
   else if (record.state === 'unknown' && !sending) voiceResult('Delivery not confirmed. Check the terminal; do not repeat.');
 }
@@ -2257,7 +2436,7 @@ function voiceTranscript(text, epoch, target) {
     if (screenshotDrafts.has(selected)) { voiceResult('Screenshot requires explicit Send click. Nothing sent.'); return; }
     if ($('prompt').value.trim() && !/^[\s]*[\/<]/.test($('prompt').value) && !$('send-button').disabled) {
       voiceSendTracking = {thread:selected, requestId:null};
-      voiceResult('Heard: "submit message". ' + (shouldQueue() ? 'Adding draft to queue...' : 'Submitting draft...') + ' Watch the message in the conversation; do not repeat.');
+      voiceResult('Heard: "submit message". ' + 'Submitting draft...' + ' Watch the message in the conversation; do not repeat.');
       void submitPrompt(false);
     } else {
       const reason = !$('prompt').value.trim() ? 'There is no draft to send; the previous one may already be submitted.' : /^[\s]*[\/<]/.test($('prompt').value) ? 'Voice sending commands is not supported.' : $('send-button').title;

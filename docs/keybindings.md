@@ -7,6 +7,7 @@ Mod means Ctrl on Windows/Linux and Cmd on macOS.
 
 | Action | Shortcut |
 | --- | --- |
+| Search active-session prompts and responses | Mod+Shift+F |
 | Open thread switcher (browser and desktop) | Mod+Shift+K |
 | Open thread switcher (desktop only) | Mod+K |
 | Recent threads (desktop only) | Ctrl+Tab / Ctrl+Shift+Tab |
@@ -21,20 +22,31 @@ Mod means Ctrl on Windows/Linux and Cmd on macOS.
 | Inspect focused provider | Enter or Space |
 | Close picker and restore trigger focus | Escape |
 | Jump to first nine visible threads | Mod+1 through Mod+9; Alt+1 through Alt+9 fallback |
+| Jump to visible threads 10-19 | Ctrl+Shift+0 through Ctrl+Shift+9; Alt+Shift+0..9 fallback; Cmd+Shift also on Mac |
 | Send in default Enter mode | Enter |
 | Insert newline | Shift+Enter |
 | Send in configurable Mod+Enter mode | Mod+Enter |
 | Toggle browser dictation recording | Mod+Shift+D |
 | Discard recording or pending microphone permission | Escape |
 
-Use the Send shortcut setting in the header to choose Enter or Mod+Enter; it is saved per browser/app profile. Keyboard send uses the same enabled-state, consent, idle, and delivery checks as clicking Send. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
+Use the Send shortcut setting in the header to choose Enter or Mod+Enter; it is saved per browser/app profile. In development 0.3.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
 
-T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, interrupt, and application settings shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native; Harken does not claim T3's full-history search.
+T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, interrupt, and application settings shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
 
 ![Synthetic thread-number search in the browser switcher](images/thread-switcher.png)
 
-Synthetic browser fixture: type a number or search by thread/project/server.
-No real session names are shown.
+Existing 0.2.3-era synthetic browser fixture, not regenerated for development
+0.3.0: type a number or search by thread/project/server. No real session names
+are shown; any old queue controls in illustrations are not current behavior.
+
+Shift adds ten to the digit: Ctrl+Shift+0 selects thread 10, Ctrl+Shift+1 selects
+11, through Ctrl+Shift+9 for 19. Alt+Shift has the same mapping; Cmd+Shift is also
+accepted on Mac. These use the displayed sidebar numbering, including filtering
+and reordering, preserve drafts, and focus the selected composer's input. Missing
+numbers do nothing. Numbered switching does not take over open dialogs/model
+pickers or IME composition. Physical top-row digit keys work even when Shift
+reports punctuation such as `!` or `@`. OS/browser shortcuts can still intercept
+keys before Harken receives them. For threads 20+, use the searchable switcher.
 
 ## Recent threads
 
@@ -57,9 +69,9 @@ Windows WebView shortcut delivery still needs runtime validation in a rebuilt ap
 
 ## Searchable thread switcher
 
-The search icon beside Settings also opens the thread switcher. It searches titles, projects, and servers from the currently rendered sidebar (including sidebar filters). Numbers are frozen at opening, so polling cannot change what a number selects. A digits-only query selects only that exact sidebar number, including numbers above 9; zero and out-of-range numbers have no results, even if titles contain those digits. Use text to search digit-bearing titles. A disappeared identity is never replaced silently; close and reopen to refresh. Opening/canceling does not stop hands-free; choosing uses normal thread selection.
+Ctrl/Cmd+Shift+K opens the keyboard thread switcher; it has no separate header button. The magnifier searches conversation content across current authorized sessions. It searches titles, projects, and servers from the currently rendered sidebar (including sidebar filters). Numbers are frozen at opening, so polling cannot change what a number selects. A digits-only query selects only that exact sidebar number, including numbers above 9; zero and out-of-range numbers have no results, even if titles contain those digits. Use text to search digit-bearing titles. A disappeared identity is never replaced silently; close and reopen to refresh. Opening/canceling does not stop hands-free; choosing uses normal thread selection.
 
-Unlike T3's Mod+K binding, browser Harken deliberately leaves Mod+K native because Chrome reserves it for the address/search bar. Desktop supports both Mod+K and Mod+Shift+K. Shortcuts work only when delivered by the browser/OS; use the search icon otherwise. Other open dialogs are not hijacked.
+Unlike T3's Mod+K binding, browser Harken deliberately leaves Mod+K native because Chrome reserves it for the address/search bar. Desktop supports both Mod+K and Mod+Shift+K. Shortcuts work only when delivered by the browser/OS; select a thread in the sidebar otherwise. Other open dialogs are not hijacked.
 
 Reorder threads with the narrow drag handle at the left of each row, or open its `...` menu and choose Move up / Move down. The menu works with touch, Enter/Space, arrow keys, and Escape; touch users can use these explicit moves instead of dragging. Dragging uses a movement threshold and captures only the handle, leaving ordinary row scrolling alone. Polls do not rebuild the sidebar while a drag or menu is active. If the filter, selected thread, host, or visible identities change during a move, the move is canceled rather than reinterpreted.
 

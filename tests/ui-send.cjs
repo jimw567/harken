@@ -23,7 +23,7 @@ const root = path.resolve(__dirname, '../ui');
     const records = new Map(); let posts=0, resolutions=0, unknown=false, identityChanged=false;
     const errors=[]; page.on('pageerror', error=>errors.push(error.message));
     await page.route('**/api/**', async route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.2.2',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
       const req=route.request(), url=new URL(req.url());
       assert.equal(req.headers().authorization,'Bearer synthetic');
       if(url.pathname==='/api/send') {
@@ -59,7 +59,8 @@ const root = path.resolve(__dirname, '../ui');
     assert.equal(await page.locator('#send-button').isDisabled(),true);
     assert.equal(await page.locator('#send-button svg').count(),1);
     assert.equal(await page.locator('#send-button').textContent(),'');
-    assert.match(await page.locator('#send-button').getAttribute('aria-label'),/Pending/);
+    assert.equal(await page.locator('#send-button').getAttribute('aria-label'),'Send');
+    assert.match(await page.locator('#send-button').getAttribute('title'),/Waiting for the message/);
     await page.locator('button.thread').filter({hasText:'Beta fixture'}).click();
     await page.waitForFunction(()=>!document.getElementById('prompt').disabled);
     await page.locator('#prompt').fill('Beta draft');

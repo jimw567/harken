@@ -2,6 +2,17 @@
 
 Date: 2026-12-14. Initial read-only investigation, not a completed feasibility certification.
 
+Current development 0.3.0 supersedes the read-only-only decision below with
+explicitly opted-in coordinated sending, not atomic concurrent control. Ordinary
+text/screenshots forward once even while working/running; the native CLI owns
+when to process them. Herdr 0.8.0 writes bracketed-paste text immediately and
+schedules Enter 300 ms later; the earlier help wording must not be read as an
+atomic text-plus-Enter or draft guard. Harken's 500 ms inline transport spacing
+is not scheduling. Commands/skills/model selection stay idle/done-only with no
+earlier unconfirmed accepted input. See [current submission](guarded-submission.md)
+and [CLI-owned handling/migration](queue.md). The dated evidence below is retained
+as investigation context, not current setup instructions or new live validation.
+
 ## Decision
 
 Proceed with a read-only Windows vertical slice: discover sessions, group by project, select a thread, and display recent exchanges. Do not enable general prompt submission yet. The installed Herdr control surface lacks two safeguards required by the plan: atomic expected-session submission and structured terminal-draft state.

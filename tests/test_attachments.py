@@ -66,7 +66,7 @@ class ScreenshotTests(unittest.TestCase):
         source = self.root / 'transcript'; source.write_text('')
         current = dict(agent='claude', pane_id='p1', terminal_id='t1', agent_session=dict(kind='id', value=self.agent['session']), agent_status='idle')
         with patch.object(server, 'transcript', return_value=source), patch.object(server, 'run', return_value={'agent': current}) as run:
-            self.assertEqual(self.journal.send(request, self.agents)['state'], 'submitted')
+            self.assertEqual(self.journal.send(request, self.agents)['state'], 'accepted')
             self.journal.send(request, self.agents)
             prompts = [c.args for c in run.call_args_list if 'prompt' in c.args]
             self.assertEqual(len(prompts), 1)
@@ -74,16 +74,19 @@ class ScreenshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.journal.send(dict(request, text='Different'), self.agents)
 
-    def test_queue_restart_edit_keeps_ids_and_dispatch_reference(self):
-        uid = self.upload(); item = str(uuid.uuid4()); thread = self.agent['id']
-        self.journal.queue_action(dict(action='enqueue', thread=thread, item_id=item, text='Inspect', attachment_ids=[uid]), self.agents)
+    def test_busy_direct_screenshot_reference_after_restart(self):
+        uid = self.upload()
         self.journal = server.SubmissionJournal(self.root / 'state')
-        self.journal.queue_action(dict(action='edit', thread=thread, item_id=item, text='Inspect revised'), self.agents)
-        self.assertEqual(json.loads(self.journal.queue_status(thread)['items'][0]['attachment_ids']), [uid])
-        self.journal.queue_action(dict(action='resume', thread=thread), self.agents)
-        with patch.object(self.journal, 'send', return_value={'state': 'submitted'}) as send:
-            self.journal.queue_action(dict(action='tick', thread=thread), self.agents)
-            self.assertEqual(send.call_args.args[0]['attachment_ids'], [uid])
+        self.agent['status'] = 'working'
+        request = dict(thread=self.agent['id'], request_id=str(uuid.uuid4()), text='Inspect', attachment_ids=[uid])
+        source = self.root / 'transcript'; source.write_text('')
+        current = dict(agent='claude', pane_id='p1', terminal_id='t1', agent_session=dict(kind='id', value=self.agent['session']), agent_status='working')
+        with patch.object(server, 'transcript', return_value=source), patch.object(server, 'run', return_value={'agent':current}) as run:
+            self.assertEqual(self.journal.send(request, self.agents)['state'], 'accepted')
+            self.journal.send(request, self.agents)
+            prompts = [call.args for call in run.call_args_list if 'prompt' in call.args]
+            self.assertEqual(len(prompts), 1)
+            self.assertIn(str(self.root / 'state' / 'attachments'), prompts[0][-1])
 
     def test_symlink_missing_and_disabled_fail_closed(self):
         uid = self.upload()

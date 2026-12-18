@@ -8,7 +8,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harken-handsfree-'));
  const browser = await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
  try {
- const page = await browser.newPage(), sends=[], errors=[]; let messages=[{id:'old',role:'assistant',text:'Historical'}];
+ const page = await browser.newPage(), sends=[], errors=[]; let status='idle', messages=[{id:'old',role:'assistant',text:'Historical'}];
  page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{
   window.level=0; window.stops=0; window.spoken=[];
@@ -19,12 +19,12 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){window.spoken.push(u.text);window.utterance=u;}}});
  });
  await page.route('**/api/**',async route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.2.2',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
   if(req.method()==='POST'){
    if(url.pathname==='/api/dictation') data={provider:'local',model:'fixture',text:'VAD synthetic draft'};
-   else {assert.equal(url.pathname,'/api/send');sends.push(req.postDataJSON());data={submission:{state:'observed'}};}
+   else {assert.equal(url.pathname,'/api/send');const body=req.postDataJSON();sends.push(body);data={submission:{state:'accepted',thread:body.thread,request_id:body.request_id}};}
   }
-  else if(url.pathname==='/api/threads')data={send_enabled:true,threads:[{id:'fixture',title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+  else if(url.pathname==='/api/threads')data={send_enabled:true,busy_send_enabled:true,threads:[{id:'fixture',title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
   else if(url.pathname==='/api/dictation/providers')data={providers:[{id:'local',configured:true,local:true,has_cost:false,model:'fixture'}]};
   else if(url.pathname==='/api/submission')data={submission:null};
   else data={messages,notice:'Synthetic'};
@@ -92,6 +92,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
    voiceTranscript('submit message',voiceEpoch,'other-thread');
  });
  assert.equal(sends.length,0);assert.equal(await page.locator('#prompt').inputValue(),'Reviewed draft');
+ status='working'; await page.waitForFunction(()=>!busy); await page.evaluate(()=>refresh());
  for (const phrase of ['submit message', 'SUBMIT MESSAGE!', '  submit   message.  ']) {
    await page.evaluate(phrase=>{
      submissions.delete(selected);save('submission',selected,null);
@@ -99,7 +100,9 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
      voiceTranscript(phrase,voiceEpoch,selected);voiceTranscript(phrase,voiceEpoch,selected);
    },phrase);
    await page.waitForFunction(()=>!sending);assert.equal(sends.at(-1).text,'Reviewed draft');
-   assert.match(await page.locator('#voice-feedback').textContent(), /submit message/);
+   assert.equal(await page.locator('#voice-feedback').textContent(), 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.');
+   assert.equal(await page.evaluate(()=>voiceSendTracking),null);
+   assert.equal(await page.evaluate(()=>submissions.get(selected).state),'accepted');
  }
  assert.equal(sends.length,3);
  await page.evaluate(()=>speakText('Read this')); assert.equal(await page.evaluate(()=>speaking),true);

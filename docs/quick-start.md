@@ -1,10 +1,10 @@
 # Quick Start
 
-Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions describe the 0.2.3 developer beta. Start with read-only access on a trusted Linux session host.
+Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.3.0 from the unchanged published 0.2.3 beta. Development 0.3.0 is a breaking API requiring matching 0.3.x UI/server/native components. Start with read-only access on a trusted Linux session host.
 
 ## Install and Start
 
-Requirements: Linux, Python 3.10 or newer, a compatible Herdr installation (0.8.0 metadata), and an existing supported session. Install the wheel into your preferred Python environment:
+Requirements: Linux, Python 3.10 or newer, compatible Herdr (0.8.0 supports the working/running input path), and an existing supported session. The following URL installs the old published 0.2.3 wheel, not development 0.3.0:
 
 ```sh
 python -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
@@ -12,8 +12,11 @@ harken-server --version
 harken-server --allow-session SESSION_UUID
 ```
 
-For development from a source checkout, use `python -m pip install .` instead.
-The Windows installer is available on the same [release page](https://github.com/jimw567/harken/releases/tag/v0.2.3); it connects to a separately started Linux server over SSH.
+For development 0.3.0, use `python -m pip install .` from this source checkout
+instead, refresh its bundled UI, and rebuild a matching 0.3.x native client if
+using desktop. There is no 0.3.0 release download implied here. The old Windows
+0.2.3 installer remains on the same [release page](https://github.com/jimw567/harken/releases/tag/v0.2.3)
+and requires a 0.2.x server, not this development server.
 
 Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, `harken-server --discover` explicitly authorizes discovery and selected-thread reading of supported sessions for your account.
 
@@ -36,8 +39,9 @@ authentication; forwarding requires no certificate. Follow the
 
 ![Connection settings with an empty token field and Reconnect button](images/connection-settings.png)
 
-Synthetic browser fixture: after a server restart, replace the token in Settings >
-Connection. The pictured password field is empty; no real credential is shown.
+Existing 0.2.3-era synthetic browser fixture, not regenerated for development
+0.3.0: after a server restart, replace the token in Settings > Connection. The
+pictured password field is empty; no real credential is shown.
 See the [illustrated UI tour](ui-tour.md) for desktop, phone, screenshot-paste,
 thread-switcher, and voice examples.
 
@@ -51,9 +55,26 @@ harken-server --allow-session SESSION_UUID --enable-send --state-dir /ABSOLUTE/P
 
 Replace the placeholder; the directory must be owned by your account with mode 0700. Keep the same directory across restarts. It contains sensitive prompts, delivery records, and screenshots. File permissions are not encryption.
 
-Select the intended session and verify its identity before sending. Do not type in or control the same terminal concurrently. Click Send once. An acknowledgment is not completion. Unconfirmed receipts are discarded after 30 seconds without resending; this does not prove the prompt was never delivered. Do not repeat an uncertain prompt without inspecting the terminal.
+Select the intended session and verify its identity. Click Send once. Development
+0.3.0 forwards ordinary text and screenshot references directly to the same CLI,
+even while working/running; the native CLI owns when to process them. Commands,
+whitelisted skills, and model selection remain idle/done-only with no earlier
+unconfirmed accepted input; `/compact` keeps its confirmation. Do not type in the
+terminal or use other controllers concurrently: Herdr's immediate bracketed paste
+and delayed Enter retain a terminal draft race despite inline transport spacing.
 
-Queued prompts require special care: resumed queues can run while disconnected, by default. Pause queues or disable Continue when disconnected if that is not intended. Queues restart paused.
+`accepted` / **Sent to CLI** is transport acknowledgment, not native enqueue,
+observation, or execution. Exact first-user transcript matching can leave several
+buffered inputs unobserved. Unknown acknowledgment blocks fresh sends for up to
+30 seconds; unconfirmed notifications expire without replay or proof of failure
+or success. Duplicate UUIDs never dispatch again, even after restart. Inspect the
+terminal before deciding to repeat related work.
+
+There is no Harken scheduler, queue UI, or native queue inspection/cancellation.
+Stop requests one Escape with identity checks/cooldown and no retry, not native
+queue cancellation. Legacy SQLite queue/attachment items stay intact, paused and
+inert without automatic resend, migration, or deletion. GET/POST `/api/queue`
+return 410 Gone; native `queue_action` is removed. See [migration](queue.md).
 
 Voice and screenshots are optional. Review provider setup and privacy before enabling voice; hosted transcription sends audio to the configured provider. Screenshots stay in the composer until Send and then become private host files referenced by the CLI, not native inline attachments.
 

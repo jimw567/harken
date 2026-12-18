@@ -1,0 +1,81 @@
+# Search Active Conversations
+
+Use the conversation-search icon in the header or **Ctrl+Shift+F**
+(**Cmd+Shift+F** on Mac). Enter a keyword or literal phrase and press Enter.
+Matching is case-insensitive; the whole query is treated as a literal substring,
+not a regular expression or query language. Browser Ctrl+F remains native.
+
+## Scope
+
+- Only current transcript files belonging to discovered, authorized live sessions
+  are searched. Idle, done, working, and running sessions are live; ended sessions
+  are not. Server session restrictions remain authoritative.
+- Search follows each file's final active parent chain. Side branches, metadata,
+  tool payloads, tool-only records, and internal command envelopes are excluded.
+- The search starts at the beginning of each current transcript, not at the
+  normal retention tail. It can find a message not retained in the client view.
+- No account-wide scan, archived transcript enumeration, or pre-`/clear` session
+  search occurs. After a clear changes the current session ID, its prior file is
+  outside the search scope.
+- Search is local to the Harken server. No query or conversation is sent to an
+  external search/model service; no persistent index or transcript copy is made.
+
+## Results and Older Exchanges
+
+Each result shows the current thread number/title/project, prompt or response,
+timestamp when available, and a highlighted excerpt. Pages contain 20 matches.
+Next/Previous pages rescan live files rather than maintaining a snapshot, so new
+work can shift results between pages.
+
+Click a result to open its prompt and associated visible responses inside a
+**temporary search-result view**. Opening rechecks authorization, current session
+ID, active-chain membership, file identity, and matched-record digest. A result
+from an ended, changed, or no-longer-authorized session is refused. Signed match
+tokens expire after ten minutes and on server restart; search again if needed.
+
+This view does not switch the active thread, overwrite your draft, reinsert old
+messages into retained history, add prompt-recall entries, or trigger read-back.
+There are no Read aloud controls in it. Close exchange clears its text. Closing
+the search dialog clears the query, results, temporary exchange, and pending
+client request. Cancel ignores late native replies; a scan already executing on
+the server can finish within its bounded budget. Opening search stops hands-free
+capture/playback to prevent late voice actions while inspecting results.
+
+The normal [History Retention](history-retention.md) policy remains unchanged:
+latest 20 prompt exchanges regardless of age plus older exchanges active in 24h.
+Unavailable/deleted transcripts cannot be recovered.
+
+## Limits and Coverage
+
+Search is bounded to avoid unbounded I/O/memory:
+
+- Query: 1-256 UTF-8 bytes after trimming; no control characters.
+- API result page: 1-50 hits (UI uses 20); offset 0-10000.
+- At most 64 sessions, 64 MiB total input, 32 MiB per file.
+- At most 200000 records total, 100000 per file, 1 MiB per JSONL record.
+- Cooperative two-second scan budget, checked between reads and processing steps.
+  A blocking filesystem operation itself cannot be preempted by this deadline.
+- Excerpts: at most 320 characters.
+- Temporary exchange: at most 100 visible messages and 256 KiB serialized JSON.
+  A truncated exchange is labeled; the matched message is kept.
+- One search/exchange operation runs at a time; another receives a busy response.
+
+A session that cannot be fully scanned within the limits is skipped rather than
+searched as an arbitrary prefix with an unknown active branch. Missing,
+malformed, ambiguous, changing, oversized, or incomplete-chain transcripts are
+reported through **Search incomplete** coverage. Never interpret no hits as
+proof a keyword is absent when coverage is incomplete. Search does not fall back
+to archived sessions to fill missing results.
+
+## Deployment
+
+Restart the updated server and refresh the browser UI. Read-only servers support
+search; `--enable-send` is not required. Browser requests use the existing bearer
+and Host policy. Native clients need the updated allowlisted search GET routes
+and a rebuilt desktop package. Query strings are omitted from native HTTP error
+messages, and server access logging remains disabled.
+
+Validation uses synthetic transcript/API fixtures, including matches older than
+retention, pre-clear exclusion, stale-token refusal, skipped coverage, safe text
+highlighting, pagination, and browser/native cancellation. It does not execute a
+skill, send a prompt, read live private transcripts, or call a speech provider.

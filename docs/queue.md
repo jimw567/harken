@@ -1,17 +1,59 @@
-# Per-thread prompt queue
+# CLI-Owned Prompt Handling
 
-In coordinated LIVE mode, Enter on a working/running thread queues ordinary text. Queue cards above the composer support inline Edit/Save/Cancel and Remove. Pause/Resume control automatic advancement; Send next never overrides idle, identity, receipt, or uncertainty checks. Slash commands are never queued. Existing idle direct-send commands are unchanged.
+This describes development 0.3.0, not the published 0.2.3 packages. Harken no
+longer has a future-turn prompt scheduler or an active queue API/UI. Ordinary
+prompts, including prompts with screenshots, are forwarded once directly to the
+same CLI whether it is idle/done or working/running. The native CLI decides when
+and how to process the input. Sending while working is not a Harken guarantee
+of a separate future turn, steering, or interruption.
 
-Queues share the private SQLite submission journal. Each Claude session can have at most 20 queued/claimed items, each at most 32 KiB UTF-8. Item UUIDs are assigned before enqueue; the same UUID becomes the submission request ID. Enqueue acknowledgment alone clears the draft. An uncertain enqueue preserves the draft and disables another enqueue until GET status confirms its UUID. Do not work around uncertainty by opening another tab.
+## What Harken Does Not Control
 
-With sending enabled, a Harken server-owned worker scans every resumed queue about every 2 seconds, independently of selected thread or browser connectivity. Discovery runs once per scan and uses the Harken server's current authorized session allowlist. GET status never dispatches. Resume only resumes; dispatch happens on a later worker or authenticated POST tick.
+There are no Pause, Resume, Send next, Edit queued, or Continue when disconnected
+controls. Harken cannot inspect, cancel, reorder, or confirm a native CLI queue.
+There is no server worker that waits for a turn to finish and drains Harken work.
+Closing the browser does not recall input already forwarded; the CLI can continue
+processing it independently. Stop agent requests one Escape, not queue cancellation.
 
-The per-queue "Continue when disconnected" checkbox defaults ON and is persisted. Closing the app, explicitly disconnecting SSH, or losing the network does not pause background queues; the Harken server must remain running. Turn it OFF to require connected client POST ticks: a heartbeat gap over 10 seconds pauses progression until explicit Resume. The worker never refreshes client heartbeats, but observes working/idle transitions for all resumed queues, even when another thread is selected. Configuration never resumes a paused queue.
+Commands, explicitly whitelisted skills, and model selection remain idle/done-only.
+They are also blocked while an earlier accepted input remains unconfirmed. They
+are never scheduled for later by Harken; `/compact` still requires its separate
+per-action confirmation. Approval/blocked/unknown states and changed or unverified
+identities remain unsupported for sending.
 
-All queues restart PAUSED and require explicit Resume, including existing queues migrated to the new background default. Resume existing disconnected queues once after upgrading; they are not automatically resumed. Approval/blocked/unknown states, changed or ambiguous pinned identities, and unknown delivery pause progression. No identity rebinding occurs. Select a recovered thread explicitly to inspect/resume its queue.
+## Transport and Receipt Are Different
 
-Advancement requires the prior submission to be observed in the transcript, the same session to have been seen working/running after dispatch, and then idle/done. A fast turn whose working phase falls between polls can conservatively stall the queue. Resume and Send next do not bypass that lifecycle gate; inspect the original terminal. A receipt alone is not turn completion.
+Herdr 0.8.0 supports the working/running path: it writes text immediately using
+bracketed paste and schedules Enter 300 ms later. This does not intentionally
+interrupt work or clear a terminal draft, but the terminal draft/input race
+remains. Avoid concurrent terminal typing, pane changes, and other controllers.
+Harken spaces inline prompt transport by 500 ms under its submission lock to
+reduce rapid text/Enter collisions. It does not guarantee lossless delivery.
+That is transport spacing, not a future-turn scheduler or native queue acknowledgment.
 
-A queue item is durably claimed before calling the existing at-most-once submission journal, outside the queue transaction. A crash around this boundary leaves an uncertain claim that is never automatically replayed, even if no submission row was written. Unknown/rejected dispatch is not requeued. There is deliberately no force-retry or manual uncertainty override.
+The journal state `accepted`, shown as **Sent to CLI**, means transport
+acknowledgment only. It does not mean natively enqueued, observed, or executed.
+Ordinary receipt matching still requires exact text in the first eligible user
+transcript record after the saved pre-dispatch offset; Harken never skips to a
+later candidate to manufacture a match. Several inputs buffered before a
+transcript update can therefore remain unobserved. Unconfirmed notifications
+expire after 30 seconds without replay or a claim of failure/success.
 
-This is coordinated control, NOT fully safe concurrent control. Herdr has no atomic expected-identity, empty-draft, or turn-completion guard. Status can lag, another controller can interleave, and disconnection can occur during an already-started POST. Avoid terminal typing and other controllers. SQLite must remain intact on durable host-local storage outside HOME; scratch cleanup or journal removal defeats persistence. Tests use synthetic sessions only and do not inject live prompts.
+An unknown acknowledgment blocks fresh sends for up to 30 seconds; inspect the
+original terminal rather than submitting the same work again. Duplicate request
+UUIDs never dispatch again, including after restart. Keep the private persistent
+SQLite journal intact. See [delivery reconciliation](reconciliation.md).
+
+## Upgrade From 0.2.x
+
+Existing SQLite queue items, their attachment references, and screenshot files
+are preserved intact, paused and inert. Development 0.3.0 never automatically
+resends, migrates into the native CLI queue, or deletes that work. There is no
+Resume or drain operation. Review any outstanding work and the original terminal
+before deciding whether to create a new explicit prompt; a new UUID is new work,
+not a safe retry of an uncertain old item.
+
+Authenticated GET and POST `/api/queue` are retired with HTTP 410 Gone. The native
+`queue_action` bridge is removed. Use matching 0.3.x UI/server/native components;
+0.2.x queue clients are incompatible. The public 0.2.3 release remains unchanged
+and still has its old behavior. See [version compatibility](version-compatibility.md).

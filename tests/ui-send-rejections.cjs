@@ -10,18 +10,18 @@ async function scenario(browser, base, native, mobile) {
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1280,height:900}});
   const errors = [], mutations = [];
   let status = 'idle', polls = 0;
+  let messages = [{id:'fixture-message',role:'assistant',timestamp:new Date(Date.now() - 60000).toISOString(),text:'Synthetic earlier answer'}];
   const record = {request_id:'synthetic-receipt',thread:a,state:'submitted',detail:'Synthetic acknowledgement'};
   let submission = null;
   function response(url) {
     const endpoint = new URL(url, base).pathname;
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.2.2',protocol_version:1};
-    if (endpoint === '/api/threads') return {send_enabled:true,queue_enabled:true,attachments_enabled:true,threads:[
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
+    if (endpoint === '/api/threads') return {send_enabled:true,busy_send_enabled:true,attachments_enabled:true,threads:[
       {id:a,title:'Alpha fixture',project:'/fixture',server:'fixture',cli:'claude',status},
       {id:b,title:'Beta fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}
     ]};
     if (endpoint === '/api/submission') return {submission:new URL(url, base).searchParams.get('thread') === a ? submission : null};
-    if (endpoint === '/api/queue') return {queue:{paused:true,continue_when_disconnected:true,items:[]}};
-    if (endpoint === '/api/messages') return {messages:[{id:'fixture-message',role:'assistant',text:'Synthetic poll ' + ++polls}]};
+    if (endpoint === '/api/messages') { polls++; return {messages}; }
     if (endpoint === '/api/dictation/providers') return {providers:[]};
     if (endpoint === '/api/models') return {models:[]};
     throw Error('Unexpected fixture route ' + endpoint);
@@ -29,7 +29,7 @@ async function scenario(browser, base, native, mobile) {
   page.on('pageerror', error => errors.push(error.message));
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command, args) => {
-      if (command === 'app_info') return {version:'0.2.2',protocol_version:1};
+      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return response(args.path);
       mutations.push(command); throw Error('Unexpected native mutation ' + command);
@@ -50,10 +50,13 @@ async function scenario(browser, base, native, mobile) {
   async function select(title) {
     if (mobile) await page.locator('#sidebar-toggle').click();
     await page.locator('button.thread').filter({hasText:title}).click();
-    await page.waitForFunction(() => statusReady.has(selected));
+    await page.waitForFunction(() => !busy && statusReady.has(selected) && document.querySelector('#messages [data-message-id]'));
   }
   const input = page.locator('#prompt');
-  const notices = page.locator('#messages .send-rejection');
+  const notices = page.locator('#messages .send-rejection-text');
+  const cards = page.locator('#messages .send-rejection');
+  const refreshView = async () => { await page.waitForFunction(() => !busy); await page.evaluate(() => refresh()); await page.waitForFunction(() => !busy); };
+  const timeline = () => page.locator('#messages > [data-message-id], #messages > .send-rejection').evaluateAll(nodes => nodes.map(node => node.dataset.messageId || 'warning'));
   await select('Alpha fixture');
   const command = '/pr rereview https://example.com/project/pull/42';
   await input.fill(command);
@@ -65,7 +68,10 @@ async function scenario(browser, base, native, mobile) {
   assert.match(explanation, /original CLI/);
   assert.match(explanation, /\/clear, \/compact \(requires confirmation\)/);
   assert.equal(await input.inputValue(), command);
-  assert.equal(await notices.evaluate(node => getComputedStyle(node).animationName), 'none');
+  assert.equal(await cards.evaluate(node => getComputedStyle(node).animationName), 'none');
+  const warningTime = await cards.locator('time').getAttribute('datetime');
+  assert(Number.isFinite(Date.parse(warningTime)));
+  assert.deepEqual(await timeline(), ['fixture-message','warning']);
   // An identical attempt does not spam the conversation or clear the draft.
   await input.press('Enter');
   assert.equal(await notices.count(), 1);
@@ -74,22 +80,46 @@ async function scenario(browser, base, native, mobile) {
   assert(polls > beforePolls, 'Polling must redraw the conversation during the persistence check');
   assert.equal(await notices.isVisible(), true);
   assert.equal(await notices.textContent(), explanation);
+  // Later prompts/replies must appear AFTER the warning, not push it back to
+  // the bottom on every redraw. Updating a pre-warning answer keeps it before.
+  const later = new Date(Date.parse(warningTime) + 1000).toISOString();
+  messages = [{...messages[0],text:'Updated earlier answer'},
+    {id:'later-user',role:'user',timestamp:later,text:'Later synthetic prompt'},
+    {id:'later-answer',role:'assistant',timestamp:later,text:'Later synthetic answer\n\n' + 'Long response paragraph.\n\n'.repeat(80)}];
+  await refreshView();
+  assert.deepEqual(await timeline(), ['fixture-message','warning','later-user','later-answer']);
+  assert.equal(await cards.locator('time').getAttribute('datetime'), warningTime);
+  assert(await cards.evaluate(node => node.getBoundingClientRect().bottom < document.getElementById('messages').getBoundingClientRect().top), 'The old warning must scroll above the viewport as later answers arrive');
+  // Redrawing while reading older text must not jump back to the bottom.
+  await page.locator('#messages').evaluate(node => { node.scrollTop = 40; node.dispatchEvent(new Event('scroll')); });
+  await page.waitForFunction(() => !followConversation);
+  messages = [...messages,{id:'another-answer',role:'assistant',timestamp:later,text:'Another later response'}];
+  await refreshView();
+  assert.equal(await page.locator('#messages').evaluate(node => node.scrollTop), 40);
   await select('Beta fixture');
   assert.equal(await notices.count(), 0);
   await select('Alpha fixture');
   assert.equal(await notices.textContent(), explanation);
   assert.equal(await input.inputValue(), command);
+  assert.deepEqual(await timeline(), ['fixture-message','warning','later-user','later-answer','another-answer']);
   if (!native) {
     await page.reload();
-    await page.waitForFunction(() => statusReady.has(selected));
+    await page.waitForFunction(() => !busy && statusReady.has(selected) && document.querySelector('#messages [data-message-id]'));
     assert.equal(await notices.textContent(), explanation);
     assert.equal(await input.inputValue(), command);
+    assert.equal(await cards.locator('time').getAttribute('datetime'), warningTime);
+    assert.deepEqual(await timeline(), ['fixture-message','warning','later-user','later-answer','another-answer']);
   }
-  // A supported slash command is still not allowed into a busy-session queue.
+  // Without usable timestamps, even retention dropping the original orphan
+  // anchor must not push an older warning below the newer conversation.
+  messages = messages.map(message => ({...message,timestamp:undefined}));
+  await refreshView();
+  assert.deepEqual(await timeline(), ['warning','later-user','later-answer','another-answer']);
+  // A supported slash command is still idle-only with direct busy sends enabled.
   status = 'working';
   await page.waitForFunction(() => threads.find(t => t.id === selected)?.status === 'working');
   await input.fill('/clear'); await input.press('Enter');
-  assert.match(await notices.last().textContent(), /Commands cannot be queued/);
+  assert.match(await notices.last().textContent(), /Commands and personal skills require an idle session/);
   assert.equal(await input.inputValue(), '/clear');
   // A blocked readiness gate must not overwrite an existing pending receipt.
   status = 'blocked'; submission = record;
@@ -106,17 +136,39 @@ async function scenario(browser, base, native, mobile) {
   // Untrusted command-like input stays text, not executable markup.
   await input.fill('<img src=x onerror=alert(1)>'); await input.press('Enter');
   assert.match(await notices.last().textContent(), /command-like input/);
-  assert.equal(await notices.locator('img').count(), 0);
+  assert.equal(await cards.locator('img').count(), 0);
   // Reject before uploading a screenshot, and retain its preview.
   await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
   await input.fill(command); await input.press('Enter');
   assert.match(await notices.last().textContent(), /\/pr is not supported/);
   assert.equal(await page.locator('#screenshot-preview img').isVisible(), true);
   assert.equal(await input.inputValue(), command);
+  // Multiple warnings stay at their own anchors, including after another poll.
+  assert.equal(await cards.count(), 6);
+  assert.equal((await timeline()).indexOf('warning'), 0);
+  assert.equal((await timeline()).filter(id => id === 'warning').length, 6);
+  await refreshView();
+  assert.equal(await cards.count(), 6);
+  // Existing text-only storage migrates once, safely, without losing warnings.
+  await page.evaluate(() => {
+    save('sendRejections', selected, ['Not sent: Legacy fixture. Draft preserved.']);
+    sendRejections.delete(scope() + ':' + selected); composer();
+  });
+  assert.equal(await notices.textContent(), 'Not sent: Legacy fixture. Draft preserved.');
+  const migrated = await page.evaluate(() => saved('sendRejections', selected));
+  assert.equal(migrated.length, 1); assert(Number.isFinite(Date.parse(migrated[0].timestamp)));
+  await refreshView();
+  assert.deepEqual(await page.evaluate(() => saved('sendRejections', selected)), migrated);
+  if (!native) {
+    await page.reload();
+    await page.waitForFunction(() => !busy && statusReady.has(selected) && document.querySelector('#messages [data-message-id]'));
+    assert.deepEqual(await page.evaluate(() => saved('sendRejections', selected)), migrated);
+    assert.equal(await notices.textContent(), 'Not sent: Legacy fixture. Draft preserved.');
+  }
   assert.deepEqual(mutations, []);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log('PASS: persistent main-window rejections, draft/receipt preservation, thread isolation, zero mutations (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');
+  console.log('PASS: chronological timestamped warnings, scrolling, reload/migration, draft/receipt preservation, thread isolation, zero mutations (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');
 }
 
 (async () => {
