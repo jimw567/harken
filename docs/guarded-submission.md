@@ -14,8 +14,8 @@ forwarding once through Herdr. Ordinary prompts and screenshot file references
 can be forwarded when idle/done or working/running; the native CLI owns when to
 process them. Approval/blocked/unknown states and changed or unverified identities
 remain unsupported. Commands, whitelisted skills, and model selection require
-idle/done and no earlier unconfirmed accepted input. `/compact` keeps its
-separate per-action confirmation.
+idle/done and no earlier unconfirmed accepted input. Exact argument-free
+`/compact` submits directly without an additional Harken confirmation.
 
 Herdr 0.8.0's `AgentPromptParams` contains `target`, `text`, and optional `wait`,
 not expected-session, draft, lease, or idempotency guards. On its working path,

@@ -57,9 +57,9 @@ transcript evidence; several buffered inputs can remain unobserved. Notification
 expire after 30 seconds without replay, and unknown acknowledgment blocks fresh
 sends for up to that window. Duplicate UUIDs never replay even after restart.
 Commands, whitelisted skills, and model selection require idle/done with no earlier
-unconfirmed accepted input; `/compact` keeps its confirmation. Legacy SQLite
-queue/attachment items stay intact, paused and inert with no automatic resend,
-migration, or deletion. See [CLI-owned handling](queue.md).
+unconfirmed accepted input; exact argument-free `/compact` submits directly
+without an additional Harken confirmation. Legacy SQLite queue/attachment items
+stay intact, paused and inert with no automatic resend, migration, or deletion. See [CLI-owned handling](queue.md).
 
 ## Find a Thread by Number or Name
 

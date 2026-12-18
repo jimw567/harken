@@ -371,11 +371,7 @@ fn allowed_personal_skill(text: &str, policy: &Value) -> bool {
         && entries.iter().any(|entry| entry.as_str() == Some(command))
 }
 #[tauri::command]
-async fn send_prompt(thread: String, request_id: String, text: String, confirmed_clear: Option<bool>, confirmed_compact: Option<bool>, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
-    if confirmed_clear.is_some()
-        || (text == "/compact" && confirmed_compact != Some(true)) || (text != "/compact" && confirmed_compact.is_some()) {
-        return Err("Exact /clear or /compact requires its own explicit confirmation.".into());
-    }
+async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     let custom_command = text.trim_start().starts_with('/')
         && !["/cost", "/context", "/clear", "/compact"].contains(&text.as_str())
         && !valid_rename(&text);
@@ -403,8 +399,6 @@ async fn send_prompt(thread: String, request_id: String, text: String, confirmed
         if ids.len() != 1 || ids[0].len() != 36 || text.trim_start().starts_with('/') { return Err("Invalid screenshot references".into()); }
         payload["attachment_ids"] = serde_json::json!(ids);
     }
-    if confirmed_clear == Some(true) { payload["confirmed_clear"] = serde_json::json!(true); }
-    if confirmed_compact == Some(true) { payload["confirmed_compact"] = serde_json::json!(true); }
     let response = client.post(format!("http://127.0.0.1:{}/api/send", connection.port))
         .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
         .json(&payload)

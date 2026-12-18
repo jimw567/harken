@@ -101,7 +101,8 @@ private (mode `0600`) `config.json` inside `--state-dir`, for example
 `{"allowed_skills": ["/pr", "/my-review"]}`, and restart the server. Settings >
 Personal skills shows the loaded whitelist. Commands, whitelisted skills, and
 model selection require idle/done and no earlier unconfirmed accepted input;
-`/compact` confirmation is unchanged. See [command policy](docs/commands.md)
+exact argument-free `/compact` submits directly without an additional Harken
+confirmation. See [command policy](docs/commands.md)
 for the format, limits, and security implications.
 
 **Coordinated control is not atomic safe concurrent control.** Herdr lacks an

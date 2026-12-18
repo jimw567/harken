@@ -52,6 +52,34 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(activity['text'], 'Tool: Bash - Run tests')
         self.assertNotIn('private command', activity['text'])
 
+    def test_terminal_display_text_shared_cases(self):
+        cases = json.loads((Path(__file__).parent / 'tests/display-text-cases.json').read_text())
+        for case in cases:
+            with self.subTest(name=case['name']):
+                clean = server.display_text(case['input'])
+                self.assertEqual(clean, case['output'])
+                self.assertEqual(server.display_text(clean), clean)
+
+    def test_terminal_output_cleaned_without_changing_transcript_or_ids(self):
+        raw = '\x1b[2mCompacted\x1b[22m\r\n\tCode: \\x1b[31m\x00'
+        rows = [self.row('prompt', None, 'user', 'Question'),
+                self.row('answer', 'prompt', 'assistant', [{'type': 'text', 'text': raw}])]
+        result = self.parse(rows)
+        self.assertEqual(result['messages'][-1]['text'], 'Compacted\n\tCode: \\x1b[31m')
+        self.assertEqual(result['messages'][-1]['id'], 'answer')
+        self.assertEqual(result['activity']['text'], 'Assistant update: Compacted\n\tCode: \\x1b[31m')
+        self.assertEqual(rows[-1]['message']['content'][0]['text'], raw)
+        self.assertFalse(self.parse([self.row('empty', None, 'assistant', '\x1b[0m\x00')])['messages'])
+        tool = self.row('tool', 'answer', 'assistant', [{'type': 'tool_use', 'name': 'Bash',
+                        'input': {'description': '\x1b[32mRun tests\x1b[0m'}}])
+        self.assertEqual(self.parse(rows + [tool])['activity']['text'], 'Tool: Bash - Run tests')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'session.jsonl'
+            original = b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+            path.write_bytes(original)
+            server.recent(path)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_model_from_latest_active_assistant(self):
         a = self.row('a', None, 'assistant', 'first'); a['message']['model'] = 'model-one'
         b = self.row('b', 'a', 'assistant', 'other branch'); b['message']['model'] = 'wrong-model'

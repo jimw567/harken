@@ -7,8 +7,9 @@ not current setup instructions. Opt-in coordinated sending now forwards ordinary
 text/screenshots once to the same CLI even while working/running; the native CLI
 owns when to process them. There is no Harken prompt scheduler or queue UI.
 Commands/skills/model selection remain idle/done-only and blocked by earlier
-unconfirmed accepted input; `/compact` confirmation is unchanged. Strict atomic
-identity/draft safety remains unimplemented. See [current requirements](requirements.md),
+unconfirmed accepted input; exact argument-free `/compact` submits directly
+without an additional Harken confirmation. Strict atomic identity/draft safety
+remains unimplemented. See [current requirements](requirements.md),
 [submission limits](guarded-submission.md), and [migration](queue.md). Current
 0.3.x components are incompatible with the unchanged published 0.2.3 packages.
 

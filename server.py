@@ -27,9 +27,9 @@ _dictation_spec.loader.exec_module(dictation)
 _attachment_spec = importlib.util.spec_from_file_location('harken_attachments', ROOT / 'attachments.py')
 attachments = importlib.util.module_from_spec(_attachment_spec)
 _attachment_spec.loader.exec_module(attachments)
-# Built-in commands keep their dedicated argument/confirmation rules.
-SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear'))
-CONFIRMED_COMMANDS = {'/compact': 'confirmed_compact'}
+# Built-in commands keep their dedicated argument rules, without extra approval.
+SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
+ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
 SKILL_NAME = re.compile(r'/[A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*')
 # Personal skills must not turn terminal lifecycle/configuration controls into
 # unrestricted commands. Names are matched case-insensitively for reservation.
@@ -164,7 +164,7 @@ def parse_command_envelope(content):
     return fields
 
 
-def command_envelope(content, expected, confirmed_clear=False, confirmed_compact=False, allowed_skills=frozenset()):
+def command_envelope(content, expected, allowed_skills=frozenset()):
     fields = parse_command_envelope(content)
     if not fields:
         return False
@@ -172,13 +172,12 @@ def command_envelope(content, expected, confirmed_clear=False, confirmed_compact
     skill = skill_invocation(expected, allowed_skills)
     if skill:
         return (command, arguments) == skill
-    confirmed = (expected == '/clear' and confirmed_clear is True) or (expected == '/compact' and confirmed_compact is True)
     if isinstance(expected, str) and expected.startswith('/model ') and MODEL_ID.fullmatch(expected[7:]):
         return command == '/model' and fields['command-message'] == 'model' and arguments == expected[7:]
     name = rename_argument(expected)
     if name is not None:
         return command == '/rename' and fields['command-message'] == 'rename' and arguments == name
-    return (expected in SAFE_COMMANDS or confirmed) and command == expected and not arguments.strip()
+    return expected in SAFE_COMMANDS and command == expected and not arguments.strip()
 
 
 
@@ -218,6 +217,67 @@ def discover():
                            'capabilities': {'change_cli': False, 'change_model': False},
                            'model_notice': 'Live model is not exposed by the current Herdr adapter.'})
     return agents
+
+
+def display_text(text):
+    """Plain display text, not a terminal emulator or an input/receipt normalizer.
+
+    Drop CSI, OSC and other terminal control strings (including unfinished
+    streaming tails) in one pass. Preserve literal escaped examples and Unicode.
+    """
+    if not re.search(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', text):
+        return text
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    output, index = [], 0
+    while index < len(text):
+        code = ord(text[index])
+        index += 1
+        if code == 0x1b:
+            if index == len(text):
+                break
+            code = ord(text[index])
+            index += 1
+            if code not in (0x5b, 0x5d, 0x50, 0x58, 0x5e, 0x5f):
+                while 0x20 <= code <= 0x2f and index < len(text):
+                    code = ord(text[index])
+                    index += 1
+                if not 0x30 <= code <= 0x7e:
+                    index -= 1  # Preserve non-sequence text, including newlines.
+                continue
+            mode = 'csi' if code == 0x5b else 'osc' if code == 0x5d else 'string'
+        elif code == 0x9b:
+            mode = 'csi'
+        elif code in (0x90, 0x98, 0x9d, 0x9e, 0x9f):
+            mode = 'osc' if code == 0x9d else 'string'
+        else:
+            if code >= 0x20 and not 0x7f <= code <= 0x9f or code in (9, 10):
+                output.append(chr(code))
+            continue
+        if mode == 'csi':
+            while index < len(text):
+                code = ord(text[index])
+                if code in (0x18, 0x1a):  # CAN/SUB cancel the sequence.
+                    index += 1
+                    break
+                if code == 0x1b:  # A new escape starts another sequence.
+                    break
+                if 0x40 <= code <= 0x7e:
+                    index += 1
+                    break
+                if code in (9, 10) or code >= 0x80:
+                    break  # Preserve layout/Unicode after malformed CSI.
+                index += 1
+        else:
+            while index < len(text):
+                # BEL terminates OSC only; CAN/SUB cancel every string type.
+                if text[index] in ('\x18', '\x1a', '\x9c') or (mode == 'osc' and text[index] == '\x07'):
+                    index += 1
+                    break
+                if text.startswith('\x1b\\', index):
+                    index += 2
+                    break
+                index += 1
+    return ''.join(output)
 
 
 def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
@@ -265,11 +325,11 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                 tool = tools[-1]
                 inputs = tool.get('input') or {}
                 description = inputs.get('description') if isinstance(inputs, dict) else None
-                activity = {'id': row['uuid'], 'text': ('Tool: ' + str(tool.get('name', 'unknown')) + (' - ' + description if isinstance(description, str) else ''))[:200], 'timestamp': row.get('timestamp')}
+                activity = {'id': row['uuid'], 'text': display_text('Tool: ' + str(tool.get('name', 'unknown')) + (' - ' + description if isinstance(description, str) else ''))[:200], 'timestamp': row.get('timestamp')}
                 break
             texts = [b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text']
             if any(texts):
-                activity = {'id': row['uuid'], 'text': 'Assistant update: ' + ' '.join(texts)[:180], 'timestamp': row.get('timestamp')}
+                activity = {'id': row['uuid'], 'text': 'Assistant update: ' + display_text(' '.join(texts))[:180], 'timestamp': row.get('timestamp')}
                 break
     messages = []
     for row in reversed(chain):
@@ -282,6 +342,8 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             text = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
         else:
             continue
+        # Presentation only: the transcript and receipt matcher keep raw text.
+        text = display_text(text)
         command = parse_command_envelope(text)
         if command:
             name, arguments = command['command-name'], command['command-args']
@@ -407,6 +469,7 @@ class ConversationSearch:
                              and b.get('type') == 'text' and isinstance(b.get('text'), str))
         else:
             return None
+        text = display_text(text)
         if (not text.strip() or parse_command_envelope(text)
                 or re.match(r'<(?:task-notification|system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-caveat)>', text.lstrip())):
             return None
@@ -763,8 +826,8 @@ class SubmissionJournal:
                         content = pasted.group(2)
                     # Match the FIRST ordinary user turn; never skip interleaving.
                     payload = json.loads(row['payload'])
-                    matches = command_envelope(content, payload['text'], payload.get('confirmed_clear', False), payload.get('confirmed_compact', False), self.allowed_skills)
-                    if payload['text'] not in CONFIRMED_COMMANDS:
+                    matches = command_envelope(content, payload['text'], allowed_skills=self.allowed_skills)
+                    if payload['text'] not in ENVELOPE_ONLY_COMMANDS:
                         matches = matches or content.strip() == payload['text'].strip()
                     if matches and item.get('uuid'):
                         db.execute("UPDATE requests SET state='observed', detail='Exact user text observed; not proof of completion', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
@@ -935,18 +998,16 @@ class SubmissionJournal:
         original_text = payload.get('text')
         if ids is not None:
             payload['text'] = self.attachments.prompt(payload.get('thread'), payload.get('text'), ids, agents)
-        text = payload.get('text')
-        confirmation = CONFIRMED_COMMANDS.get(text) if isinstance(text, str) else None
-        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set()) | ({confirmation} if confirmation else set())
-        if set(payload) != expected or (confirmation and payload.get(confirmation) is not True):
-            raise ValueError('Exact /clear or /compact requires its own explicit confirmation')
+        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set())
+        if set(payload) != expected:
+            raise ValueError('Unexpected submission fields')
         rid, thread, text = (payload[k] for k in ('request_id', 'thread', 'text'))
         if not isinstance(rid, str) or not re.fullmatch(r'[a-f0-9-]{36}', rid):
             raise ValueError('Invalid request ID')
         uuid.UUID(rid)
         if not isinstance(thread, str) or not re.fullmatch(r'[a-f0-9]{64}', thread):
             raise ValueError('Invalid thread')
-        if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32768 or (text.lstrip().startswith('<') or (text.lstrip().startswith('/') and text not in SAFE_COMMANDS and not confirmation and not (_model_selection and text.startswith('/model ') and MODEL_ID.fullmatch(text[7:])) and rename_argument(text) is None and skill_invocation(text, self.allowed_skills) is None)) or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text):
+        if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32768 or (text.lstrip().startswith('<') or (text.lstrip().startswith('/') and text not in SAFE_COMMANDS and not (_model_selection and text.startswith('/model ') and MODEL_ID.fullmatch(text[7:])) and rename_argument(text) is None and skill_invocation(text, self.allowed_skills) is None)) or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text):
             raise ValueError('Use plain text, at most 32 KiB; commands/control input are forbidden')
         if ids is not None:
             payload['original_text'] = original_text

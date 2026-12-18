@@ -59,8 +59,9 @@ Select the intended session and verify its identity. Click Send once. Developmen
 0.3.0 forwards ordinary text and screenshot references directly to the same CLI,
 even while working/running; the native CLI owns when to process them. Commands,
 whitelisted skills, and model selection remain idle/done-only with no earlier
-unconfirmed accepted input; `/compact` keeps its confirmation. Do not type in the
-terminal or use other controllers concurrently: Herdr's immediate bracketed paste
+unconfirmed accepted input; exact argument-free `/compact` submits directly
+without an additional Harken confirmation. Do not type in the terminal or use
+other controllers concurrently: Herdr's immediate bracketed paste
 and delayed Enter retain a terminal draft race despite inline transport spacing.
 
 `accepted` / **Sent to CLI** is transport acknowledgment, not native enqueue,

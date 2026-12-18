@@ -158,7 +158,7 @@ class JournalTests(unittest.TestCase):
     def test_personal_skill_cannot_be_queued_or_change_builtin_rules(self):
         self.configure_skills(['/pr'])
         self.assertFalse(hasattr(self.journal, 'queue_action'))
-        for text in ('/compact', '/compact extra', '/model unsafe', '/clear extra', '/exit', '/permissions'):
+        for text in ('/compact extra', '/model unsafe', '/clear extra', '/exit', '/permissions'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.send(dict(self.request, text=text))
         self.assertEqual(self.dispatches, 0)
@@ -406,7 +406,6 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.dispatches, 1)
         envelope = '<command-name>/clear</command-name><command-message>clear</command-message><command-args></command-args>'
         self.assertTrue(server.command_envelope(envelope, '/clear'))
-        self.assertTrue(server.command_envelope(envelope, '/clear', True))
         # New conversation UUID is not blocked or inferred successful by old unknown.
         new_agent = dict(self.agent, id='b' * 64, session=str(uuid.uuid4()))
         self.assertIsNone(self.journal.status(new_agent['id'], new_agent['session']))
@@ -420,26 +419,25 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.journal.status(self.agent['id'], self.agent['session'])['state'], 'observed')
         self.assertEqual(self.dispatches, 2)
 
-    def test_compact_confirmation_receipt_and_no_retry(self):
-        for fields in ({}, {'confirmed_compact': False}, {'confirmed_compact': 1},
-                       {'confirmed_clear': True}, {'confirmed_compact': True, 'confirmed_clear': True}):
+    def test_compact_direct_receipt_and_no_retry(self):
+        for fields in ({'confirmed_compact': False}, {'confirmed_compact': 1},
+                       {'confirmed_compact': True}, {'confirmed_clear': True},
+                       {'confirmed_compact': True, 'confirmed_clear': True}):
             with self.assertRaises(ValueError):
                 self.send(dict(self.request, text='/compact', **fields))
-        for text in ('/compact extra', '/compact ', ' /compact', '/compact\n', '/cost', '/clear', 'hello'):
+        for text in ('/compact extra', '/compact ', ' /compact', '/compact\n'):
             with self.assertRaises(ValueError):
-                self.send(dict(self.request, text=text, confirmed_compact=True))
+                self.send(dict(self.request, text=text))
         self.assertEqual(self.dispatches, 0)
-        self.request.update(text='/compact', confirmed_compact=True)
+        self.request.update(text='/compact')
         self.assertEqual(self.send()['state'], 'submitted')
         self.journal = server.SubmissionJournal(self.directory)
         self.assertEqual(self.send()['state'], 'submitted')
         self.assertEqual(self.dispatches, 1)
         envelope = '<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>'
-        self.assertFalse(server.command_envelope(envelope, '/compact'))
-        self.assertFalse(server.command_envelope(envelope, '/compact', confirmed_clear=True))
-        self.assertTrue(server.command_envelope(envelope, '/compact', confirmed_compact=True))
-        self.assertFalse(server.command_envelope(envelope.replace('<command-args>', '<command-args>extra'), '/compact', confirmed_compact=True))
-        self.assertFalse(server.command_envelope(envelope.replace('/compact', '/clear'), '/compact', confirmed_compact=True))
+        self.assertTrue(server.command_envelope(envelope, '/compact'))
+        self.assertFalse(server.command_envelope(envelope.replace('<command-args>', '<command-args>extra'), '/compact'))
+        self.assertFalse(server.command_envelope(envelope.replace('/compact', '/clear'), '/compact'))
         with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='assistant', uuid='not-receipt', message={'content': '/compact'})) + '\n')
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
@@ -452,7 +450,7 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.dispatches, 1)
 
     def test_compact_plain_text_is_not_receipt(self):
-        self.request.update(text='/compact', confirmed_compact=True)
+        self.request.update(text='/compact')
         self.dispatch_fails = True
         self.assertEqual(self.send()['state'], 'unknown')
         with self.source.open('a') as stream:
@@ -503,8 +501,6 @@ class JournalTests(unittest.TestCase):
         self.configure_skills(['/pr'])
         for text in ('/cost', '/context', '/clear', '/compact', '/rename example', '/pr review'):
             request = dict(self.request, request_id=str(uuid.uuid4()), text=text)
-            if text == '/compact':
-                request['confirmed_compact'] = True
             self.assertEqual(self.send(request)['state'], 'rejected')
         self.assertEqual(self.dispatches, 2)
 

@@ -187,7 +187,7 @@ async function updateBrowserToken(event) {
     status.textContent = 'Wait for the current action to finish before updating the token. Nothing retried.'; return;
   }
   browserTokenUpdating = true; $('web-token-connect').disabled = true;
-  stopHandsfree(); stopSpeech(false); cancelClear(); composer();
+  stopHandsfree(); stopSpeech(false); composer();
   status.textContent = 'Checking token with the current server...';
   try {
     // Verify against this origin only. Never put a secret in a URL or replay POSTs.
@@ -209,7 +209,51 @@ async function updateBrowserToken(event) {
 }
 let threads = [], selected = null, previous = '', busy = false;
 try { selected = localStorage.getItem('harken.selectedThread') || null; } catch {}
+function displayText(text) {
+  // Presentation only. Never use this to authorize sends or match receipts.
+  // Scan once, dropping terminal sequences and unfinished streaming tails.
+  if (!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return text;
+  text = text.replace(/\r\n?/g, '\n');
+  const output = []; let index = 0;
+  while (index < text.length) {
+    let code = text.charCodeAt(index++), mode;
+    if (code === 0x1b) {
+      if (index === text.length) break;
+      code = text.charCodeAt(index++);
+      if (![0x5b, 0x5d, 0x50, 0x58, 0x5e, 0x5f].includes(code)) {
+        while (code >= 0x20 && code <= 0x2f && index < text.length) code = text.charCodeAt(index++);
+        if (code < 0x30 || code > 0x7e) index--;
+        continue;
+      }
+      mode = code === 0x5b ? 'csi' : code === 0x5d ? 'osc' : 'string';
+    } else if (code === 0x9b) mode = 'csi';
+    else if ([0x90, 0x98, 0x9d, 0x9e, 0x9f].includes(code)) mode = code === 0x9d ? 'osc' : 'string';
+    else {
+      if ((code >= 0x20 && !(code >= 0x7f && code <= 0x9f)) || code === 9 || code === 10) output.push(String.fromCharCode(code));
+      continue;
+    }
+    if (mode === 'csi') {
+      while (index < text.length) {
+        code = text.charCodeAt(index);
+        if (code === 0x18 || code === 0x1a) { index++; break; } // CAN/SUB cancel.
+        if (code === 0x1b) break; // Reprocess a new escape sequence.
+        if (code >= 0x40 && code <= 0x7e) { index++; break; }
+        if (code === 9 || code === 10 || code >= 0x80) break; // Preserve layout/Unicode after malformed CSI.
+        index++;
+      }
+    } else {
+      while (index < text.length) {
+        // BEL terminates OSC only; CAN/SUB cancel every string type.
+        if (['\x18', '\x1a', '\x9c'].includes(text[index]) || (mode === 'osc' && text[index] === '\x07')) { index++; break; }
+        if (text.startsWith('\x1b\\', index)) { index += 2; break; }
+        index++;
+      }
+    }
+  }
+  return output.join('');
+}
 function normalizeTranscriptMessage(message) {
+  if (typeof message.text === 'string') message = {...message, text:displayText(message.text)};
   // Older running servers can still return a whole CLI command envelope as
   // user text. Normalize at the display boundary too, never by substring or
   // HTML parsing: quoted examples and ordinary assistant prose stay unchanged.
@@ -244,6 +288,7 @@ function displayTranscriptMessages(messages) {
   return displayed;
 }
 function renderMarkdown(source) {
+  source = displayText(source);
   const renderer = new marked.Renderer();
   renderer.html = ({text}) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   renderer.image = ({text}) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -252,6 +297,10 @@ function renderMarkdown(source) {
     ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'del', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr'],
     ALLOWED_ATTR: ['href', 'title', 'start', 'class'],
   });
+  // Markdown entities can decode to controls after source cleanup. Clean text
+  // nodes too; do not reinterpret cleaned text as markup or touch link policy.
+  const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) walker.currentNode.textContent = displayText(walker.currentNode.textContent);
   for (const link of fragment.querySelectorAll('a')) {
     const href = link.getAttribute('href') || '';
     let parsed;
@@ -535,24 +584,6 @@ function directSendReady(thread) {
   return thread && (['idle', 'done'].includes(thread.status) || (busySendEnabled && ['working', 'running'].includes(thread.status)));
 }
 const acceptedReceipt = 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.';
-let clearApproval = null;
-const clearPanel = document.createElement('div');
-clearPanel.id = 'clear-confirmation'; clearPanel.hidden = true;
-clearPanel.setAttribute('role', 'group'); clearPanel.setAttribute('aria-label', 'Confirm clear context');
-const clearLabel = document.createElement('p');
-clearLabel.textContent = 'Clear agent context? Harken will not delete saved transcripts or history. The session identity may change; explicitly reselect the discovered session afterward. Delivery may remain unknown. Never resend automatically.';
-const clearConfirm = document.createElement('button'); clearConfirm.type = 'button'; clearConfirm.textContent = 'Confirm /clear';
-const clearCancel = document.createElement('button'); clearCancel.type = 'button'; clearCancel.textContent = 'Cancel';
-clearPanel.append(clearLabel, clearConfirm, clearCancel);
-document.querySelector('.composer').before(clearPanel);
-function cancelClear() { clearApproval = null; clearPanel.hidden = true; }
-clearCancel.onclick = cancelClear;
-// Enter in the composer only opens this panel; it never approves it.
-clearPanel.addEventListener('keydown', event => {
-  if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); }
-  if (event.key === 'Escape') cancelClear();
-});
-clearConfirm.onclick = () => submitPrompt(true);
 let sizedDraft = null, sizedWidth = null, sizedFont = null, sizedViewport = null;
 function sizeDraft() {
   const input = $('prompt'), font = getComputedStyle(input).font;
@@ -635,7 +666,6 @@ async function resolveReceipt(decision, event) {
 $('receipt-received').onclick = event => resolveReceipt('received', event);
 $('receipt-close-unresolved').onclick = event => resolveReceipt('close-unresolved', event);
 function composer() {
-  if (clearApproval && (clearApproval.id !== selected || clearApproval.text !== $('prompt').value || clearApproval.generation !== connectionGeneration)) cancelClear();
   const thread = threads.find(t => t.id === selected);
   const record = submissions.get(selected) || saved('submission', selected);
   const pending = record && ['unknown', 'submitted'].includes(record.state);
@@ -654,7 +684,7 @@ function composer() {
     stopMenu.hidden = !working; stopMenu.disabled = !canInterrupt();
   }
   renderScreenshot();
-  $('send-warning').textContent = sendEnabled ? 'Coordinated LIVE mode: NOT fully safe. Herdr has no atomic expected-identity or empty-draft check. Commands: /cost, /context; /clear clears context; /compact compresses context and may take time. Only /compact requires separate confirmation; neither deletes saved history. No terminal approvals or automatic resend.' : 'Sending and model changes are disabled. No new agent or copied conversation.';
+  $('send-warning').textContent = sendEnabled ? 'Coordinated LIVE mode: NOT fully safe. Herdr has no atomic expected-identity or empty-draft check. Commands: /cost, /context; /clear clears context; /compact compresses context and may take time. Neither requires extra confirmation or deletes saved history. No terminal approvals or automatic resend.' : 'Sending and model changes are disabled. No new agent or copied conversation.';
   $('send-warning').hidden = true;
   const reason = !thread ? 'Select a thread.'
     : !sendEnabled ? 'Start the Harken server with --enable-send. If it restarted, update the token in Settings > Connection.'
@@ -741,11 +771,10 @@ function restoreDraft() {
 }
 $('prompt').addEventListener('input', () => {
   if (!recallingHistory) historyCursors.delete(selected);
-  cancelClear();
   if (selected) { drafts.set(selected, $('prompt').value); save('draft', selected, $('prompt').value); }
   composer();
 });
-$('send-button').onclick = () => stopAgentMode() ? stopAgent() : submitPrompt(false);
+$('send-button').onclick = () => stopAgentMode() ? stopAgent() : submitPrompt();
 function validRename(text) {
   if (!text.startsWith('/rename ')) return false;
   const name = text.slice(8);
@@ -758,18 +787,18 @@ function promptRejection(text) {
   if (!text.trimStart().startsWith('/')) return null;
   if (!['/cost', '/context', '/clear', '/compact'].includes(text) && !validRename(text) && !validSkillInvocation(text)) {
     const command = /^\/[A-Za-z0-9][A-Za-z0-9_:-]{0,79}(?=\s|$)/.exec(text.trimStart())?.[0];
-    return (command ? command + ' is not supported here, or its syntax is invalid.' : 'This slash command is not supported by Harken.') + ' Supported: /cost, /context, /clear, /compact (requires confirmation), and /rename <name> (single line, up to 120 bytes).' + (allowedSkills.size ? ' Enabled personal skills: ' + [...allowedSkills].sort().join(', ') + ' (single-line arguments only).' : '') + ' Run other commands in the original CLI, or whitelist a personal skill in the server config.json (see Settings).';
+    return (command ? command + ' is not supported here, or its syntax is invalid.' : 'This slash command is not supported by Harken.') + ' Supported: /cost, /context, /clear, /compact, and /rename <name> (single line, up to 120 bytes).' + (allowedSkills.size ? ' Enabled personal skills: ' + [...allowedSkills].sort().join(', ') + ' (single-line arguments only).' : '') + ' Run other commands in the original CLI, or whitelist a personal skill in the server config.json (see Settings).';
   }
   if (!['idle', 'done'].includes(threads.find(t => t.id === selected)?.status)) return 'Commands and personal skills require an idle session. Wait until the session is idle, or run the command in the original CLI.';
   const prior = submissions.get(selected) || saved('submission', selected);
   return prior?.state === 'accepted' ? 'Commands and personal skills must wait for the earlier prompt receipt to be observed or its delivery notification to expire. Nothing retried.' : null;
 }
-async function submitPrompt(confirmedAction = false) {
-  if (stopAgentMode()) return; // Enter/voice/confirmation never doubles as agent Stop.
-  if ($('send-button').disabled) { cancelClear(); explainBlockedSend(); return; }
+async function submitPrompt() {
+  if (stopAgentMode()) return; // Enter/voice never doubles as agent Stop.
+  if ($('send-button').disabled) { explainBlockedSend(); return; }
   const id = selected, generation = connectionGeneration, originalText = $('prompt').value;
   const rejection = promptRejection(originalText);
-  if (rejection) { cancelClear(); showSendRejection(rejection); return; }
+  if (rejection) { showSendRejection(rejection); return; }
   let attachmentIds = [];
   if (screenshotDrafts.has(id)) {
     uploadingScreenshot = true; composer();
@@ -780,26 +809,12 @@ async function submitPrompt(confirmedAction = false) {
   // Uploads await I/O. Recheck current readiness without replaying anything if
   // the thread, draft, capability, receipt or another mutation changed meanwhile.
   if (selected !== id || generation !== connectionGeneration || $('prompt').value !== originalText || $('send-button').disabled) {
-    cancelClear(); showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
+    showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
   }
   const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
-  if (text === '/compact') {
-    if (!confirmedAction) {
-      clearPanel.id = text === '/compact' ? 'compact-confirmation' : 'clear-confirmation';
-      clearPanel.setAttribute('aria-label', 'Confirm ' + text + ' context');
-      clearLabel.textContent = text === '/compact'
-        ? 'Compress agent context? This does not delete saved transcripts or history. Compaction may take time. Observed receipt is not proof that compaction completed. Delivery may remain unknown. Never resend automatically.'
-        : 'Clear agent context? Harken will not delete saved transcripts or history. The session identity may change; explicitly reselect the discovered session afterward. Delivery may remain unknown. Never resend automatically.';
-      clearConfirm.textContent = 'Confirm ' + text;
-      clearApproval = {id, generation, text}; clearPanel.hidden = false; return;
-    }
-    if (!clearApproval || clearApproval.id !== id || clearApproval.generation !== generation || clearApproval.text !== text) { cancelClear(); return; }
-  } else if (confirmedAction) { cancelClear(); return; }
-  cancelClear();
   const request = {thread: id, request_id: crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {})};
   if (attachmentIds.length) { URL.revokeObjectURL(screenshotDrafts.get(id).url); screenshotDrafts.delete(id); }
   if (voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
-  if (confirmedAction) request[text === '/compact' ? 'confirmed_compact' : 'confirmed_clear'] = true;
   rememberPrompt(id, text);
   const intent = {state:'unknown', text, startedAt:Date.now(), request_id:request.request_id, detail:'Sending; outcome not yet known. Do not resend.'};
   submissions.set(id, intent); save('submission', id, intent);
@@ -809,7 +824,7 @@ async function submitPrompt(confirmedAction = false) {
   $('messages').scrollTop = $('messages').scrollHeight;
   try {
     let data;
-    if (desktop) data = await invoke('send_prompt', {thread:id, requestId:request.request_id, text, ...(attachmentIds.length ? {attachmentIds} : {}), ...(confirmedAction ? (text === '/compact' ? {confirmedCompact:true} : {confirmedClear:true}) : {})});
+    if (desktop) data = await invoke('send_prompt', {thread:id, requestId:request.request_id, text, ...(attachmentIds.length ? {attachmentIds} : {})});
     else {
       const response = await mutationFetch('/api/send', {method:'POST', headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(request), signal:AbortSignal.timeout(20000)});
       data = await response.json();
@@ -1070,12 +1085,13 @@ function resetConversationSearch() {
   conversationQuery = ''; conversationOffset = 0; conversationNext = null;
 }
 function openConversationSearch() {
-  if (document.querySelector('dialog[open]') || !clearPanel.hidden) return;
+  if (document.querySelector('dialog[open]')) return;
   conversationReturnFocus = document.activeElement; closePicker();
   stopHandsfree(); stopSpeech(false); resetConversationSearch();
   conversationSearch.showModal(); conversationSearchTrigger.setAttribute('aria-expanded','true'); $('conversation-query').focus();
 }
 function highlightedSearchText(text, query) {
+  text = displayText(text);
   const fragment = document.createDocumentFragment();
   const folded = text.toLowerCase(), needle = query.toLowerCase(); let cursor = 0, index;
   if (!needle) { fragment.append(document.createTextNode(text)); return fragment; }
@@ -1178,7 +1194,7 @@ window.addEventListener('keydown', event => {
   }
   if (event.isComposing || event.keyCode === 229) return;
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !document.querySelector('dialog[open]') && clearPanel.hidden) {
+  if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && !document.querySelector('dialog[open]')) {
     event.preventDefault(); if (!event.repeat) openConversationSearch();
   }
 }, true);
@@ -1192,7 +1208,7 @@ function visitThread(id) {
 function selectThread(id) {
   if (!threads.some(thread => thread.id === id)) return false;
   setMobileSidebar(false, mobileSidebar.matches);
-  stopHandsfree(); stopSpeech(false); cancelClear();
+  stopHandsfree(); stopSpeech(false);
   if (selected && selected !== id) visitThread(selected);
   selected = id; visitThread(id); followConversation = true;
   restoreDraft(); inspectedProvider = null; closePicker();
@@ -1221,7 +1237,7 @@ function renderRecentThreads() {
 }
 function cycleRecentThreads(direction, modifier) {
   if (!recentCycle) {
-    if (document.querySelector('dialog[open]') || !clearPanel.hidden || !$('model-popup').hidden) return false;
+    if (document.querySelector('dialog[open]') || !$('model-popup').hidden) return false;
     const live = new Map(threads.map(thread => [thread.id, thread]));
     const ids = [...new Set([selected, ...(recentThreads.get(scope()) || [])])].filter(id => live.has(id));
     if (ids.length < 2) return false;
@@ -1272,7 +1288,7 @@ const threadSwitcher = $('thread-switcher');
 const threadSearch = $('thread-switcher-search');
 let threadSnapshot = [], threadMatches = [], threadCursor = 0, threadReturnFocus = null;
 function openThreadSwitcher() {
-  if (threadSwitcher.open || document.querySelector('dialog[open]') || !clearPanel.hidden) return;
+  if (threadSwitcher.open || document.querySelector('dialog[open]')) return;
   threadReturnFocus = document.activeElement;
   closePicker();
   // Snapshot the rendered, grouped and filtered sidebar, never the API array order.
@@ -1353,7 +1369,7 @@ const modPressed = event => isMac ? event.metaKey && !event.ctrlKey : event.ctrl
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
   if (modPressed(event) && !event.altKey && event.key.toLowerCase() === 'k' && (event.shiftKey || desktop)) {
-    if (document.querySelector('dialog[open]') || !clearPanel.hidden) return;
+    if (document.querySelector('dialog[open]')) return;
     event.preventDefault(); if (!event.repeat) openThreadSwitcher(); return;
   }
   if (modPressed(event) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') {
@@ -1378,7 +1394,7 @@ document.addEventListener('keydown', event => {
   // Use physical digit codes for Shift+number: event.key is !/@/# on many
   // layouts. Numpad digits are accepted when reported as ordinary numbers.
   const digit = /^Digit[0-9]$/.test(event.code) ? Number(event.code.slice(5)) : /^[0-9]$/.test(event.key) ? Number(event.key) : null;
-  if (numberedThreadShortcut && digit !== null && (event.shiftKey || digit > 0) && $('model-popup').hidden && !document.querySelector('dialog[open]') && clearPanel.hidden) {
+  if (numberedThreadShortcut && digit !== null && (event.shiftKey || digit > 0) && $('model-popup').hidden && !document.querySelector('dialog[open]')) {
     const threadNumber = event.shiftKey ? 10 + digit : digit;
     const target = $('projects').querySelectorAll('button.thread')[threadNumber - 1];
     if (target) { event.preventDefault(); if (!event.repeat) target.click(); }
@@ -1393,12 +1409,11 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       if (!event.repeat && !stopAgentMode()) {
         if ($('send-button').disabled) explainBlockedSend();
-        else void submitPrompt(false);
+        else void submitPrompt();
       }
     }
     return;
   }
-  if (event.key === 'Escape' && !clearPanel.hidden) { event.preventDefault(); cancelClear(); return; }
   if (event.key === 'Escape' && !$('model-popup').hidden) { event.preventDefault(); closePicker(true); }
   if (event.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) { event.preventDefault(); $('search').focus(); }
   if (['ArrowDown', 'ArrowUp'].includes(event.key) && !$('model-popup').hidden) {
@@ -1783,7 +1798,7 @@ async function refresh() {
         const prior = latestActivities.get(id);
         if (prior?.id !== data.activity.id) {
           const reported = Date.parse(data.activity.timestamp);
-          latestActivities.set(id, {...data.activity, changedAt:Number.isFinite(reported) ? Math.min(Date.now(), reported) : Date.now()});
+          latestActivities.set(id, {...data.activity, text:displayText(data.activity.text), changedAt:Number.isFinite(reported) ? Math.min(Date.now(), reported) : Date.now()});
           activityChecks.delete(id);
         }
       }
@@ -1794,7 +1809,7 @@ async function refresh() {
         : 'No model is recorded in the recent active transcript branch yet.';
       updatePicker(thread);
       $('notice').textContent = '';
-      const messages = data.messages.map(normalizeTranscriptMessage);
+      const messages = data.messages.map(normalizeTranscriptMessage).filter(message => message.text?.trim());
       const historyKey = scope() + ':' + id;
       const history = visibleHistory.get(historyKey) || new Map();
       mergeTranscriptHistory(history, messages);
@@ -2437,7 +2452,7 @@ function voiceTranscript(text, epoch, target) {
     if ($('prompt').value.trim() && !/^[\s]*[\/<]/.test($('prompt').value) && !$('send-button').disabled) {
       voiceSendTracking = {thread:selected, requestId:null};
       voiceResult('Heard: "submit message". ' + 'Submitting draft...' + ' Watch the message in the conversation; do not repeat.');
-      void submitPrompt(false);
+      void submitPrompt();
     } else {
       const reason = !$('prompt').value.trim() ? 'There is no draft to send; the previous one may already be submitted.' : /^[\s]*[\/<]/.test($('prompt').value) ? 'Voice sending commands is not supported.' : $('send-button').title;
       voiceResult('Heard: "submit message". NOT SENT: ' + reason);

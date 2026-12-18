@@ -22,6 +22,7 @@ The name reflects listening closely, especially understanding the user's speech 
 ### R2. Graphical presentation
 
 - Provide a graphical experience in the direction of T3 Code, rather than only embedding a raw terminal.
+- Present transcript responses, activity previews, search excerpts, and temporary exchanges as clean text, not raw terminal output. Remove ANSI/terminal control sequences and unsupported invisible controls before rendering or copying; normalize CRLF/carriage returns to newlines. Preserve normal Unicode, tabs, line breaks, Markdown/code, and literal escaped examples. Code-block Copy, ordinary text selection, and read-aloud must not reintroduce hidden controls. This is presentation cleanup only: leave source transcripts, exact delivery evidence, drafts, and send-side safety validation unchanged.
 - Remain lightweight. The user found T3 Code too heavyweight; the specific causes and measurable resource budgets remain to be defined.
 - Support a custom workflow rather than assuming Ovis's feature set is sufficient.
 - Keep the GUI as close to T3 Code as possible, not merely loosely inspired by it. The user likes its project and thread management and wants those organizational capabilities in Harken.
@@ -149,9 +150,9 @@ The name reflects listening closely, especially understanding the user's speech 
 
 ### R10c. Explicit context compaction
 
-- Support exact argument-free `/compact` in coordinated mode with a separate per-action confirmation explaining context compression.
-- Preserve transcript files and submission history. Receipt is not completion; compaction can take time, and the UI must not claim success solely from command delivery.
-- Editing the command, canceling, or changing threads invalidates confirmation. Do not automatically retry an uncertain compaction command.
+- Support exact argument-free `/compact` in coordinated mode, submitting directly on Send or Enter without an additional Harken confirmation. Use the standard submission request payload, not a confirmation field; whitespace, arguments, and extra lines remain unsupported.
+- Preserve source transcript files and submission history. Receipt is not completion; compaction can take time, and the UI must not claim success solely from command delivery.
+- Preserve idle/done and identity checks and the barrier for earlier unconfirmed accepted input. Permit at most one dispatch attempt per request UUID, including after restart; do not automatically retry an uncertain compaction command.
 
 ### R10d. Direct input and CLI-owned handling (replaces future-turn queue)
 
@@ -159,7 +160,7 @@ The name reflects listening closely, especially understanding the user's speech 
 - Do not expose Pause, Resume, Send next, Edit queued, or Continue when disconnected. Harken cannot inspect, cancel, reorder, or confirm the native CLI queue. No background worker drains Harken prompts after disconnect.
 - Herdr 0.8.0's working path writes text immediately using bracketed paste and schedules Enter 300 ms later. No intentional interruption or terminal draft clearing is performed. Terminal draft/input races remain; avoid simultaneous terminal typing, pane changes, and other controllers.
 - Space inline prompt transport by 500 ms under the submission lock to reduce rapid text/Enter collisions, not guarantee lossless delivery. This is transport spacing, not a future-turn scheduler, turn-completion gate, or queue confirmation.
-- Keep commands, whitelisted skills, and model selection idle/done-only and blocked by earlier unconfirmed accepted input. `/compact` retains its separate per-action confirmation. Unsupported interactive states and identities fail closed.
+- Keep commands, whitelisted skills, and model selection idle/done-only and blocked by earlier unconfirmed accepted input. Exact argument-free `/compact` submits directly without an additional Harken confirmation. Unsupported interactive states and identities fail closed.
 - Preserve all legacy SQLite queue/attachment items intact, paused and inert, without automatic resend, migration to native input, or deletion. There is no Resume/drain operation.
 - Retire authenticated GET/POST `/api/queue` with HTTP 410 Gone and remove native `queue_action`. Require matching 0.3.x UI/server/native components; published 0.2.3 artifacts remain unchanged.
 - Preserve durable at-most-once dispatch accounting and exact first-user transcript evidence. Sent to CLI is transport acknowledgment, not natively enqueued/observed/executed. Unconfirmed notifications expire after 30 seconds with no replay; duplicate UUIDs remain non-replayable across restart.

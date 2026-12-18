@@ -18,12 +18,12 @@ async function scenario(browser,base,native,mobile){
   if(p==='/api/search'){
    if(delayed)await new Promise(resolve=>release=resolve);
    const query=parsed.searchParams.get('q'),offset=Number(parsed.searchParams.get('offset'));
-   return{results:[{...result,excerpt:'Older '+query+' response <img src=x onerror=alert(1)>',message_id:offset?'second-answer':'old-answer'}],next_offset:offset?null:20,coverage:{complete:!incomplete,scanned_sessions:incomplete?1:2,total_sessions:2,skipped_sessions:incomplete?1:0,detail:incomplete?'One current transcript exceeded the scan limit.':'Searched 2 authorized live-session transcripts.'}};
+   return{results:[{...result,excerpt:'Older \x1b[31m'+query+'\x1b[0m response <img src=x onerror=alert(1)>',message_id:offset?'second-answer':'old-answer'}],next_offset:offset?null:20,coverage:{complete:!incomplete,scanned_sessions:incomplete?1:2,total_sessions:2,skipped_sessions:incomplete?1:0,detail:incomplete?'One current transcript exceeded the scan limit.':'Searched 2 authorized live-session transcripts.'}};
   }
   if(p==='/api/search/exchange'){
    assert.equal(parsed.searchParams.get('token'),'signed-fixture');
    if(stale){const error=new Error('Stale session');error.status=409;throw error;}
-   return{thread:b,session:'current-session',match_id:'old-answer',bounded:false,messages:[{id:'old-prompt',role:'user',timestamp:'2000-01-01T00:00:00Z',text:'Please fix keyboard focus.'},{id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',text:'The keyboard focus fix is <img src=x onerror=alert(1)> plain text.'}]};
+   return{thread:b,session:'current-session',match_id:'old-answer',bounded:false,messages:[{id:'old-prompt',role:'user',timestamp:'2000-01-01T00:00:00Z',text:'Please fix keyboard focus.'},{id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',text:'The \x1b[32mkeyboard focus\x1b[0m fix is <img src=x onerror=alert(1)> plain text.\r\n\tcode\x00'}]};
   }
   throw Error('Unexpected route '+p);
  }
@@ -51,6 +51,8 @@ async function scenario(browser,base,native,mobile){
  assert.match(await page.locator('.conversation-result strong').textContent(),/2\. Beta fixture/);
  assert.equal(await page.locator('.conversation-result mark').textContent(),'keyboard focus');
  assert.equal(await page.locator('#conversation-results img').count(),0);
+ assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(await page.locator('#conversation-results').textContent()),false);
+ assert.equal((await page.locator('#conversation-results').textContent()).includes('[31m'),false);
  assert.equal(await page.locator('#conversation-next').isVisible(),true);
  await page.locator('#conversation-next').click();await page.waitForFunction(()=>!conversationSearchAbort);
  assert.equal(await page.locator('#conversation-next').isVisible(),false);assert.equal(await page.locator('#conversation-prev').isVisible(),true);
@@ -61,6 +63,9 @@ async function scenario(browser,base,native,mobile){
  assert.equal(await page.locator('#search-exchange article').count(),2);
  assert.equal(await page.locator('#search-exchange .read-aloud').count(),0);
  assert.equal(await page.locator('#search-exchange img').count(),0);
+ const exchangeText=await page.locator('#search-exchange-messages').textContent();
+ assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(exchangeText),false);
+ assert.equal(exchangeText.includes('[32m'),false);assert.match(exchangeText,/plain text\.\n\tcode/);
  assert.equal(await page.evaluate(()=>selected),initial);
  assert.equal(await page.locator('#prompt').inputValue(),'Unsent draft');
  assert.equal(await page.evaluate(()=>JSON.stringify([...visibleHistory])),historyBefore);

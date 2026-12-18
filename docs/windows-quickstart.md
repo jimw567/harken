@@ -77,9 +77,9 @@ it across restarts. Losing it loses durable duplicate protection.
 Choose the intended thread and send once. Ordinary text and screenshots forward
 directly to the same CLI even while working/running; the native CLI owns when to
 process them. Commands, whitelisted skills, and model selection require idle/done
-and no earlier unconfirmed accepted input; `/compact` keeps its confirmation.
-Do not type in the terminal or use another controller concurrently: Herdr has no
-atomic identity/draft guard. Its immediate bracketed paste and delayed Enter
+and no earlier unconfirmed accepted input; exact argument-free `/compact` submits
+directly without an additional Harken confirmation. Do not type in the terminal
+or use another controller concurrently: Herdr has no atomic identity/draft guard. Its immediate bracketed paste and delayed Enter
 retain a draft race; Harken's inline spacing is transport-only, not scheduling.
 
 `accepted` / Sent to CLI means transport acknowledgment, not native enqueue,

@@ -125,6 +125,21 @@ class SearchTests(unittest.TestCase):
         self.assertFalse(self.search('excluded')['results'])
         self.assertEqual([row['message_id'] for row in self.search('ordinary visible')['results']], ['mixed'])
 
+    def test_search_and_exchange_use_clean_display_text_but_raw_digest(self):
+        raw = '\x1b[31mcolored\x1b[0m phrase\r\n\tcode\x00'
+        self.add('colored', 'assistant', raw)
+        original = self.path.read_bytes()
+        result = self.search('colored phrase')['results'][0]
+        self.assertEqual(result['excerpt'], 'colored phrase\n\tcode')
+        exchange = self.searcher.exchange([self.agent], result['match_token'])
+        self.assertEqual(exchange['messages'][-1]['text'], 'colored phrase\n\tcode')
+        self.assertFalse(self.search('[31m')['results'])
+        self.assertEqual(self.path.read_bytes(), original)
+        # Changing only formatting must still invalidate raw-record evidence.
+        self.rows[-1]['message']['content'] = raw.replace('[31m', '[32m')
+        self.write()
+        self.assert_error(409, self.searcher.exchange, [self.agent], result['match_token'])
+
     def test_strict_parameter_validation_and_defaults(self):
         parse = self.searcher.parameters
         self.assertEqual(parse('q=++hello+world++'), ('hello world', 0, 20))

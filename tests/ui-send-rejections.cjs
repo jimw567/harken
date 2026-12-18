@@ -66,7 +66,8 @@ async function scenario(browser, base, native, mobile) {
   const explanation = await notices.textContent();
   assert.match(explanation, /^Not sent: \/pr is not supported/);
   assert.match(explanation, /original CLI/);
-  assert.match(explanation, /\/clear, \/compact \(requires confirmation\)/);
+  assert.match(explanation, /\/clear, \/compact, and \/rename/);
+  assert.doesNotMatch(explanation, /requires confirmation/);
   assert.equal(await input.inputValue(), command);
   assert.equal(await cards.evaluate(node => getComputedStyle(node).animationName), 'none');
   const warningTime = await cards.locator('time').getAttribute('datetime');

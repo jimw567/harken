@@ -17,9 +17,9 @@ processing it independently. Stop agent requests one Escape, not queue cancellat
 
 Commands, explicitly whitelisted skills, and model selection remain idle/done-only.
 They are also blocked while an earlier accepted input remains unconfirmed. They
-are never scheduled for later by Harken; `/compact` still requires its separate
-per-action confirmation. Approval/blocked/unknown states and changed or unverified
-identities remain unsupported for sending.
+are never scheduled for later by Harken. Exact argument-free `/compact` submits
+directly without an additional Harken confirmation. Approval/blocked/unknown
+states and changed or unverified identities remain unsupported for sending.
 
 ## Transport and Receipt Are Different
 

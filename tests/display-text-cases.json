@@ -1,0 +1,127 @@
+[
+  {
+    "name": "plain text and Unicode",
+    "input": "A < B; x >= 2.\n\tCode: \\x1b[31m and \\u001b remain literal.\n\u4f60\u597d \ud83d\ude00 caf\u00e9",
+    "output": "A < B; x >= 2.\n\tCode: \\x1b[31m and \\u001b remain literal.\n\u4f60\u597d \ud83d\ude00 caf\u00e9"
+  },
+  {
+    "name": "compact terminal output",
+    "input": "\u001b[2mCompacted (ctrl+o to see full summary)\u001b[22m",
+    "output": "Compacted (ctrl+o to see full summary)"
+  },
+  {
+    "name": "colors and cursor commands",
+    "input": "\u001b[31mError\u001b[0m: a\u001b[2Kb\u001b[1;2Hc\u001b[?25ld",
+    "output": "Error: abcd"
+  },
+  {
+    "name": "line endings",
+    "input": "one\r\ntwo\rthree\n\tfour",
+    "output": "one\ntwo\nthree\n\tfour"
+  },
+  {
+    "name": "C0 DEL and C1 controls",
+    "input": "a\u0000b\u0003c\bd\u000be\ff\u001fg\u007fh\u0085i",
+    "output": "abcdefghi"
+  },
+  {
+    "name": "C1 CSI color",
+    "input": "\u009b38;2;1;2;3mcolor\u009b0m",
+    "output": "color"
+  },
+  {
+    "name": "OSC link BEL",
+    "input": "\u001b]8;;https://example.invalid/\u0007link label\u001b]8;;\u0007",
+    "output": "link label"
+  },
+  {
+    "name": "OSC link ST",
+    "input": "\u001b]8;;https://example.invalid/\u001b\\link label\u001b]8;;\u001b\\",
+    "output": "link label"
+  },
+  {
+    "name": "C1 OSC and ST",
+    "input": "a\u009d0;hidden title\u009cb",
+    "output": "ab"
+  },
+  {
+    "name": "OSC clipboard data is not text",
+    "input": "a\u001b]52;c;c2VjcmV0\u0007b",
+    "output": "ab"
+  },
+  {
+    "name": "DCS SOS PM APC strings",
+    "input": "a\u001bPprivate\u001b\\b\u001bXprivate\u001b\\c\u001b^private\u001b\\d\u001b_private\u001b\\e",
+    "output": "abcde"
+  },
+  {
+    "name": "C1 control strings",
+    "input": "a\u0090private\u009cb\u0098private\u009cc\u009eprivate\u009cd\u009fprivate\u009ce",
+    "output": "abcde"
+  },
+  {
+    "name": "short and charset escapes",
+    "input": "a\u001b7b\u001b(Bc\u001b=done",
+    "output": "abcdone"
+  },
+  {
+    "name": "unfinished ESC",
+    "input": "answer\u001b",
+    "output": "answer"
+  },
+  {
+    "name": "unfinished CSI",
+    "input": "answer\u001b[38;2;",
+    "output": "answer"
+  },
+  {
+    "name": "unfinished OSC",
+    "input": "answer\u001b]0;not yet terminated",
+    "output": "answer"
+  },
+  {
+    "name": "unfinished DCS",
+    "input": "answer\u001bPnot yet terminated",
+    "output": "answer"
+  },
+  {
+    "name": "malformed escape preserves line and Unicode",
+    "input": "a\u001b\nb\u001b\u4f60",
+    "output": "a\nb\u4f60"
+  },
+  {
+    "name": "malformed CSI preserves line",
+    "input": "a\u001b[12;\nb",
+    "output": "a\nb"
+  },
+  {
+    "name": "CSI embedded BEL NUL and DEL",
+    "input": "a\u001b[3\u00071mred\u001b[0mb\u009b3\u00002\u007fmgreen\u009b0mc",
+    "output": "aredbgreenc"
+  },
+  {
+    "name": "OSC cancelled by CAN",
+    "input": "before\u001b]0;title\u0018Visible answer",
+    "output": "beforeVisible answer"
+  },
+  {
+    "name": "DCS cancelled by SUB",
+    "input": "before\u001bPpayload\u001aVisible answer",
+    "output": "beforeVisible answer"
+  },
+  {
+    "name": "BEL does not terminate DCS SOS PM APC",
+    "input": "a\u001bPprivate\u0007still-private\u001b\\b\u001bXprivate\u0007still-private\u001b\\c\u001b^private\u0007still-private\u001b\\d\u001b_private\u0007still-private\u001b\\e",
+    "output": "abcde"
+  },
+  {
+    "name": "CSI cancellation and replacement escape",
+    "input": "a\u001b[31;\u0018Visible\u001b[3\u001b[32m green\u001b[0mz",
+    "output": "aVisible greenz"
+  },
+  {
+    "name": "formatting only",
+    "input": "\u001b[31m\u001b[0m\u0000",
+    "output": ""
+  }
+]
