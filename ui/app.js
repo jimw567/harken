@@ -372,16 +372,14 @@ const latestActivities = new Map();
 const activityChecks = new Map();
 function updateActivity() {
   const thread = threads.find(t => t.id === selected);
-  const record = submissions.get(selected);
   const working = thread && ['working', 'running'].includes(thread.status);
-  const waiting = record && ['submitted', 'unknown'].includes(record.state);
   const blocked = thread?.status === 'blocked';
-  const active = Boolean(thread && (working || waiting || sending || blocked));
+  const active = Boolean(thread && (working || sending || blocked));
   activityNode.hidden = !active;
   if (!active) { activityTimes.delete(selected); activityChecks.delete(selected); return; }
   if (!activityTimes.has(selected)) activityTimes.set(selected, Date.now());
   const seconds = Math.floor((Date.now() - activityTimes.get(selected)) / 1000);
-  const label = sending ? 'Sending message' : blocked ? 'Waiting for input in the terminal' : working ? 'Agent working' : waiting ? 'Delivery unconfirmed - check terminal; no automatic resend' : 'Waiting for session response';
+  const label = sending ? 'Sending' : blocked ? 'Check terminal' : 'Working';
   const activity = latestActivities.get(selected);
   const age = activity ? Math.max(0, Math.floor((Date.now() - activity.changedAt) / 1000)) : seconds;
   const check = Math.floor(seconds / 30);
@@ -392,7 +390,9 @@ function updateActivity() {
     const state = activityChecks.get(selected);
     update = ' / ' + (state.connected ? 'Update at ' + (check * 30) + 's: ' : 'Connection not verified: ') + state.text + ' (last change ' + state.age + 's ago)';
   } else if (activity) update = ' / ' + activity.text;
-  activityNode.textContent = label + ' / ' + seconds + 's' + update;
+  const detail = label + ' / ' + seconds + 's' + update;
+  activityNode.textContent = label + ' / ' + seconds + 's';
+  activityNode.title = detail;
   activityNode.dataset.busy = String(!blocked);
   if (activityNode.parentElement !== $('messages')) $('messages').append(activityNode);
 }
@@ -476,32 +476,99 @@ function rememberSentPrompt(id, record) {
   const keep = entries.filter((entry, index) => index >= entries.length - HISTORY_MIN_PROMPTS || entry.startedAt >= Date.now() - HISTORY_AGE_MS);
   sentPrompts.set(scope() + ':' + id, keep); save('sentPrompts', id, keep);
 }
+function promptMatchText(text) {
+  // Whole-record CLI paste transport only; quoted wrappers and substrings stay
+  // literal. This display helper is never used for delivery reconciliation.
+  const pasted = /^\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\n([\s\S]*)\n<\/pasted_content id="\1">\s*$/.exec(text);
+  return displayText(pasted ? pasted[2] : text).trim();
+}
+function matchSentPrompts(entries, transcript) {
+  const history = new Map(transcript.map(message => [message.id, message]));
+  const used = new Set();
+  const receiptOwners = new Map(entries.filter(entry => entry.observed_uuid).map(entry => [entry.observed_uuid, entry.request_id]));
+  for (const entry of entries) {
+    // A delayed authoritative receipt can displace an earlier display guess.
+    if (!entry.observed_uuid && receiptOwners.has(entry.transcriptId) && receiptOwners.get(entry.transcriptId) !== entry.request_id) {
+      delete entry.transcriptId; delete entry.matchMethod; delete entry.transcriptSeen;
+    }
+    // Trust receipt UUIDs first, but do not turn a heuristic match into a receipt.
+    // Legacy greedy display matches remain suppressed if already viewed; only
+    // current conservative matches are eligible for new response associations.
+    if (entry.observed_uuid) {
+      if (entry.transcriptId !== entry.observed_uuid) delete entry.transcriptSeen;
+      entry.transcriptId = entry.observed_uuid; entry.matchMethod = 'receipt';
+    } else if (entry.matchMethod !== 'text') {
+      delete entry.transcriptId;
+    }
+    if (entry.transcriptId) used.add(entry.transcriptId);
+  }
+  const groups = new Map(), candidateOwners = new Map();
+  for (const entry of entries) {
+    if (entry.transcriptId || entry.transcriptSeen || entry.state === 'rejected') continue;
+    const text = promptMatchText(entry.text);
+    const anchor = transcript.findIndex(message => message.id === entry.afterId);
+    if (anchor < 0 && entry.afterId !== null) continue;
+    const candidates = transcript.slice(anchor + 1).filter(message => message.role === 'user' && message.kind !== 'command' && !used.has(message.id)
+      && (!Number.isFinite(Date.parse(message.timestamp)) || Date.parse(message.timestamp) >= entry.startedAt)
+      && promptMatchText(message.text) === text);
+    if (!candidates.length) continue;
+    // Repeated identical sends may be consumed FIFO only when all candidates
+    // are accounted for. A single row for several sends remains ambiguous.
+    const key = JSON.stringify([text, candidates.map(message => message.id)]);
+    if (!groups.has(key)) {
+      groups.set(key, {entries:[], candidates});
+      for (const message of candidates) candidateOwners.set(message.id, (candidateOwners.get(message.id) || 0) + 1);
+    }
+    groups.get(key).entries.push(entry);
+  }
+  for (const group of groups.values()) {
+    if (group.entries.length !== group.candidates.length || group.candidates.some(message => used.has(message.id) || candidateOwners.get(message.id) !== 1)) continue;
+    group.entries.forEach((entry, index) => {
+      entry.transcriptId = group.candidates[index].id; entry.matchMethod = 'text';
+      used.add(entry.transcriptId);
+    });
+  }
+  const matched = new Map();
+  for (const entry of entries) {
+    if (!entry.transcriptId || !history.has(entry.transcriptId)) continue;
+    entry.transcriptSeen = true;
+    if (history.get(entry.transcriptId).role === 'user' && (entry.matchMethod === 'text' || entry.matchMethod === 'receipt')) matched.set(entry.transcriptId, entry);
+  }
+  return matched;
+}
+function transcriptReplies(messages) {
+  // Consecutive user records can be one CLI turn. Never invent one response per
+  // send, infer completion, or use the position of an unobserved local echo.
+  const replies = new Map(); let prompts = [], answered = false;
+  for (const message of messages) {
+    if (message.kind === 'command') { prompts = []; answered = false; }
+    else if (message.role === 'user') {
+      if (answered) prompts = [];
+      prompts.push(message); answered = false;
+    } else if (message.role === 'assistant' && prompts.length) {
+      replies.set(message.id, {prompts:[...prompts], first:!answered}); answered = true;
+    }
+  }
+  return replies;
+}
+function associateTranscriptReplies(view, matched, transcript) {
+  // Pairing is metadata only: no extra rows, footnotes, or duplicate prompt text.
+  const replies = transcriptReplies(transcript);
+  for (const node of view.children) {
+    if (!node.dataset.messageId || node.classList.contains('sent-prompt')) continue;
+    const group = replies.get(node.dataset.messageId);
+    if (group?.prompts.some(prompt => matched.has(prompt.id))) node.dataset.replyTo = JSON.stringify(group.prompts.map(prompt => prompt.id));
+    else delete node.dataset.replyTo;
+  }
+}
 function renderSentPrompts() {
   const key = scope() + ':' + selected, view = $('messages');
   const entries = selected ? sentPromptEntries(selected) : [];
   // This cache is scoped to the current tab/endpoint and never drives sends.
-  const history = visibleHistory.get(key) || new Map(), transcript = [...history.values()];
-  const used = new Set(entries.map(entry => entry.transcriptId || entry.observed_uuid).filter(Boolean));
-  for (const entry of entries) {
-    if (!entry.transcriptId && entry.observed_uuid) entry.transcriptId = entry.observed_uuid;
-    if (!entry.transcriptId) {
-      const anchor = transcript.findIndex(message => message.id === entry.afterId);
-      // Text matching only suppresses a duplicate display, never asserts receipt.
-      // Require the original baseline (or an initially empty view), exclude
-      // timestamped older records, and consume a distinct record per send.
-      if (anchor >= 0 || entry.afterId === null) {
-        const match = transcript.slice(anchor + 1).find(message => message.role === 'user' && message.kind !== 'command' && !used.has(message.id)
-          && (!Number.isFinite(Date.parse(message.timestamp)) || Date.parse(message.timestamp) >= entry.startedAt)
-          && message.text.trim() === displayText(entry.text).trim());
-        if (match) entry.transcriptId = match.id;
-      }
-    }
-    if (entry.transcriptId) {
-      used.add(entry.transcriptId);
-      if (history.has(entry.transcriptId)) entry.transcriptSeen = true;
-    }
-  }
+  const history = visibleHistory.get(key) || new Map();
+  const matched = matchSentPrompts(entries, [...history.values()]);
   if (selected) save('sentPrompts', selected, entries);
+  associateTranscriptReplies(view, matched, [...history.values()]);
   const keep = new Set(entries.filter(entry => !entry.transcriptSeen).map(entry => entry.request_id));
   for (const [id, node] of sentPromptNodes) if (key !== sentPromptViewKey || !keep.has(id)) { node.remove(); sentPromptNodes.delete(id); }
   sentPromptViewKey = key;
@@ -516,16 +583,8 @@ function renderSentPrompts() {
       const role = document.createElement('div'); role.className = 'role'; role.textContent = 'YOU';
       const time = document.createElement('time'); time.dateTime = node.dataset.messageTimestamp; time.textContent = new Date(entry.startedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); role.append(time);
       const text = document.createElement('div'); text.className = 'markdown'; text.append(renderMarkdown(entry.text));
-      const status = document.createElement('p'); status.className = 'sent-prompt-status';
-      node.append(role, text, status); sentPromptNodes.set(entry.request_id, node);
+      node.append(role, text); sentPromptNodes.set(entry.request_id, node);
     }
-    node.querySelector('.sent-prompt-status').textContent = entry.transcriptId ? 'Receipt observed; waiting for transcript display.'
-      : entry.state === 'accepted' ? acceptedReceipt
-      : entry.state === 'discarded' ? 'Receipt notification expired. Delivery unconfirmed; not resent.'
-      : entry.state === 'observed' ? 'Receipt observed; waiting for transcript display.'
-      : entry.state === 'rejected' ? 'Not sent: ' + entry.detail
-      : entry.state === 'submitted' ? 'Submitted. Waiting for session confirmation.'
-      : 'Delivery not confirmed. Do not resend; check the terminal.';
     const anchor = timeline.findIndex(item => item.dataset.messageId === entry.afterId);
     let position = anchor < 0 ? 0 : anchor + 1;
     for (let index = anchor + 1; index < timeline.length; index++) {
@@ -671,7 +730,6 @@ async function stopAgent() {
 function directSendReady(thread) {
   return thread && (['idle', 'done'].includes(thread.status) || (busySendEnabled && ['working', 'running'].includes(thread.status)));
 }
-const acceptedReceipt = 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.';
 let sizedDraft = null, sizedWidth = null, sizedFont = null, sizedViewport = null;
 function sizeDraft() {
   const input = $('prompt'), font = getComputedStyle(input).font;
@@ -789,15 +847,15 @@ function composer() {
   $('send-button').setAttribute('aria-busy', String(sending || interruptBusy));
   $('delivery-status').dataset.state = sending ? 'sending' : record?.state === 'accepted' ? 'accepted' : pending ? record.state : !available && $('prompt').value.trim() ? 'blocked' : 'ready';
   const outgoing = $('outgoing-message');
-  outgoing.hidden = !(record && ['unknown', 'submitted', 'accepted', 'rejected', 'acknowledged', 'closed-unresolved'].includes(record.state));
+  // Routine receipt bookkeeping stays internal. Only actual transport/send
+  // problems need a visible notice; normal sends are plain conversation text.
+  outgoing.hidden = !(record && (record.state === 'rejected' || (record.state === 'unknown' && !sending)));
   const hasEcho = selected && sentPromptEntries(selected).some(entry => entry.request_id === record?.request_id);
   $('outgoing-text').textContent = outgoing.hidden || hasEcho ? '' : record.text || '';
-  const deliveryAge = record?.startedAt ? Date.now() - record.startedAt : Infinity;
-  $('delivery-status').textContent = record?.state === 'accepted' ? acceptedReceipt : record?.state === 'submitted' ? (deliveryAge < 20000 ? 'Submitted. Waiting for session confirmation.' : 'Delivery could not be matched to the transcript. It may already have arrived. Do not resend; check the terminal.')
-    : record?.state === 'unknown' ? (sending ? 'Sending...' : 'Delivery not confirmed. Do not resend; check the terminal.')
-    : record?.state === 'rejected' ? 'Not sent: ' + record.detail
-    : record?.state === 'acknowledged' ? 'Receipt explicitly acknowledged by you. Not proof of completion.'
-    : record?.state === 'closed-unresolved' ? 'Closed without resending. Receipt remains unproven.' : '';
+  $('delivery-status').textContent = outgoing.hidden ? ''
+    : record.state === 'rejected' ? 'Not sent - check terminal'
+    : 'Send unconfirmed - do not resend';
+  $('delivery-status').title = record?.detail || $('delivery-status').textContent;
   resolveButton.hidden = true; // Receipt uncertainty expires automatically; no review workflow.
   resolveButton.disabled = !thread || !['idle', 'done'].includes(thread.status);
   outgoing.append(resolveButton);
@@ -1910,6 +1968,10 @@ async function refresh() {
       // Repair already-viewed raw envelopes even if the current transcript
       // window no longer contains them after a context clear.
       for (const [key, message] of history) history.set(key, normalizeTranscriptMessage(message));
+      // Match before retention can prune an old assistant-only baseline.
+      // This affects display metadata only, never the submission journal.
+      const echoes = sentPromptEntries(id);
+      matchSentPrompts(echoes, [...history.values()]); save('sentPrompts', id, echoes);
       // Preserve the latest 20 prompt exchanges at any age, plus exchanges
       // active in 24 hours; never split a prompt from its following responses.
       const retained = trimVisibleHistory(historyKey, history, id);
@@ -2360,11 +2422,9 @@ function voiceDelivery(thread, record) {
   if (!voiceSendTracking || voiceSendTracking.thread !== thread || !record) return;
   if (voiceSendTracking.requestId && voiceSendTracking.requestId !== record.request_id) return;
   if (!voiceSendTracking.requestId) return;
-  if (record.state === 'observed') {
-    voiceResult('Delivered to Coding Buddy.'); voiceSendTracking = null;
-    voiceFeedbackTimer = setTimeout(() => { voiceFeedback.hidden = true; }, 3500);
-  } else if (record.state === 'accepted') { voiceResult(acceptedReceipt); voiceSendTracking = null; }
-  else if (record.state === 'submitted') voiceResult('Message submitted. Waiting for delivery confirmation...');
+  if (['observed','accepted','submitted'].includes(record.state)) {
+    clearTimeout(voiceFeedbackTimer); voiceFeedback.hidden = true; voiceFeedback.textContent = ''; voiceSendTracking = null;
+  }
   else if (record.state === 'rejected') { voiceResult('Not sent: ' + record.detail); voiceSendTracking = null; }
   else if (record.state === 'unknown' && !sending) voiceResult('Delivery not confirmed. Check the terminal; do not repeat.');
 }

@@ -5,7 +5,6 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), os = require('node:os');
 const root = path.resolve(__dirname, '../ui'), id = 'a'.repeat(64), other = 'b'.repeat(64);
-const receipt = 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 async function scenario(browser, base, native, mobile) {
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1280,height:900}});
@@ -89,10 +88,11 @@ async function scenario(browser, base, native, mobile) {
     assert.equal((await page.locator('.sent-prompt .markdown').last().textContent()).trim(),text);
     assert.equal(await page.locator('.sent-prompt').count(),index+1);
     assert.equal(await page.locator('#outgoing-text').textContent(),'');
-    assert.equal(await page.locator('#delivery-status').textContent(),receipt); assert.equal(await page.locator('#delivery-status').getAttribute('data-state'),'accepted');
+    assert.equal(await page.locator('#delivery-status').textContent(),''); assert.equal(await page.locator('#outgoing-message').isVisible(),false);
+    assert.equal(await page.locator('.sent-prompt-status').count(),0);
   }
   assert.notEqual(sends[0].request_id,sends[1].request_id); await refreshView(); assert.equal(sends.length,2);
-  assert.equal(await page.locator('#delivery-status').textContent(),receipt);
+  assert.equal(await page.locator('#delivery-status').textContent(),'');
   // New assistant updates must not hide or pin the two local sends at bottom.
   transcript=[{id:'later-answer',role:'assistant',text:'Later assistant update',timestamp:new Date(Date.now()+1000).toISOString()}];
   await refreshView();
@@ -176,7 +176,7 @@ async function scenario(browser, base, native, mobile) {
     sentPrompts.set(key,before);visibleHistory.set(key,history);save('sentPrompts',selected,before);renderSentPrompts();
     return[first,second,retainedAway];
   });
-  assert.deepEqual(emptyBaseline,[1,0,0],'Transcript retention must not resurrect old local echoes');
+  assert.deepEqual(emptyBaseline,[2,0,0],'Ambiguous repeats remain local until distinct transcript rows exist; retention must not resurrect echoes');
   assert.equal(requests.includes('/api/queue'),false); assert(mutations.every(action => ['send','attachment'].includes(action)));
   assert.equal(new Set(sends.map(send => send.request_id)).size,sends.length); assert.deepEqual(errors,[]);
   await page.close(); console.log('PASS: busy direct text/images, accepted receipts, serialized POST, pending/no replay, idle-only controls/capability, no scheduling (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');

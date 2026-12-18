@@ -23,6 +23,7 @@ The name reflects listening closely, especially understanding the user's speech 
 
 - Provide a graphical experience in the direction of T3 Code, rather than only embedding a raw terminal.
 - Present transcript responses, activity previews, search excerpts, and temporary exchanges as clean text, not raw terminal output. Remove ANSI/terminal control sequences and unsupported invisible controls before rendering or copying; normalize CRLF/carriage returns to newlines. Preserve normal Unicode, tabs, line breaks, Markdown/code, and literal escaped examples. Code-block Copy, ordinary text selection, and read-aloud must not reintroduce hidden controls. This is presentation cleanup only: leave source transcripts, exact delivery evidence, drafts, and send-side safety validation unchanged.
+- Conserve phone screen space: keep conversation activity/send-problem status to at most one visual line. Do not show routine receipt bookkeeping, matched-to-transcript footnotes, or response-to-prompt annotation rows. Trust the CLI to process forwarded input while retaining actual error visibility and no automatic resend.
 - Remain lightweight. The user found T3 Code too heavyweight; the specific causes and measurable resource budgets remain to be defined.
 - Support a custom workflow rather than assuming Ovis's feature set is sufficient.
 - Keep the GUI as close to T3 Code as possible, not merely loosely inspired by it. The user likes its project and thread management and wants those organizational capabilities in Harken.
@@ -164,6 +165,7 @@ The name reflects listening closely, especially understanding the user's speech 
 - Preserve all legacy SQLite queue/attachment items intact, paused and inert, without automatic resend, migration to native input, or deletion. There is no Resume/drain operation.
 - Retire authenticated GET/POST `/api/queue` with HTTP 410 Gone and remove native `queue_action`. Require matching 0.3.x UI/server/native components; published 0.2.3 artifacts remain unchanged.
 - Preserve durable at-most-once dispatch accounting and exact first-user transcript evidence. Sent to CLI is transport acknowledgment, not natively enqueued/observed/executed. Unconfirmed notifications expire after 30 seconds with no replay; duplicate UUIDs remain non-replayable across restart.
+- Provide best-effort display-only pairing for buffered prompts using exact transcript text/whole-record paste wrappers or known receipt UUIDs. Prefer ambiguity over guessing; repeated sends require distinct matching records. Associate following assistant updates with their transcript prompt or shared consecutive-prompt group as background metadata only, without visible matching footnotes/reply-link rows, claiming execution/completion, or changing receipt decisions, read-aloud opt-in, drafts, or forwarding behavior.
 
 ### R10. Selectable CLI and model
 

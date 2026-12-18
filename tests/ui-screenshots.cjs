@@ -34,7 +34,8 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
   await page.locator('button.thread').filter({hasText:'Beta fixture'}).click(); release();
   await page.waitForFunction(()=>!document.getElementById('attach-screenshot').disabled); assert.equal(sends,0);
   await page.locator('button.thread').filter({hasText:'Alpha fixture'}).click(); hold=false; await page.locator('#send-button').click();
-  await page.waitForFunction(()=>document.getElementById('delivery-status').textContent.includes('Waiting for session confirmation'));
+  await page.waitForFunction(()=>!sending&&submissions.get(selected)?.state==='submitted');
+  assert.equal(await page.locator('#outgoing-message').isVisible(),false);
   assert.equal(sends,1); assert.equal(uploads,2); assert.equal(await page.locator('#screenshot-preview img').count(),0); assert.deepEqual(errors,[]);
   console.log('PASS screenshot local paste, remove, thread scope, failure preservation, upload acknowledgement, thread-change guard and image-only send');
  } finally { await browser.close(); await new Promise(resolve=>server.close(resolve)); fs.rmSync(home,{recursive:true,force:true}); }

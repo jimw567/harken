@@ -100,7 +100,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
      voiceTranscript(phrase,voiceEpoch,selected);voiceTranscript(phrase,voiceEpoch,selected);
    },phrase);
    await page.waitForFunction(()=>!sending);assert.equal(sends.at(-1).text,'Reviewed draft');
-   assert.equal(await page.locator('#voice-feedback').textContent(), 'Sent to CLI. CLI controls when it is processed; receipt not yet observed.');
+   assert.equal(await page.locator('#voice-feedback').isVisible(), false);
    assert.equal(await page.evaluate(()=>voiceSendTracking),null);
    assert.equal(await page.evaluate(()=>submissions.get(selected).state),'accepted');
  }
