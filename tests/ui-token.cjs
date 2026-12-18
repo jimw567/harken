@@ -133,7 +133,8 @@ async function scenario(browser, base, mobile, missing) {
     assert.equal(await page.locator('#prompt').inputValue(), 'Keep my unsent draft');
     assert.equal(await page.evaluate(() => (submissions.get(selected) || saved('submission', selected)).request_id), 'pending-fixture');
     assert.equal(await page.locator('#send-button').isDisabled(), true);
-    assert.equal(await page.locator('#outgoing-text').textContent(), 'Previously attempted fixture');
+    assert.equal((await page.locator('.sent-prompt .markdown').textContent()).trim(), 'Previously attempted fixture');
+    assert.equal(await page.locator('#outgoing-text').textContent(), '');
   }
   assert.deepEqual(posts, []);
   assert.deepEqual(errors, []);

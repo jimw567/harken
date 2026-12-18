@@ -39,6 +39,15 @@ later candidate to manufacture a match. Several inputs buffered before a
 transcript update can therefore remain unobserved. Unconfirmed notifications
 expire after 30 seconds without replay or a claim of failure/success.
 
+Each ordinary prompt sent from the current browser tab also has its own local
+conversation entry, including when the CLI is busy. A later send or receipt
+notification expiry does not remove that entry. It is labeled as sent or
+unconfirmed, never as proof of execution. The tab keeps these display-only
+entries per endpoint and thread across reloads and switches; it never dispatches
+from them. A matching transcript user entry replaces the duplicate local display
+without changing the journal's receipt decision. Other tabs/devices do not gain
+these local entries until the original CLI writes the prompt to its transcript.
+
 An unknown acknowledgment blocks fresh sends for up to 30 seconds; inspect the
 original terminal rather than submitting the same work again. Duplicate request
 UUIDs never dispatch again, including after restart. Keep the private persistent

@@ -128,7 +128,8 @@ async function scenario(browser, base, native, mobile) {
   await page.evaluate(() => { submissions.get(selected).text = 'Previously submitted fixture'; composer(); });
   await input.fill('Unsent draft'); await input.press('Enter');
   assert.match(await notices.last().textContent(), /Not sent: Sent to Herdr/);
-  assert.equal(await page.locator('#outgoing-text').textContent(), 'Previously submitted fixture');
+  assert.equal((await page.locator('.sent-prompt .markdown').textContent()).trim(), 'Previously submitted fixture');
+  assert.equal(await page.locator('#outgoing-text').textContent(), '');
   assert.equal(await input.inputValue(), 'Unsent draft');
   status = 'idle'; submission = {...record,state:'observed'};
   await page.waitForFunction(() => !document.getElementById('send-button').disabled);

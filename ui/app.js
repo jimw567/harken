@@ -456,6 +456,94 @@ function saved(kind, id, fallback = null) {
 function save(kind, id, value) {
   try { sessionStorage.setItem(storageKey(kind, id), JSON.stringify(value)); } catch {}
 }
+// Page-local send echoes are display history only, never a dispatch queue or
+// receipt authority. Keep every ordinary send, not just the latest status card.
+const sentPrompts = new Map(), sentPromptNodes = new Map();
+let sentPromptViewKey = null;
+function sentPromptEntries(id) {
+  const key = scope() + ':' + id;
+  if (!sentPrompts.has(key)) {
+    const stored = saved('sentPrompts', id, []);
+    sentPrompts.set(key, (Array.isArray(stored) ? stored : []).filter(entry => entry && typeof entry.request_id === 'string' && typeof entry.text === 'string' && Number.isFinite(entry.startedAt)));
+  }
+  return sentPrompts.get(key);
+}
+function rememberSentPrompt(id, record) {
+  if (!record?.request_id || typeof record.text !== 'string' || !record.text.trim() || record.text.trimStart().startsWith('/')) return;
+  const entries = sentPromptEntries(id), prior = entries.find(entry => entry.request_id === record.request_id);
+  if (prior) Object.assign(prior, record, {startedAt:prior.startedAt});
+  else entries.push({...record, startedAt:record.startedAt || Date.now(), afterId:[...(visibleHistory.get(scope() + ':' + id)?.keys() || [])].at(-1) || null});
+  const keep = entries.filter((entry, index) => index >= entries.length - HISTORY_MIN_PROMPTS || entry.startedAt >= Date.now() - HISTORY_AGE_MS);
+  sentPrompts.set(scope() + ':' + id, keep); save('sentPrompts', id, keep);
+}
+function renderSentPrompts() {
+  const key = scope() + ':' + selected, view = $('messages');
+  const entries = selected ? sentPromptEntries(selected) : [];
+  // This cache is scoped to the current tab/endpoint and never drives sends.
+  const history = visibleHistory.get(key) || new Map(), transcript = [...history.values()];
+  const used = new Set(entries.map(entry => entry.transcriptId || entry.observed_uuid).filter(Boolean));
+  for (const entry of entries) {
+    if (!entry.transcriptId && entry.observed_uuid) entry.transcriptId = entry.observed_uuid;
+    if (!entry.transcriptId) {
+      const anchor = transcript.findIndex(message => message.id === entry.afterId);
+      // Text matching only suppresses a duplicate display, never asserts receipt.
+      // Require the original baseline (or an initially empty view), exclude
+      // timestamped older records, and consume a distinct record per send.
+      if (anchor >= 0 || entry.afterId === null) {
+        const match = transcript.slice(anchor + 1).find(message => message.role === 'user' && message.kind !== 'command' && !used.has(message.id)
+          && (!Number.isFinite(Date.parse(message.timestamp)) || Date.parse(message.timestamp) >= entry.startedAt)
+          && message.text.trim() === displayText(entry.text).trim());
+        if (match) entry.transcriptId = match.id;
+      }
+    }
+    if (entry.transcriptId) {
+      used.add(entry.transcriptId);
+      if (history.has(entry.transcriptId)) entry.transcriptSeen = true;
+    }
+  }
+  if (selected) save('sentPrompts', selected, entries);
+  const keep = new Set(entries.filter(entry => !entry.transcriptSeen).map(entry => entry.request_id));
+  for (const [id, node] of sentPromptNodes) if (key !== sentPromptViewKey || !keep.has(id)) { node.remove(); sentPromptNodes.delete(id); }
+  sentPromptViewKey = key;
+  const timeline = [...view.children].filter(node => node.dataset.messageId && !node.classList.contains('sent-prompt'));
+  const buckets = Array.from({length:timeline.length + 1}, () => []);
+  for (const entry of entries) {
+    if (!keep.has(entry.request_id)) continue;
+    let node = sentPromptNodes.get(entry.request_id);
+    if (!node) {
+      node = document.createElement('article'); node.className = 'user sent-prompt';
+      node.dataset.messageId = 'sent-' + entry.request_id; node.dataset.messageTimestamp = new Date(entry.startedAt).toISOString();
+      const role = document.createElement('div'); role.className = 'role'; role.textContent = 'YOU';
+      const time = document.createElement('time'); time.dateTime = node.dataset.messageTimestamp; time.textContent = new Date(entry.startedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); role.append(time);
+      const text = document.createElement('div'); text.className = 'markdown'; text.append(renderMarkdown(entry.text));
+      const status = document.createElement('p'); status.className = 'sent-prompt-status';
+      node.append(role, text, status); sentPromptNodes.set(entry.request_id, node);
+    }
+    node.querySelector('.sent-prompt-status').textContent = entry.transcriptId ? 'Receipt observed; waiting for transcript display.'
+      : entry.state === 'accepted' ? acceptedReceipt
+      : entry.state === 'discarded' ? 'Receipt notification expired. Delivery unconfirmed; not resent.'
+      : entry.state === 'observed' ? 'Receipt observed; waiting for transcript display.'
+      : entry.state === 'rejected' ? 'Not sent: ' + entry.detail
+      : entry.state === 'submitted' ? 'Submitted. Waiting for session confirmation.'
+      : 'Delivery not confirmed. Do not resend; check the terminal.';
+    const anchor = timeline.findIndex(item => item.dataset.messageId === entry.afterId);
+    let position = anchor < 0 ? 0 : anchor + 1;
+    for (let index = anchor + 1; index < timeline.length; index++) {
+      const stamp = Date.parse(timeline[index].dataset.messageTimestamp);
+      if (!Number.isFinite(stamp)) continue;
+      if (stamp > entry.startedAt) { position = index; break; }
+      position = index + 1;
+    }
+    buckets[position].push(node);
+  }
+  buckets.forEach((nodes, index) => {
+    let before = timeline[index] || (outgoingNode.parentElement === view ? outgoingNode : activityNode.parentElement === view ? activityNode : null);
+    for (const node of [...nodes].reverse()) {
+      if (node.parentElement !== view || node.nextSibling !== before) view.insertBefore(node, before);
+      before = node;
+    }
+  });
+}
 // Local send failures are conversation notices, not delivery receipts or toasts.
 // Keep them per endpoint/thread, including across refreshes in this tab.
 const sendRejections = new Map(), rejectionNodes = new Map();
@@ -491,7 +579,7 @@ function renderSendRejections() {
     let position = anchor < 0 ? 0 : anchor + 1;
     for (let index = anchor + 1; index < timeline.length; index++) {
       const stamp = Date.parse(timeline[index].dataset.messageTimestamp);
-      if (!Number.isFinite(stamp)) continue;
+      if (!Number.isFinite(stamp)) { if (anchor < 0) break; continue; }
       if (stamp > Date.parse(entry.timestamp)) { position = index; break; }
       position = index + 1;
     }
@@ -668,6 +756,7 @@ $('receipt-close-unresolved').onclick = event => resolveReceipt('close-unresolve
 function composer() {
   const thread = threads.find(t => t.id === selected);
   const record = submissions.get(selected) || saved('submission', selected);
+  if (selected) rememberSentPrompt(selected, record);
   const pending = record && ['unknown', 'submitted'].includes(record.state);
   const available = sendEnabled && directSendReady(thread) && !pending && !(['acknowledged', 'closed-unresolved'].includes(record?.state) && $('prompt').value === record?.text) && !switchingModel && !sending && !interruptBusy && !browserTokenUpdating && statusReady.has(selected) && (!desktop || desktopConnected);
   // Drafting is local and must not depend on agent readiness or send consent.
@@ -701,7 +790,8 @@ function composer() {
   $('delivery-status').dataset.state = sending ? 'sending' : record?.state === 'accepted' ? 'accepted' : pending ? record.state : !available && $('prompt').value.trim() ? 'blocked' : 'ready';
   const outgoing = $('outgoing-message');
   outgoing.hidden = !(record && ['unknown', 'submitted', 'accepted', 'rejected', 'acknowledged', 'closed-unresolved'].includes(record.state));
-  $('outgoing-text').textContent = outgoing.hidden ? '' : record.text || '';
+  const hasEcho = selected && sentPromptEntries(selected).some(entry => entry.request_id === record?.request_id);
+  $('outgoing-text').textContent = outgoing.hidden || hasEcho ? '' : record.text || '';
   const deliveryAge = record?.startedAt ? Date.now() - record.startedAt : Infinity;
   $('delivery-status').textContent = record?.state === 'accepted' ? acceptedReceipt : record?.state === 'submitted' ? (deliveryAge < 20000 ? 'Submitted. Waiting for session confirmation.' : 'Delivery could not be matched to the transcript. It may already have arrived. Do not resend; check the terminal.')
     : record?.state === 'unknown' ? (sending ? 'Sending...' : 'Delivery not confirmed. Do not resend; check the terminal.')
@@ -714,6 +804,7 @@ function composer() {
   $('send-button').setAttribute('aria-label', stopMode ? (interruptBusy ? 'Interrupting agent' : 'Stop agent') : 'Send');
   // The transient message lives in the timeline and survives conversation redraws.
   if (outgoing.parentElement !== $('messages')) $('messages').append(outgoing);
+  renderSentPrompts();
   renderSendRejections();
   updateActivity();
   if (followConversation) {
@@ -818,6 +909,7 @@ async function submitPrompt() {
   rememberPrompt(id, text);
   const intent = {state:'unknown', text, startedAt:Date.now(), request_id:request.request_id, detail:'Sending; outcome not yet known. Do not resend.'};
   submissions.set(id, intent); save('submission', id, intent);
+  rememberSentPrompt(id, intent);
   drafts.set(id, ''); save('draft', id, ''); $('prompt').value = '';
   followConversation = true;
   sending = true; composer();
@@ -833,6 +925,7 @@ async function submitPrompt() {
     if (generation !== connectionGeneration) return;
     const record = {...data.submission, text, startedAt:intent.startedAt};
     submissions.set(id, record); save('submission', id, record);
+    rememberSentPrompt(id, record);
     voiceDelivery(id, record);
   } catch {
     // Never replay a POST, even after connection recovery or a refresh.
@@ -1762,7 +1855,8 @@ async function refresh() {
         const local = submissions.get(id) || saved('submission', id);
         const statusCurrent = submissions.get(id) === beforeStatus && !sending && !(local?.state === 'unknown' && Date.now() - local.startedAt < 30000 && result.submission && result.submission.request_id !== local.request_id);
         if (statusCurrent && result.submission) {
-          const record = {...result.submission, text:local?.text, startedAt:local?.startedAt};
+          const sameRequest = result.submission.request_id === local?.request_id;
+          const record = {...result.submission, text:sameRequest ? local?.text : undefined, startedAt:sameRequest ? local?.startedAt : undefined};
           submissions.set(id, record); save('submission', id, record);
           voiceDelivery(id, record);
           if (['observed', 'context-clear-requested', 'context-changed', 'context-cleared'].includes(record.state) && local?.request_id === record.request_id && local?.text !== undefined && (drafts.get(id) ?? saved('draft', id, '')) === local.text) {

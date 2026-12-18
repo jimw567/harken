@@ -11,7 +11,7 @@ async function scenario(browser, base, native, mobile) {
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1280,height:900}});
   const errors = [], requests = [], mutations = [], sends = [], uploads = [];
   let status = 'working', capability = true, oldQueueCapability = true, enabled = true, disconnected = false;
-  let submission = null, replyState = 'accepted', hold = false, release = null, active = 0, maxActive = 0;
+  let submission = null, replyState = 'accepted', hold = false, release = null, active = 0, maxActive = 0, transcript = [];
   page.on('pageerror', error => errors.push(error.message));
   function read(url) {
     const parsed = new URL(url, base), p = parsed.pathname; requests.push(p);
@@ -23,7 +23,7 @@ async function scenario(browser, base, native, mobile) {
       {id:other,title:'Other fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}
     ]};
     if (p === '/api/submission') return {submission:parsed.searchParams.get('thread') === id ? submission : null};
-    if (p === '/api/messages') return {messages:[{id:'baseline',role:'assistant',text:'Synthetic existing answer'}]};
+    if (p === '/api/messages') return {messages:[{id:'baseline',role:'assistant',text:'Synthetic existing answer'},...transcript]};
     if (p === '/api/models') return {options:[{model:'fixture-model',label:'Fixture model'}]};
     if (p === '/api/dictation/providers') return {providers:[]};
     throw Error('Unexpected fixture route ' + p);
@@ -85,11 +85,28 @@ async function scenario(browser, base, native, mobile) {
     assert.equal(await button.getAttribute('aria-label'),'Send'); await page.waitForFunction(() => !document.getElementById('send-button').disabled);
     await input.press('Enter'); await page.waitForFunction(() => !sending && submissions.get(selected)?.state === 'accepted');
     assert.equal(sends.length,index+1); assert.equal(sends.at(-1).text,text); assert.equal(await input.inputValue(),'');
-    assert.equal(await button.getAttribute('aria-label'),'Stop agent'); assert.equal(await page.locator('#outgoing-text').textContent(),text);
+    assert.equal(await button.getAttribute('aria-label'),'Stop agent');
+    assert.equal((await page.locator('.sent-prompt .markdown').last().textContent()).trim(),text);
+    assert.equal(await page.locator('.sent-prompt').count(),index+1);
+    assert.equal(await page.locator('#outgoing-text').textContent(),'');
     assert.equal(await page.locator('#delivery-status').textContent(),receipt); assert.equal(await page.locator('#delivery-status').getAttribute('data-state'),'accepted');
   }
   assert.notEqual(sends[0].request_id,sends[1].request_id); await refreshView(); assert.equal(sends.length,2);
   assert.equal(await page.locator('#delivery-status').textContent(),receipt);
+  // New assistant updates must not hide or pin the two local sends at bottom.
+  transcript=[{id:'later-answer',role:'assistant',text:'Later assistant update',timestamp:new Date(Date.now()+1000).toISOString()}];
+  await refreshView();
+  assert.deepEqual(await page.locator('#messages > [data-message-id]').evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId)),['baseline','sent-'+sends[0].request_id,'sent-'+sends[1].request_id,'later-answer']);
+  submission={...submission,state:'discarded'};await refreshView();
+  assert.equal(await page.locator('.sent-prompt').count(),2,'Expiry clears notification, not sent history');
+  await choose('Other fixture');assert.equal(await page.locator('.sent-prompt').count(),0);
+  await choose('Direct fixture');assert.equal(await page.locator('.sent-prompt').count(),2);
+  if(!native){await page.reload();await page.waitForFunction(()=>!busy&&statusReady.has(selected));assert.equal(await page.locator('.sent-prompt').count(),2);}
+  // Transcript text replaces a local echo for display only, not receipt status.
+  transcript.push({id:'receipt-one',role:'user',text:sends[0].text});await refreshView();
+  assert.equal(await page.locator('.sent-prompt').count(),1);
+  assert.equal(await page.locator('#messages article.user .markdown').allTextContents().then(items=>items.filter(text=>text.trim()===sends[0].text).length),1);
+  assert.equal(await page.evaluate(()=>submissions.get(selected).state),'discarded');
   for (const text of ['/cost','/context','/clear','/compact','/rename fixture','/pr review']) {
     await input.fill(text); await input.press('Enter'); assert.match(await page.locator('.send-rejection').last().textContent(),/Commands and personal skills require an idle session/);
     assert.equal(await input.inputValue(),text); assert.equal(sends.length,2);
@@ -142,6 +159,24 @@ async function scenario(browser, base, native, mobile) {
   enabled = false; await refreshView(); assert.equal(await button.isDisabled(),true); enabled = true; await refreshView();
   submission = {...submission,state:'observed'}; await refreshView(); assert.equal(await page.locator('#outgoing-message').isVisible(),false);
   if (native) { await page.locator('#disconnect-button').click(); assert.equal(sends.length,beforeReconnect); await connect(); await choose('Direct fixture'); assert.equal(sends.length,beforeReconnect); }
+  // Empty baseline plus repeated identical text consumes one transcript row
+  // per local send. A display match never changes submission receipt state.
+  const emptyBaseline=await page.evaluate(()=>{
+    const key=scope()+':'+selected;
+    const before=sentPrompts.get(key),history=visibleHistory.get(key);
+    const startedAt=Date.now();
+    sentPrompts.set(key,[{request_id:'repeat-one',text:'Repeated prompt',startedAt,state:'accepted',afterId:null},{request_id:'repeat-two',text:'Repeated prompt',startedAt:startedAt+1,state:'accepted',afterId:null}]);
+    visibleHistory.set(key,new Map([['user-one',{id:'user-one',role:'user',text:'Repeated prompt',timestamp:new Date(startedAt+100).toISOString()}]]));
+    document.getElementById('messages').replaceChildren();renderSentPrompts();
+    const first=document.querySelectorAll('.sent-prompt').length;
+    visibleHistory.get(key).set('user-two',{id:'user-two',role:'user',text:'Repeated prompt',timestamp:new Date(startedAt+200).toISOString()});renderSentPrompts();
+    const second=document.querySelectorAll('.sent-prompt').length;
+    visibleHistory.set(key,new Map());renderSentPrompts();
+    const retainedAway=document.querySelectorAll('.sent-prompt').length;
+    sentPrompts.set(key,before);visibleHistory.set(key,history);save('sentPrompts',selected,before);renderSentPrompts();
+    return[first,second,retainedAway];
+  });
+  assert.deepEqual(emptyBaseline,[1,0,0],'Transcript retention must not resurrect old local echoes');
   assert.equal(requests.includes('/api/queue'),false); assert(mutations.every(action => ['send','attachment'].includes(action)));
   assert.equal(new Set(sends.map(send => send.request_id)).size,sends.length); assert.deepEqual(errors,[]);
   await page.close(); console.log('PASS: busy direct text/images, accepted receipts, serialized POST, pending/no replay, idle-only controls/capability, no scheduling (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');
