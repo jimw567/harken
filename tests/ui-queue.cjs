@@ -41,7 +41,7 @@ async function scenario(browser, base, native, mobile) {
     } finally { active--; }
   }
   if (native) {
-    await page.exposeFunction('fixtureInvoke',async (command,args) => {
+    await page.exposeFunction('fixtureInvoke',async (command,args) => {if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
       assert.notEqual(command,'queue_action');
       if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
       if (command === 'connect' || command === 'disconnect') return {};

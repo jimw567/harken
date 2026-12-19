@@ -18,6 +18,8 @@ using desktop. There is no 0.3.0 release download implied here. The old Windows
 0.2.3 installer remains on the same [release page](https://github.com/jimw567/harken/releases/tag/v0.2.3)
 and requires a 0.2.x server, not this development server.
 
+Harken lists only Claude sessions that Herdr reports with a session ID, which needs the Herdr Claude integration. Run `herdr integration install claude` once, then restart or resume existing Claude sessions. The server prints a warning at startup if the integration is missing.
+
 Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, `harken-server --discover` explicitly authorizes discovery and selected-thread reading of supported sessions for your account.
 
 Open the printed loopback URL on the same machine. The URL includes a bearer token: anyone holding it can access the allowed conversations and any enabled actions. Do not share it, log it, or include it in screenshots. Restarting the server changes the token. Reuse the tab through Settings > Connection; paste the new token and click Reconnect. Only a rejected token displays an Update token button in the main conversation. Connection failures show a retry notice without requesting a new token. Close the browser tab when finished.
