@@ -1,6 +1,6 @@
 # Harken requirements
 
-Status: Initial draft, 2026-12-14. This captures the discussion so far; it is not a complete specification. Confirmed requirements are separated from proposals and unresolved details.
+Status: Updated for development 0.3.0, 2026-12-17. Current submission requirements supersede the initial 2026-12-14 scheduler proposal. This is not a complete specification; product goals and unresolved details remain identified below. Public 0.2.3 packages remain unchanged and do not implement this breaking API; use matching 0.3.x UI/server/native components.
 
 ## 1. Purpose
 
@@ -15,11 +15,15 @@ The name reflects listening closely, especially understanding the user's speech 
 - Work with existing Claude Code sessions running on a host.
 - Do not require Herdr. A session running in a Herdr pane is one supported use case, not the defining dependency.
 - Present the same underlying session, not a second agent or an independently copied conversation.
+- Search prompts/responses only in current transcripts of authorized live sessions (idle/done included), never account-wide archives, ended sessions, or pre-clear files. Search full active chains within explicit byte/time limits; report incomplete coverage. Revalidate signed result identity/authorization before a temporary older exchange view that cannot change normal retention, drafts, prompt recall, or read-back.
 - Preserve the ability to work directly in the original terminal.
+- Keep the latest 20 ordinary user prompts and all associated assistant responses regardless of age; beyond those 20, retain complete exchanges only when they have valid timestamped activity within 24 hours. Apply before client rendering and on inactive cache cleanup; repeated polling must not revive expired exchanges. No CLI transcript, draft, prompt-recall history, delivery/queue journal, or attachment deletion. Server tail byte bounds remain authoritative.
 
 ### R2. Graphical presentation
 
 - Provide a graphical experience in the direction of T3 Code, rather than only embedding a raw terminal.
+- Present transcript responses, activity previews, search excerpts, and temporary exchanges as clean text, not raw terminal output. Remove ANSI/terminal control sequences and unsupported invisible controls before rendering or copying; normalize CRLF/carriage returns to newlines. Preserve normal Unicode, tabs, line breaks, Markdown/code, and literal escaped examples. Code-block Copy, ordinary text selection, and read-aloud must not reintroduce hidden controls. This is presentation cleanup only: leave source transcripts, exact delivery evidence, drafts, and send-side safety validation unchanged.
+- Conserve phone screen space: keep conversation activity/send-problem status to at most one visual line. Do not show routine receipt bookkeeping, matched-to-transcript footnotes, or response-to-prompt annotation rows. Trust the CLI to process forwarded input while retaining actual error visibility and no automatic resend.
 - Remain lightweight. The user found T3 Code too heavyweight; the specific causes and measurable resource budgets remain to be defined.
 - Support a custom workflow rather than assuming Ovis's feature set is sufficient.
 - Keep the GUI as close to T3 Code as possible, not merely loosely inspired by it. The user likes its project and thread management and wants those organizational capabilities in Harken.
@@ -30,11 +34,12 @@ The name reflects listening closely, especially understanding the user's speech 
 - Project/thread organization must still refer to the same underlying sessions, not introduce independently copied agent conversations.
 - Provide a searchable thread switcher using Mod+Shift+K in browsers and additionally Mod+K in desktop. A numeric-only query selects the exact displayed thread number, including numbers beyond nine; title/project searches remain available.
 - Freeze the displayed number-to-session mapping while the switcher is open, revalidate the target identity before selection, and preserve drafts when switching.
+- Support Ctrl+Shift+0..9 for displayed threads 10..19 (digit plus ten), Alt+Shift+0..9 fallback, and Cmd+Shift equivalents on Mac. Resolve physical digit keys despite shifted punctuation. Preserve existing 1..9 bindings and respect dialogs, IME, filtering, reordering, drafts, and composer focus.
 - Match T3's desktop MRU thread navigation: Ctrl+Tab toggles the last threads, holding Ctrl cycles a frozen recent list, Ctrl+Shift+Tab reverses, modifier release commits, and Escape cancels. Offer Alt+Q / Alt+Shift+Q in browsers without capturing browser Ctrl+Tab. Keep recency per endpoint and page lifetime, independent of sidebar filters/order; reject stale IDs, preserve drafts, and focus the composer after selection.
 - Allow users to reorder threads with desktop dragging and touch-accessible move controls. Persist custom order per connected host; visible numbering and numbered navigation must follow that order. Reordering a filtered subset must not discard or reorder hidden threads unexpectedly.
 - Support pasting a screenshot into the composer with a removable preview and image-picker fallback. Use a bounded, validated private host upload and a same-session prompt file reference where native attachment input is unavailable; do not claim inline multimodal delivery.
-- Preserve screenshot references with queued prompts, bind uploads to the selected session, and do not auto-submit on paste or change models automatically. Agent image-reading permissions and model vision support still apply.
-- While an agent is working and the composer is empty, replace Send with a square Stop agent control. With a draft or screenshot, retain Send/Queue and offer Stop agent under More. An explicit stop pauses Harken queues, verifies identity, and sends one Escape without retry or claiming cancellation completed. Keyboard Escape and local voice Stop must not become remote interrupts.
+- Bind screenshot uploads to the selected session and forward their file references once with ordinary prompts, including while working/running. Do not auto-submit on paste or change models automatically. Agent image-reading permissions and model vision support still apply. Preserve legacy queued attachment items intact and inert.
+- While an agent is working and the composer is empty, replace Send with a square Stop agent control. With a draft or screenshot, retain Send and offer Stop agent under More. Explicit Stop verifies identity and working state, applies the per-session cooldown, and sends one Escape without retry, rollback, or a native queue cancellation promise. Keyboard Escape and local voice Stop must not become remote interrupts.
 - Detailed remaining management actions and code/diff features are not yet specified.
 
 ### R3. Voice input that works for the user
@@ -52,7 +57,7 @@ The name reflects listening closely, especially understanding the user's speech 
 - Also support comparing OpenAI transcription and Deepgram using the same consented recordings, with optional vocabulary hints on/off.
 - Explicitly show when transcription uploads audio and vocabulary to a paid provider. Keys stay in the Harken server/native backend, never browser JavaScript or browser storage.
 - Use T3-style composer-integrated dictation: mic toggle, visible recording/transcribing state, elapsed recording time, Mod+Shift+D toggle, and Escape to discard recording. Keep provider/vocabulary/comparison settings out of the primary composer flow.
-- After informed provider consent, stopping dictation transcribes and fills the captured thread's draft; it must never automatically submit or queue an agent prompt. If the selected session changed, retain a reviewable result instead of inserting into the wrong thread.
+- After informed provider consent, stopping dictation transcribes and fills the captured thread's draft; it must never automatically submit an agent prompt. If the selected session changed, retain a reviewable result instead of inserting into the wrong thread.
 - Keep recordings/results reviewable and advanced same-clip comparisons available; cloud-paid calls remain explicit and disclosed.
 - Initial trial uses user-entered vocabulary only, not automatic upload of session history or project files. Adaptive vocabulary/correction learning remains subsequent work.
 - No implementation tests should send real audio to providers or incur transcription charges without a deliberate user action.
@@ -67,7 +72,7 @@ The name reflects listening closely, especially understanding the user's speech 
 ### R4a. Opt-in hands-free loop
 
 - Browser-session opt-in enables local-provider voice-activity detection, automatic utterance transcription into drafts, and exact standalone voice commands: 'submit message', 'discard', and 'stop listening'. No wake phrase is required. 'send it', partial phrases, and commands prefixed with 'Hey Harken' or 'Okay Buddy' do not trigger actions.
-- Silence alone ends recording, not agent submission. Only an exact recognized send command may submit the captured same-thread ordinary draft through existing sending/queue safeguards.
+- Silence alone ends recording, not agent submission. Only an exact recognized send command may forward the captured same-thread ordinary text draft once through direct-send safeguards, including while working/running; no screenshots, commands, skills, or model changes are voice-sent.
 - Pause microphone listening during read-back and resume only while the same hands-free session/thread is still active. Stop/Escape must prevent late callbacks from restarting capture or submitting. Keep the microphone Stop control usable during startup and transcription; clicking it while hands-free is active turns off the whole loop rather than merely ending a clip.
 - Do not voice-automate approvals, slash commands, model changes, or context management. Initial continuous mode uses local STT only to avoid surprise repeated paid calls.
 - Speech recognition remains fallible; label the mode and current listening/transcribing/speaking state. Do not claim reliable background or locked-phone operation.
@@ -104,8 +109,8 @@ The name reflects listening closely, especially understanding the user's speech 
 
 - Show web UI, native client when applicable, server, and protocol versions in Settings/About without consuming permanent phone screen space.
 - Detect legacy/mismatched server metadata and report actual/unknown versions plus an actionable install/restart instruction. Do not reduce a version mismatch to a generic connection timeout.
-- Compatibility is same major/minor release line plus matching protocol; patch versions may differ (for example, 0.2.0 and 0.2.1). Breaking API changes require a minor-version bump. Display exact versions even when compatible.
-- Fail closed for incompatible/unknown/malformed version or protocol combinations; no mutation or queued action should be initiated by an incompatible client. Preserve the distinction between version failure, authentication failure, and SSH failure.
+- Compatibility is same major/minor release line plus matching protocol; patch versions may differ (for example, 0.3.0 and 0.3.1). Development 0.3.0 is a breaking API change: 0.2.x UI/server/native components are incompatible. Published 0.2.3 artifacts remain old and unmodified; do not imply a 0.3 release is downloadable. Display exact versions even when compatible.
+- Fail closed for incompatible/unknown/malformed version or protocol combinations; no mutation should be initiated by an incompatible client. Preserve the distinction between version failure, authentication failure, and SSH failure.
 
 ### R8. Windows-first delivery and hosted Apple builds
 
@@ -127,14 +132,14 @@ The name reflects listening closely, especially understanding the user's speech 
 
 - User approved enabling submission for live sessions without a disposable-session test on 2026-12-14, accepting the current integration's residual races.
 - Present this as coordinated control, not atomic safe submission. The user must not type in or replace the same terminal pane during GUI submission.
-- Require explicit Harken server opt-in; read-only remains available. Preserve exact session identity checks, busy/blocked rejection, durable request deduplication, and no automatic resend on uncertainty.
+- Require explicit Harken server opt-in; read-only remains available. Preserve exact session identity checks, blocked/approval/unknown rejection, durable request deduplication, and no automatic resend on uncertainty. Ordinary text and screenshot prompts may be forwarded while working/running; commands, whitelisted skills, and model selection remain idle/done-only and blocked by earlier unconfirmed accepted input.
 - Do not interpret this approval as permission for the implementation agent to inject arbitrary test prompts into live sessions, approve tools, change models, interrupt work, or bypass permission prompts.
 
 ### R10e. Ambiguous delivery reconciliation
 
-- Current policy supersedes the initial manual-resolution proposal: automatically discard unconfirmed receipt notifications after 30 seconds, unblock sending, and never retry the old request.
-- Discarding is not proof of delivery failure, receipt, or completion. Keep request IDs/digests to prevent replay.
-- No mandatory review dialog is exposed. Background queues retain identity and working/idle checks, but receipt expiry can release the prior-delivery gate without confirmed receipt; document this accepted best-effort behavior.
+- Current policy supersedes the initial manual-resolution proposal: unconfirmed receipt notifications expire after 30 seconds without retry. An unknown acknowledgment blocks fresh sends for up to that window; expiry releases the pending gate without establishing delivery.
+- `accepted`, displayed as Sent to CLI, means transport acknowledgment only, not native queue insertion, transcript observation, execution, or completion. Reconcile acknowledged ordinary inputs in journal order using distinct exact-text transcript records after their saved offsets, skipping already claimed UUIDs and mismatches. Unknown transport outcomes and commands retain first-eligible-record matching. Substrings never count; combined or differently recorded inputs may remain unobserved.
+- Expiry is not proof of delivery failure, receipt, or completion, and cannot cancel native buffered input. Keep request IDs/digests; a duplicate UUID never dispatches again, even after restart. There is no manual-resolution dialog or automatic replay.
 
 ### R10b. Explicit session clear
 
@@ -146,19 +151,21 @@ The name reflects listening closely, especially understanding the user's speech 
 
 ### R10c. Explicit context compaction
 
-- Support exact argument-free `/compact` in coordinated mode with a separate per-action confirmation explaining context compression.
-- Preserve transcript files and submission history. Receipt is not completion; compaction can take time, and the UI must not claim success solely from command delivery.
-- Editing the command, canceling, or changing threads invalidates confirmation. Do not automatically retry an uncertain compaction command.
+- Support exact argument-free `/compact` in coordinated mode, submitting directly on Send or Enter without an additional Harken confirmation. Use the standard submission request payload, not a confirmation field; whitespace, arguments, and extra lines remain unsupported.
+- Preserve source transcript files and submission history. Receipt is not completion; compaction can take time, and the UI must not claim success solely from command delivery.
+- Preserve idle/done and identity checks and the barrier for earlier unconfirmed accepted input. Permit at most one dispatch attempt per request UUID, including after restart; do not automatically retry an uncertain compaction command.
 
-### R10d. Future-turn prompt queue
+### R10d. Direct input and CLI-owned handling (replaces future-turn queue)
 
-- Provide a persistent per-thread FIFO queue for ordinary prompts, with compact T3-like cards above the composer and Edit, Remove, Send next, Pause, and Resume controls.
-- Enter while a session is busy queues a future turn; it must not steer or interrupt the running turn.
-- Automatically dispatch only to the pinned same session when idle and prior delivery is confirmed. Pause for approval/blocked state, connection loss, uncertain delivery, or changed identity.
-- Exclude slash commands from the queue; context/session-changing commands remain explicit actions.
-- Store queue state in the Harken server's existing private scratch-backed journal. Recover queues paused after Harken server restart until explicit Resume.
-- Revised policy: resumed queues can drain on the Harken server independently of selected browser thread or client connectivity, with an explicit per-queue background-drain setting. Browser disconnect alone must not pause queues configured to continue. Existing paused queues require Resume; never silently replay them.
-- Preserve durable at-most-once dispatch accounting and existing coordinated-control warnings; queueing does not remove underlying terminal draft/input races.
+- Remove Harken's prompt scheduler and queue API/UI. Forward ordinary text and screenshot prompts once directly to the pinned same CLI, including while working/running. The native CLI owns when/how to process them; Harken does not guarantee separate future turns.
+- Do not expose Pause, Resume, Send next, Edit queued, or Continue when disconnected. Harken cannot inspect, cancel, reorder, or confirm the native CLI queue. No background worker drains Harken prompts after disconnect.
+- Herdr 0.8.0's working path writes text immediately using bracketed paste and schedules Enter 300 ms later. No intentional interruption or terminal draft clearing is performed. Terminal draft/input races remain; avoid simultaneous terminal typing, pane changes, and other controllers.
+- Space inline prompt transport by 500 ms, releasing locks during the wait and rechecking before dispatch, to reduce rapid text/Enter collisions, not guarantee lossless delivery. This is transport spacing, not a future-turn scheduler, turn-completion gate, or queue confirmation.
+- Keep commands, whitelisted skills, and model selection idle/done-only and blocked by earlier unconfirmed accepted input. Exact argument-free `/compact` submits directly without an additional Harken confirmation. Unsupported interactive states and identities fail closed.
+- Preserve all legacy SQLite queue/attachment items intact, paused and inert, without automatic resend, migration to native input, or deletion. There is no Resume/drain operation.
+- Retire authenticated GET/POST `/api/queue` with HTTP 410 Gone and remove native `queue_action`. Require matching 0.3.x UI/server/native components; published 0.2.3 artifacts remain unchanged.
+- Preserve durable at-most-once dispatch accounting and exact transcript evidence: distinct records in journal order for acknowledged ordinary input; first-user-only for unknown transport outcomes and commands. Sent to CLI is transport acknowledgment, not natively enqueued/observed/executed. Unconfirmed notifications expire after 30 seconds with no replay; duplicate UUIDs remain non-replayable across restart.
+- Provide best-effort display-only pairing for buffered prompts using exact transcript text/whole-record paste wrappers or known receipt UUIDs. Prefer ambiguity over guessing; repeated sends require distinct matching records. Associate following assistant updates with their transcript prompt or shared consecutive-prompt group as background metadata only, without visible matching footnotes/reply-link rows, claiming execution/completion, or changing receipt decisions, read-aloud opt-in, drafts, or forwarding behavior.
 
 ### R10. Selectable CLI and model
 
@@ -170,7 +177,7 @@ The name reflects listening closely, especially understanding the user's speech 
 - Model switching is required, not just display: selecting a supported model must change the model used by subsequent turns of the same running session without restarting or forking it.
 - Distinguish the requested/configured model from the last response's reported model. Show pending, confirmed, failed, and unverified changes explicitly; do not label a request confirmed merely because input was delivered.
 - Discover switchable models per CLI and configured provider; transcript model IDs alone are not a supported-model catalog.
-- Implement a dedicated validated model-change operation, not arbitrary slash-command submission. Prefer structured CLI control. Any coordinated terminal-command fallback must retain the live-mode acknowledgment, identity/idle checks, durable no-retry tracking, and explicit residual draft/input-race warning. Do not operate while approval/menu/busy state is present.
+- Implement a dedicated validated model-change operation, not arbitrary slash-command submission. Prefer structured CLI control. Any coordinated terminal-command fallback must retain the live-mode acknowledgment, identity and idle/done checks, the barrier for earlier unconfirmed accepted input, durable no-retry tracking, and explicit residual draft/input-race warning. Do not operate while approval/menu/busy state is present.
 - Verify each CLI's switching semantics before enabling it. Changing the GUI selection alone must never imply the running model changed.
 - Evaluate reuse of T3 Code's components, interaction patterns, and provider integrations with license/version checks before implementing equivalents. Reuse must preserve Harken's same-live-session and terminal-history requirements.
 - This expands the earlier Claude-only scope. It does not establish that Codex discovery, transcript access, or safe control is already implemented.

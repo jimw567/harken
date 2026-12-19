@@ -20,7 +20,7 @@ async function scenario(browser,base,native,mobile) {
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[],cancel(){},addEventListener(){}}});
  });
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.2.2',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
   if(p==='/api/threads')return{send_enabled:true,threads:[{id:thread,title:'Stop fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',local:true,configured:true,has_cost:false,model:'fixture'}]};
   if(p==='/api/submission')return{submission:null};
@@ -29,7 +29,7 @@ async function scenario(browser,base,native,mobile) {
  }
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.2.2',protocol_version:1};
+   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
    if(command==='connect')return{};
    if(command==='get_json')return read(args.path);
    if(command==='dictation_transcribe'){calls++;await new Promise(resolve=>releaseResponse=resolve);return{provider:'local',model:'fixture',text:'submit message'};}

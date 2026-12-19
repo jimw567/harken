@@ -11,7 +11,7 @@ async function scenario(browser,base,native,mobile){
  page.on('pageerror',e=>errors.push(e.message));
  const response=url=>{
   const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.2.2',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
   if(p==='/api/threads')return{send_enabled:true,threads:[{id:thread,title:'Command fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission,context_clear:contextClear};
   if(p==='/api/dictation/providers')return{providers:[]};
@@ -20,7 +20,7 @@ async function scenario(browser,base,native,mobile){
  };
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.2.2',protocol_version:1};
+   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
    if(command==='connect')return{};
    if(command==='get_json')return response(args.path);
    mutations.push(command);throw Error('Unexpected mutation');

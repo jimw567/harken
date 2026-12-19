@@ -124,11 +124,44 @@ fn start(connection: &mut Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_search_route(path: &str) -> bool {
+    if path.len() > 8192 || path.chars().any(char::is_control) { return false; }
+    let Some((endpoint, query)) = path.split_once('?') else { return false; };
+    if !["/api/search", "/api/search/exchange"].contains(&endpoint) { return false; }
+    let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if fields.iter().any(|(key, _)| !seen.insert(key.to_string())) { return false; }
+    if endpoint == "/api/search/exchange" {
+        return fields.len() == 1 && fields[0].0 == "token" && !fields[0].1.is_empty()
+            && fields[0].1.len() <= 4096 && fields[0].1.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-=".contains(&c));
+    }
+    let Some((_, text)) = fields.iter().find(|(key, _)| key == "q") else { return false; };
+    !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+        && fields.iter().all(|(key, value)| match key.as_ref() {
+            "q" => true,
+            "offset" => !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) && value.parse::<u32>().map(|n| n <= 10000).unwrap_or(false),
+            "limit" => !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) && value.parse::<u32>().map(|n| (1..=50).contains(&n)).unwrap_or(false),
+            _ => false,
+        })
+}
 fn route(path: &str) -> Result<(), String> {
+    if valid_search_route(path) { return Ok(()); }
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" {
         return Ok(());
     }
-    if let Some(query) = path.strip_prefix("/api/messages?").or_else(|| path.strip_prefix("/api/submission?")).or_else(|| path.strip_prefix("/api/queue?")).or_else(|| path.strip_prefix("/api/reconciliation?")).or_else(|| path.strip_prefix("/api/models?")) {
+    if let Some(query) = path.strip_prefix("/api/messages?") {
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        let thread = fields.iter().filter(|(key, _)| key == "thread").collect::<Vec<_>>();
+        let revision = fields.iter().filter(|(key, _)| key == "revision").collect::<Vec<_>>();
+        if thread.len() == 1 && !thread[0].1.is_empty() && thread[0].1.len() <= 512
+            && !thread[0].1.chars().any(char::is_control)
+            && revision.len() <= 1 && fields.len() == 1 + revision.len()
+            && revision.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())) {
+            return Ok(());
+        }
+        return Err("Exact thread and optional revision required.".into());
+    }
+    if let Some(query) = path.strip_prefix("/api/submission?").or_else(|| path.strip_prefix("/api/reconciliation?")).or_else(|| path.strip_prefix("/api/models?")) {
         let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
         if fields.len() == 1
             && fields[0].0 == "thread"
@@ -158,7 +191,7 @@ async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
         return Err(match response.status().as_u16() {
             401 => "Harken server rejected the token.".into(),
             403 => "Harken server refused the HTTP Host/origin (403). Use an updated desktop client; verify the server is on remote port 4317.".into(),
-            code => format!("Harken server returned HTTP {} while requesting {}.", code, path),
+            code => format!("Harken server returned HTTP {} while requesting {}.", code, path.split('?').next().unwrap_or(path)),
         });
     }
     response
@@ -269,6 +302,10 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     *state.0.lock().await = None;
     Ok(())
 }
+fn optional_read_error(path: &str, error: &str) -> bool {
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?"))
+        && error.starts_with("Harken server returned HTTP ")
+}
 #[tauri::command]
 async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     route(&path)?;
@@ -291,6 +328,9 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
     match request(connection, &path).await {
         Ok(value) => Ok(value),
         Err(error) => {
+            // Stale/expired matches, bounded scans and a busy search are normal
+            // application responses, not evidence that the SSH tunnel failed.
+            if optional_read_error(&path, &error) { return Err(error); }
             connection.stop();
             connection.retry_after = Instant::now() + Duration::from_secs(10);
             if error == "Harken server rejected the token." || error.starts_with("SSH exited.") {
@@ -345,11 +385,7 @@ fn allowed_personal_skill(text: &str, policy: &Value) -> bool {
         && entries.iter().any(|entry| entry.as_str() == Some(command))
 }
 #[tauri::command]
-async fn send_prompt(thread: String, request_id: String, text: String, confirmed_clear: Option<bool>, confirmed_compact: Option<bool>, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
-    if confirmed_clear.is_some()
-        || (text == "/compact" && confirmed_compact != Some(true)) || (text != "/compact" && confirmed_compact.is_some()) {
-        return Err("Exact /clear or /compact requires its own explicit confirmation.".into());
-    }
+async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     let custom_command = text.trim_start().starts_with('/')
         && !["/cost", "/context", "/clear", "/compact"].contains(&text.as_str())
         && !valid_rename(&text);
@@ -377,8 +413,6 @@ async fn send_prompt(thread: String, request_id: String, text: String, confirmed
         if ids.len() != 1 || ids[0].len() != 36 || text.trim_start().starts_with('/') { return Err("Invalid screenshot references".into()); }
         payload["attachment_ids"] = serde_json::json!(ids);
     }
-    if confirmed_clear == Some(true) { payload["confirmed_clear"] = serde_json::json!(true); }
-    if confirmed_compact == Some(true) { payload["confirmed_compact"] = serde_json::json!(true); }
     let response = client.post(format!("http://127.0.0.1:{}/api/send", connection.port))
         .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
         .json(&payload)
@@ -466,39 +500,6 @@ async fn reconcile_submission(payload: Value, state: tauri::State<'_, Backend>) 
     response.json().await.map_err(|_| "Resolution response unavailable; inspect status".into())
 }
 #[tauri::command]
-async fn queue_action(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
-    let object = payload.as_object().ok_or("Invalid queue object")?;
-    let action = payload["action"].as_str().ok_or("Invalid queue action")?;
-    let extras: &[&str] = match action {
-        "enqueue" | "edit" => &["item_id", "text"],
-        "remove" => &["item_id"],
-        "configure" => &["background"],
-        "resume" | "pause" | "sendnext" | "tick" => &[],
-        _ => return Err("Unsupported queue action".into()),
-    };
-    let has_image = action == "enqueue" && object.contains_key("attachment_ids");
-    if has_image && payload["attachment_ids"].as_array().map_or(true, |ids| ids.len() != 1 || ids[0].as_str().map_or(true, |s| s.len() != 36)) { return Err("Invalid screenshot references".into()); }
-    if object.len() != 2 + extras.len() + usize::from(has_image) || object.keys().any(|k| k != "action" && k != "thread" && !(has_image && k == "attachment_ids") && !extras.contains(&k.as_str())) { return Err("Invalid queue fields".into()); }
-    if action == "configure" && !payload["background"].is_boolean() { return Err("Background must be a boolean".into()); }
-    let thread = payload["thread"].as_str().ok_or("Invalid thread")?;
-    if thread.len() != 64 || !thread.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return Err("Invalid thread".into()); }
-    if extras.contains(&"item_id") {
-        let id = payload["item_id"].as_str().ok_or("Invalid item ID")?;
-        if id.len() != 36 || !id.bytes().enumerate().all(|(i,c)| if [8,13,18,23].contains(&i) { c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(&c) }) { return Err("Invalid item ID".into()); }
-    }
-    if extras.contains(&"text") {
-        let text = payload["text"].as_str().ok_or("Invalid text")?;
-        if text.trim().is_empty() || text.len() > 32768 || text.trim_start().starts_with('/') || text.trim_start().starts_with('<') || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err("Queue accepts bounded ordinary text only".into()); }
-    }
-    let state = state.0.lock().await;
-    let connection = state.as_ref().ok_or("Connect first")?;
-    if connection.child.is_none() { return Err("Disconnected; nothing attempted".into()); }
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client")?;
-    let response = client.post(format!("http://127.0.0.1:{}/api/queue", connection.port)).header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload).send().await.map_err(|_| "Queue action unknown; inspect status, never retry blindly")?;
-    if !response.status().is_success() { return Err("Queue action unconfirmed; inspect status".into()); }
-    response.json().await.map_err(|_| "Queue response unknown; inspect status".into())
-}
-#[tauri::command]
 async fn dictation_transcribe(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     // Bound IPC before serialization; the Harken server validates encoding, decoded
     // audio size, provider/MIME allowlists and vocabulary again before processing.
@@ -556,7 +557,7 @@ async fn upload_attachment(payload: Value, state: tauri::State<'_, Backend>) -> 
 fn main() {
     tauri::Builder::default()
         .manage(Backend::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, interrupt_agent, model_select, reconcile_submission, queue_action, dictation_transcribe, upload_attachment])
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, upload_attachment])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
         .run(|app, event| {
@@ -694,14 +695,14 @@ mod tests {
     }
     #[test]
     fn preview_versions_require_same_major_minor_and_protocol() {
-        for version in ["0.2.0", "0.2.1", "0.2.99", "0.2.2-rc.1+build.4"] {
+        for version in ["0.3.0", "0.3.1", "0.3.99", "0.3.2-rc.1+build.4"] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_ok(), "{}", version);
         }
-        for version in ["0.3.0", "1.2.1", "0.1.9", "0.2", "0.2.01", "v0.2.1", "0.2.1junk", "0.2.1\n", "0.2.1-01", "0.2.1+", "0.2.18446744073709551616", ""] {
+        for version in ["0.2.3", "0.4.0", "1.3.1", "0.1.9", "0.3", "0.3.01", "v0.3.1", "0.3.1junk", "0.3.1\n", "0.3.1-01", "0.3.1+", "0.3.18446744073709551616", ""] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_err(), "{}", version);
         }
         for protocol in [serde_json::json!(null), serde_json::json!("1"), serde_json::json!(true), serde_json::json!(2)] {
-            assert!(validate_health(&serde_json::json!({"server_version":"0.2.0", "protocol_version":protocol})).is_err());
+            assert!(validate_health(&serde_json::json!({"server_version":"0.3.0", "protocol_version":protocol})).is_err());
         }
         assert!(validate_health(&serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":1})).is_ok());
         for value in [serde_json::json!({}), serde_json::json!({"server_version":"0.1.0", "protocol_version":1}), serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":2})] {
@@ -728,12 +729,32 @@ mod tests {
         assert!(validate("user@host.example", "abc_123").is_ok());
     }
     #[test]
+    fn search_routes_are_bounded_and_exact() {
+        for path in ["/api/search?q=hello", "/api/search?q=literal%20phrase&offset=0&limit=20", "/api/search/exchange?token=abc_DEF-123.signature"] {
+            assert!(route(path).is_ok(), "{}", path);
+        }
+        for path in ["/api/search", "/api/search?q=", "/api/search?q=x&q=y", "/api/search?q=x&path=secret", "/api/search?q=x&offset=10001", "/api/search?q=x&limit=0", "/api/search?q=x&limit=51", "/api/search?q=%0A", "/api/search/exchange?token=", "/api/search/exchange?token=abc&path=x", "/api/search/exchange?token=../secret", "/api/search/../send?q=x"] {
+            assert!(route(path).is_err(), "{}", path);
+        }
+    }
+    #[test]
+    fn expired_search_is_an_application_error() {
+        assert!(optional_read_error("/api/search/exchange?token=expired", "Harken server returned HTTP 410 while requesting /api/search/exchange."));
+        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server rejected the token."));
+        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server unavailable."));
+    }
+    #[test]
     fn only_read_routes() {
         assert!(route("/api/threads").is_ok());
         assert!(route("/api/messages?thread=abc%2Fdef").is_ok());
+        assert!(route(&format!("/api/messages?thread=abc&revision={}", "a".repeat(64))).is_ok());
+        assert!(route("/api/messages?thread=abc&revision=bad").is_err());
+        assert!(route(&format!("/api/messages?thread=abc&revision={}&revision={}", "a".repeat(64), "b".repeat(64))).is_err());
         for path in [
             "http://evil/api/threads",
             "/api/send",
+            "/api/queue",
+            "/api/queue?thread=abc",
             "/api/messages?thread=a&other=b",
             "/api/threads/../send",
         ] {

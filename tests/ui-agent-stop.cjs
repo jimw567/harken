@@ -6,12 +6,11 @@ const root=path.resolve(__dirname,'../ui'),id='a'.repeat(64);
 async function scenario(browser,base,native,mobile){
  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:900}});
  const errors=[],calls=[];let status='working',enabled=true,fail=false,delay=false,release=null;
- const queue={paused:true,continue_when_disconnected:true,items:[]};
  page.on('pageerror',error=>errors.push(error.message));
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.2.2',protocol_version:1};
-  if(p==='/api/threads')return{send_enabled:true,queue_enabled:true,interrupt_enabled:enabled,threads:[{id,title:'Stop agent fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
-  if(p==='/api/queue')return{queue};
+  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
+  if(p==='/api/threads')return{send_enabled:true,busy_send_enabled:true,interrupt_enabled:enabled,threads:[{id,title:'Stop agent fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
+  assert.notEqual(p,'/api/queue');
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
@@ -22,10 +21,10 @@ async function scenario(browser,base,native,mobile){
   calls.push({action:'interrupt',payload});
   if(delay)await new Promise(resolve=>release=resolve);
   if(fail)throw Error('Synthetic lost response');
-  return{interrupt:{thread:id,request_id:payload.request_id,state:'requested',detail:'Interrupt requested (one Escape). Queue paused; work already done is not undone.'},queue};
+  return{interrupt:{thread:id,request_id:payload.request_id,state:'requested',detail:'Interrupt requested (one Escape). Work already done is not undone; CLI-managed pending input is not canceled.'}};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.2.2',protocol_version:1};
+  if(command==='app_info')return{version:'0.3.0',protocol_version:1};
   if(command==='connect')return{};
   if(command==='get_json')return read(args.path);
   assert.equal(command,'interrupt_agent');assert.deepEqual(Object.keys(args).sort(),['requestId','thread']);
@@ -35,7 +34,6 @@ async function scenario(browser,base,native,mobile){
   const request=route.request(),p=new URL(request.url()).pathname;
   if(request.method()==='GET')return route.fulfill({json:read(request.url())});
   if(p==='/api/interrupt'){try{return await route.fulfill({json:await interrupt(request.postDataJSON())});}catch{return route.abort('connectionfailed');}}
-  if(p==='/api/queue'){const payload=request.postDataJSON();assert.equal(payload.action,'enqueue');calls.push({action:'enqueue',payload});return route.fulfill({json:{queue}});}
   assert.fail('Unexpected mutation '+p);
  });
  await page.goto(base+'/#token=fixture');
@@ -47,10 +45,10 @@ async function scenario(browser,base,native,mobile){
  assert.equal(await main.getAttribute('aria-label'),'Stop agent');assert.equal(await main.isEnabled(),true);
  assert.equal(await main.locator('svg rect').count(),1);
  await input.press('Enter');await input.press('Escape');assert.equal(calls.length,0,'Keyboard Escape/Enter must not become remote Stop');
- // With text, Queue stays available and Stop moves to More on every viewport.
+ // With text, Send stays available and Stop moves to More on every viewport.
  await input.fill('Draft must survive interrupt');assert.equal(await main.getAttribute('aria-label'),'Send');
  assert.equal(await page.locator('#mobile-tools-trigger').isVisible(),true);
- assert.equal(await main.isEnabled(),true,'Draft must remain queueable while agent works');
+ assert.equal(await main.isEnabled(),true,'Draft must remain directly sendable while agent works');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'More must not create horizontal page overflow');
  await page.locator('#mobile-tools-trigger').click();
  assert.equal(await page.locator('#stop-agent').isVisible(),true);
@@ -79,7 +77,7 @@ async function scenario(browser,base,native,mobile){
  await page.waitForTimeout(3300);assert.equal(calls.length,2,'Lost interrupt response must not replay');
  assert.match(await page.locator('#messages').textContent(),/Interrupt delivery unknown/);
  assert.deepEqual(errors,[]);
- await page.close();console.log('PASS: contextual Stop/Queue/More, preserved draft, legacy capability, no keyboard Escape or network replay ('+(native?'native bridge':mobile?'mobile':'browser')+')');
+ await page.close();console.log('PASS: contextual Stop/Send/More, preserved draft, legacy capability, no keyboard Escape or network replay ('+(native?'native bridge':mobile?'mobile':'browser')+')');
 }
 (async()=>{
  const server=http.createServer((req,res)=>{const name=req.url==='/'?'index.html':req.url.slice(1);if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name))return res.writeHead(404).end();res.setHeader('Content-Type',name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,name)));});

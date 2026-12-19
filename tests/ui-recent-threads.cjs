@@ -7,8 +7,8 @@ const fixtures=['Alpha','Beta','Gamma','Delta'].map((title,i)=>({id:'fixture-'+i
 async function scenario(browser,base,native,mac=false){
  const page=await browser.newPage(),errors=[],mutations=[];let live=[...fixtures];
  page.on('pageerror',e=>errors.push(e.message));
- function data(url){const p=new URL(url,base).pathname;if(p==='/api/health')return{status:'ok',server_version:'0.2.2',protocol_version:1};if(p==='/api/threads')return{threads:live};if(p==='/api/dictation/providers')return{providers:[]};return{messages:[]};}
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.2.2',protocol_version:1};if(command==='connect'||command==='disconnect')return{};if(command==='get_json')return data(args.path);mutations.push(command);throw Error('Unexpected mutation');});await page.addInitScript(mac=>{if(mac)Object.defineProperty(navigator,'platform',{value:'MacIntel'});window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};},mac);}
+ function data(url){const p=new URL(url,base).pathname;if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};if(p==='/api/threads')return{threads:live};if(p==='/api/dictation/providers')return{providers:[]};return{messages:[]};}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.3.0',protocol_version:1};if(command==='connect'||command==='disconnect')return{};if(command==='get_json')return data(args.path);mutations.push(command);throw Error('Unexpected mutation');});await page.addInitScript(mac=>{if(mac)Object.defineProperty(navigator,'platform',{value:'MacIntel'});window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};},mac);}
  await page.route('**/api/**',route=>{if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}return route.fulfill({json:data(route.request().url())});});
  await page.goto(base+'/#token=fixture');
  if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
@@ -48,7 +48,7 @@ async function scenario(browser,base,native,mac=false){
  await page.keyboard.press('Escape');live=[...fixtures];await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
  // Dialogs and model picker retain their keys.
  await page.locator('#settings-trigger').click();await start();await finish();assert.equal(await page.locator('#recent-threads').isVisible(),false);await page.locator('#settings-close').click();
- await page.locator('#thread-switcher-trigger').click();await start();await finish();assert.equal(await page.locator('#recent-threads').isVisible(),false);await page.keyboard.press('Escape');
+ await page.keyboard.press(mac?'Meta+Shift+k':'Control+Shift+k');await start();await finish();assert.equal(await page.locator('#recent-threads').isVisible(),false);await page.keyboard.press('Escape');
  // Browser Ctrl+Tab remains untouched, while Alt+Q is available everywhere.
  if(!native){const prevented=await page.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'Tab',ctrlKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;});assert.equal(prevented,false);}
  else {await page.keyboard.down('Alt');await page.keyboard.press('q');assert.equal(await page.locator('#recent-threads').isVisible(),true);await page.keyboard.up('Alt');}
