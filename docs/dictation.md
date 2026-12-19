@@ -11,7 +11,7 @@ see [Voice Platforms](voice-platforms.md) for the capability and test matrix.
 ![Synthetic local-provider Voice settings in the browser](images/voice-settings.png)
 
 Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.3.0 and not evidence of microphone access on a physical device.
+0.4.0 and not evidence of microphone access on a physical device.
 See the [UI tour](ui-tour.md#voice-controls) for the capture/review workflow.
 
 ## Free local CPU setup
@@ -28,7 +28,8 @@ python -m pip install faster-whisper==1.2.1 av==16.1.0 ctranslate2==4.9.3
 export HF_HOME="/scratch/$USER/tmp/harken-hf-cache"
 export HARKEN_WHISPER_MODEL_DIR="/scratch/$USER/tmp/harken-models/base.en"
 python -c 'import os; from huggingface_hub import snapshot_download; snapshot_download("Systran/faster-whisper-base.en", local_dir=os.environ["HARKEN_WHISPER_MODEL_DIR"], allow_patterns=["model.bin", "config.json", "tokenizer.json", "vocabulary.txt"])'
-# Start the Harken server in this environment using normal discovery/access options.
+# Start Harken in this environment with discovery/access options and required
+# --state-dir /ABSOLUTE/PRIVATE/STATE_DIR (private durable storage outside HOME).
 ```
 
 Only the trusted host environment can select the absolute model directory; clients
@@ -59,7 +60,7 @@ active recording or invalidates pending capture/transcription; it never sends
 or interrupts an agent. A timer and pulsing Stop control stay in the composer.
 The transcript appends only when the original thread is still selected and
 editable; otherwise review it under Voice settings and results. No automatic
-Send action occurs. In development 0.3.0 there is no Harken scheduler or queue;
+Send action occurs. In development 0.4.0 there is no Harken scheduler or queue;
 an explicit Send forwards ordinary input once even while working/running, and
 the native CLI owns when to process it. Closing settings does not stop the mic.
 
@@ -79,7 +80,8 @@ source files, or shell commands containing literal keys. For example, in Bash:
 ```sh
 read -rsp 'OpenAI key: ' OPENAI_API_KEY; export OPENAI_API_KEY; printf '\n'
 read -rsp 'Deepgram key: ' DEEPGRAM_API_KEY; export DEEPGRAM_API_KEY; printf '\n'
-# Start the Harken server using your normal discovery/access options.
+# Start Harken with discovery/access options and required
+# --state-dir /ABSOLUTE/PRIVATE/STATE_DIR (private durable storage outside HOME).
 ```
 
 Optional host-only OPENAI_DICTATION_MODEL: gpt-transcribe (default),

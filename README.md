@@ -30,18 +30,18 @@ composer:
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
 All examples use synthetic data, not real sessions. These existing 0.2.3-era
-browser captures have not been regenerated for development 0.3.0; any old queue
-controls or labels are not current behavior. See the
+browser captures have not been regenerated for development 0.4.0; old queue
+controls, More menus, and Settings layouts are not current behavior. See the
 [illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
 connection settings, and voice controls. They are not proof of real-device
 iPhone or native Windows behavior.
 
-## Development 0.3.0 and Published Beta
+## Development 0.4.0 and Published Beta
 
-This checkout documents development **0.3.0**, a breaking API change requiring
-matching **0.3.x UI, server, and native client** components. The public **0.2.3**
+This checkout documents development **0.4.0**, a breaking API change requiring
+matching **0.4.x UI, server, and native client** components. The public **0.2.3**
 packages linked below remain old and unmodified; installing them does not provide
-the architecture described here. No 0.3.0 release download is published here.
+the architecture described here. No 0.4.0 release download is published here.
 
 Harken presents existing Herdr-hosted coding sessions in a browser or Windows
 client. It does not start a replacement agent. The current session adapter
@@ -50,21 +50,32 @@ implemented. Phone use requires a working local SSH forward or a separately
 configured trusted HTTPS endpoint.
 
 Start with [Quick Start](docs/quick-start.md) and read
-[Known Limitations](docs/known-limitations.md) before enabling sending.
+[Known Limitations](docs/known-limitations.md) before starting the server.
 
 ## Install the Harken server
 
-Download the **0.2.3 beta** server wheel and unsigned Windows installer from the
-[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). The server
-requires Linux, Python 3.10+, compatible Herdr metadata, and an existing session.
-For development 0.3.0 use the source checkout and matching rebuilt clients;
-Herdr 0.8.0 supports its working/running prompt path.
-Install into your preferred Python environment:
+The server requires Linux, Python 3.10+, compatible Herdr metadata, and an
+existing session. For development 0.4.0 use this source checkout and matching
+rebuilt clients; Herdr 0.8.0 supports its working/running prompt path. Install
+into your preferred Python environment, then start it explicitly:
+
+```sh
+python3 -m pip install .
+harken-server --version
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
+```
+
+Replace the state-directory placeholder with private durable host-local storage
+outside HOME and temporary cleanup. Every server startup requires `--state-dir`;
+there is no default location or read-only server mode. See the storage guidance
+below before starting.
+
+The unchanged **0.2.3 beta** wheel and unsigned Windows installer remain on the
+[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). To install
+that old server instead, use the following URL only with matching 0.2.x clients:
 
 ```sh
 python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
-harken-server --version
-harken-server --discover
 ```
 
 Windows runs the desktop client, not the Linux session host. The unsigned
@@ -78,13 +89,19 @@ downloads; startup never downloads them automatically.
 
 ## Sending to the Existing CLI
 
-Sending is disabled unless you explicitly start with `--enable-send` and a
-private persistent `--state-dir`. Example (choose a writable directory suitable
-for your host):
+Every server starts with coordinated sending available; there is no separate
+sending switch or read-only server mode. An explicit `--state-dir` is required
+for all startups, including browsing/search-only use. Choose a durable, private,
+host-local directory outside HOME and temporary cleanup:
 
 ```sh
-harken-server --discover --enable-send --state-dir "/scratch/$USER/harken-state"
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 ```
+
+Replace the placeholder with a directory owned by your account, mode `0700`.
+Keep the same directory across restarts: it holds sensitive prompts, delivery
+IDs, and screenshots. Losing the journal loses durable duplicate protection.
+Private file modes are not encryption.
 
 The server binds only to 127.0.0.1:4317 and prints a private fragment-token URL.
 That token grants access to allowed conversations and enabled actions. Protect
@@ -99,11 +116,19 @@ Unsaved screenshot previews and page-only history do not survive that reload.
 Personal skills are blocked by default. To enable selected skills, create a
 private (mode `0600`) `config.json` inside `--state-dir`, for example
 `{"allowed_skills": ["/pr", "/my-review"]}`, and restart the server. Settings >
-Personal skills shows the loaded whitelist. Commands, whitelisted skills, and
-model selection require idle/done and no earlier unconfirmed accepted input;
+Session > Personal skills shows the loaded whitelist. Commands, whitelisted
+skills, and model selection require idle/done and no earlier unconfirmed accepted input;
 exact argument-free `/compact` submits directly without an additional Harken
 confirmation. See [command policy](docs/commands.md)
 for the format, limits, and security implications.
+
+Optional project data is **push-to-inbox, not discovery**. An external collector
+can land a small normalized PR snapshot in Harken's private data directory;
+the **project data header button** reads only the selected project's delivered
+snapshot. Desktop uses a resizable right panel; phones use a dedicated
+full-screen PR view. Settings > Data connectors contains setup/help only. No dashboard dependency, GitHub credentials/calls,
+collector, or scheduler is added to Harken. Configure with `--connectors-config`; see the self-contained
+[connector handoff contract](docs/connectors.md).
 
 **Coordinated control is not atomic safe concurrent control.** Herdr lacks an
 atomic expected-session/draft guard. Avoid simultaneous terminal typing, pane
@@ -134,6 +159,22 @@ without automatic resend, migration, or deletion. GET/POST `/api/queue` return
 410 Gone and the native `queue_action` bridge is removed. See
 [CLI-owned handling and migration](docs/queue.md) and
 [delivery reconciliation](docs/reconciliation.md).
+
+## Settings and composer
+
+Settings opens a T3-inspired workspace, up to 980 x 720 pixels on desktop with a
+section sidebar. On phones it fills the screen; scroll the section bar
+horizontally to reach General, Appearance, Voice, Session, Connection,
+Data connectors, Shortcuts, and About. This is not a claim of pixel-exact T3
+parity.
+
+There is no `+` or More composer menu. Desktop keeps direct model, image-picker,
+and hands-free controls beside the input. The phone composer keeps the microphone
+and Send/Stop; use Settings > Session for the model picker and image selection,
+and Settings > Voice for hands-free. Screenshot paste still works directly in
+the composer. While working with an empty draft, Send becomes Stop agent. With
+text or an image, Send stays available; Settings > Session > Stop agent provides
+the secondary action on all clients without discarding the draft.
 
 ## Voice and images
 

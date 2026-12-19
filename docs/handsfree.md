@@ -1,14 +1,17 @@
 # Hands-free browser MVP
 
-Open Voice settings and results, select a configured local transcription provider,
-then click Start hands-free. Browser microphone permission requires this click.
+Open Settings > Voice, expand Voice settings and results, and select a configured
+local transcription provider. Click Start hands-free in the desktop composer or
+in Settings > Voice on phones; there is no `+` or More composer menu. The phone
+composer keeps the microphone and Send/Stop. Browser microphone permission
+requires the explicit Start hands-free click.
 Cloud providers remain available for manual dictation only: a continuous loop could
 otherwise make repeated paid calls. Local audio still travels to the Harken server host.
 No transcript rewriting or additional model service is used.
 
 Utterances append to the selected draft. Review the visible draft before saying
 exactly `submit message` as a separate utterance. That command uses the existing
-direct-Send readiness safeguards in development 0.3.0: ordinary text is forwarded
+direct-Send readiness safeguards in development 0.4.0: ordinary text is forwarded
 once to the same CLI, including while working/running. The native CLI owns when
 to process it; there is no Harken scheduler or queue capability. Slash commands,
 whitelisted skills, screenshots, and markup-leading drafts cannot be voice-sent.
@@ -72,6 +75,6 @@ for up to that window. Duplicate UUIDs never replay, even after restart. Harken
 cannot inspect, cancel, reorder, or confirm the native CLI queue. Already forwarded
 prompts cannot be recalled; the separate Stop agent action requests one Escape
 with identity checks/cooldown and no native queue cancellation promise. Avoid
-concurrent terminal typing or other controllers. Matching 0.3.x UI/server/native
+concurrent terminal typing or other controllers. Matching 0.4.x UI/server/native
 components are required; the published 0.2.3 packages remain unchanged. No real microphone, provider or paid call is used by
 the synthetic browser tests.

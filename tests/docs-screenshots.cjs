@@ -42,9 +42,8 @@ const messages=[
    if(request.method()!=='GET'){mutations.push(url.pathname);return route.fulfill({status:400,json:{error:'Documentation fixture never dispatches actions'}});}
    let data;
    if(url.pathname==='/api/health')data={status:'ok',server_version:version,protocol_version:1};
-   else if(url.pathname==='/api/threads')data={send_enabled:true,queue_enabled:true,attachments_enabled:true,interrupt_enabled:true,allowed_skills:[],threads};
+   else if(url.pathname==='/api/threads')data={attachments_enabled:true,allowed_skills:[],threads};
    else if(url.pathname==='/api/submission')data={submission:null};
-   else if(url.pathname==='/api/queue')data={queue:{paused:true,reason:'Paused for review',continue_when_disconnected:false,items:[]}};
    else if(url.pathname==='/api/models')data={options:[{model:'demo-balanced',label:'Configured model',description:'Synthetic model label for documentation'}]};
    else if(url.pathname==='/api/dictation/providers')data={providers:[{id:'local',configured:true,local:true,has_cost:false,model:'Whisper medium.en (demo)'}]};
    else if(url.pathname==='/api/messages')data={model:'demo-balanced',messages};
@@ -97,7 +96,7 @@ const messages=[
   await page.keyboard.press('Escape');
   await page.locator('#settings-trigger').click();
   await capture('connection-settings',page.locator('#settings-dialog'));
-  await page.locator('#dictation').evaluate(node=>node.open=true);
+  await page.locator('#settings-tab-voice').click();
   await page.locator('#voice-settings').scrollIntoViewIfNeeded();
   await capture('voice-settings',page.locator('#settings-dialog'));
   await page.locator('#settings-close').click();

@@ -10,8 +10,8 @@ async function scenario(browser, base, native) {
   let messages = [{id:'old',role:'assistant',text:'Historical response'}];
   const fixture = url => {
     const endpoint = new URL(url, base).pathname;
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
-    if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'Readback fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (endpoint === '/api/threads') return {threads:[{id:thread,title:'Readback fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
     if (endpoint === '/api/submission') return {submission:null};
     if (endpoint === '/api/models') return {options:[]};
     if (endpoint === '/api/dictation/providers') return {providers:[{id:'local',configured:true,local:true,has_cost:false,model:'fixture'}]};
@@ -30,7 +30,7 @@ async function scenario(browser, base, native) {
   });
   if (native) {
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       mutations.push(command); throw Error('Unexpected native mutation');
@@ -59,7 +59,7 @@ async function scenario(browser, base, native) {
   }
   async function changeReadback(page, enabled) {
     await page.locator('#settings-trigger').click();
-    if (!await page.locator('#dictation').evaluate(node => node.open)) await page.locator('#dictation summary').click();
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#auto-read').setChecked(enabled);
     await page.locator('#settings-close').click();
   }

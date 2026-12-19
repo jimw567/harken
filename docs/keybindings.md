@@ -3,10 +3,21 @@
 Aligned with T3 Code's pinned user keybinding reference at revision e305ce735b1616446523182d6b9b661a346db173:
 https://github.com/pingdotgg/t3code/blob/e305ce735b1616446523182d6b9b661a346db173/docs/user/keybindings.md
 
-Mod means Ctrl on Windows/Linux and Cmd on macOS.
+Mod means Ctrl on Windows/Linux and Cmd on macOS. Settings uses Ctrl+, or
+Cmd+, like T3's desktop Settings menu. It works while drafting; Escape closes
+Settings and returns focus to the composer. The Close button and desktop
+backdrop dismissal do the same. Repeated presses leave the current section intact,
+and the shortcut does not override another open dialog or IME composition.
+
+On desktop-sized fine-pointer browsers, a page reload focuses the composer once
+the saved live thread has loaded successfully. Any interaction during loading
+cancels this automatic focus, and later polls never steal focus. Phones retain
+their normal tap-to-focus behavior; no automatic keyboard opening is attempted.
 
 | Action | Shortcut |
 | --- | --- |
+| Open Settings | Mod+, |
+| Toggle right data connectors panel (desktop) | Mod+Alt+B (Cmd+Option+B on Mac) |
 | Search active-session prompts and responses | Mod+Shift+F |
 | Open thread switcher (browser and desktop) | Mod+Shift+K |
 | Open thread switcher (desktop only) | Mod+K |
@@ -29,14 +40,14 @@ Mod means Ctrl on Windows/Linux and Cmd on macOS.
 | Toggle browser dictation recording | Mod+Shift+D |
 | Discard recording or pending microphone permission | Escape |
 
-Use the Send shortcut setting in the header to choose Enter or Mod+Enter; it is saved per browser/app profile. In development 0.3.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
+Use Settings > General > Send shortcut to choose Enter or Mod+Enter; it is saved per browser/app profile. Settings > Shortcuts opens the keyboard reference. On phones, the model picker is under Settings > Session rather than a `+` or More composer menu; the model-picker shortcut remains available. In development 0.4.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
 
-T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, interrupt, and application settings shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
+T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, and interrupt shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
 
 ![Synthetic thread-number search in the browser switcher](images/thread-switcher.png)
 
 Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.3.0: type a number or search by thread/project/server. No real session names
+0.4.0: type a number or search by thread/project/server. No real session names
 are shown; any old queue controls in illustrations are not current behavior.
 
 Shift adds ten to the digit: Ctrl+Shift+0 selects thread 10, Ctrl+Shift+1 selects

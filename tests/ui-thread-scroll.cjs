@@ -10,8 +10,9 @@ async function scenario(browser,base,native,mobile=false){
  page.on('pageerror',error=>errors.push(error.message));
  const read=url=>{
   const parsed=new URL(url,base),p=parsed.pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
   if(p==='/api/threads')return{threads:fixtures};
+  if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
   assert.equal(p,'/api/messages');
@@ -20,7 +21,7 @@ async function scenario(browser,base,native,mobile=false){
  };
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
    if(command==='connect')return{};
    assert.equal(command,'get_json');return read(args.path);
   });

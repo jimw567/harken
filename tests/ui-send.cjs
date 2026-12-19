@@ -23,7 +23,7 @@ const root = path.resolve(__dirname, '../ui');
     const records = new Map(); let posts=0, resolutions=0, unknown=false, identityChanged=false;
     const errors=[]; page.on('pageerror', error=>errors.push(error.message));
     await page.route('**/api/**', async route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
       const req=route.request(), url=new URL(req.url());
       assert.equal(req.headers().authorization,'Bearer synthetic');
       if(url.pathname==='/api/send') {
@@ -39,7 +39,7 @@ const root = path.resolve(__dirname, '../ui');
         assert.fail('Automatic expiry must not request manual reconciliation');
       }
       assert.equal(req.method(),'GET');
-      const data=url.pathname==='/api/threads' ? {send_enabled:true,threads:[{id:identityChanged ? 'c'.repeat(64) : a,title:'Alpha fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'},{id:b,title:'Beta fixture',project:'/fixture',server:'fixture',cli:'claude',status:'done'}]} : url.pathname==='/api/submission' ? {send_enabled:true,submission:records.get(url.searchParams.get('thread')) || null} : {notice:'Synthetic only',messages:[]};
+      const data=url.pathname==='/api/threads' ? {threads:[{id:identityChanged ? 'c'.repeat(64) : a,title:'Alpha fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'},{id:b,title:'Beta fixture',project:'/fixture',server:'fixture',cli:'claude',status:'done'}]} : url.pathname==='/api/submission' ? {submission:records.get(url.searchParams.get('thread')) || null} : {notice:'Synthetic only',messages:[]};
       return route.fulfill({json:data});
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/#token=synthetic`);
@@ -67,7 +67,7 @@ const root = path.resolve(__dirname, '../ui');
     await page.locator('#prompt').fill('Beta draft');
     const alpha=records.get(a); records.set(a,{...alpha,state:'observed',observed_uuid:'fixture-uuid'});
     await page.locator('button.thread').filter({hasText:'Alpha fixture'}).click();
-    await page.waitForFunction(()=>document.getElementById('delivery-status').textContent === '');
+    await page.waitForFunction(()=>!busy&&submissions.get(selected)?.state==='observed'&&document.getElementById('delivery-status')?.textContent === '');
     assert.equal(await page.locator('#prompt').inputValue(),'');
     await page.locator('button.thread').filter({hasText:'Beta fixture'}).click();
     await page.waitForFunction(()=>!document.getElementById('prompt').disabled);

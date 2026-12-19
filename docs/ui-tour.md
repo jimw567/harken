@@ -2,10 +2,11 @@
 
 **Speak. Build. Go.**
 
-This guide describes development 0.3.0; the images remain existing Harken 0.2.3-era
-browser captures and have not been regenerated. Old queue controls or labels in
-those illustrations are not current behavior. The public 0.2.3 packages remain
-old and unmodified; current behavior requires matching 0.3.x UI/server/native.
+This guide describes development 0.4.0; the images remain existing Harken 0.2.3-era
+browser captures and have not been regenerated. Old queue controls, More menus,
+and Settings layouts in those illustrations are not current behavior. The public
+0.2.3 packages remain old and unmodified; current behavior requires matching
+0.4.x UI/server/native.
 
 The images use synthetic sessions, conversation text, model labels, and a
 generated example image. No real prompts, credentials, internal hostnames,
@@ -22,8 +23,33 @@ composer grows when a draft needs more room.
 ![Synthetic desktop conversation with flat numbered threads](images/desktop-conversation.png)
 
 The same live CLI session remains in control. Harken does not start a replacement
-agent or copy the conversation into a new runtime. Sending must be explicitly
-enabled on the server; the pictured live-mode label is fixture data.
+agent or copy the conversation into a new runtime. Every server starts with
+coordinated sending available and requires an explicit private durable
+`--state-dir` outside HOME. There is no read-only server mode; the pictured
+live-mode label is fixture data.
+
+## Settings Workspace
+
+Open Settings for a T3-inspired workspace, not a `+` or More composer menu.
+Desktop uses a section sidebar and a workspace up to 980 x 720 pixels. Phone
+Settings fills the screen, with a horizontally scrollable section bar. The
+organization is T3-inspired; pixel-exact T3 parity has not been verified.
+
+| Section | Controls and information |
+| --- | --- |
+| General | Send shortcut and Copy on select |
+| Appearance | Conversation width, font, and font size |
+| Voice | Provider, vocabulary, consent, transcription results/comparison, auto-read, and readback Stop; phone hands-free toggle |
+| Session | Secondary Stop agent, personal skill policy, and phone model/image controls |
+| Connection | Browser token replacement; desktop SSH connection guidance |
+| Data connectors | Snapshot configuration status and handoff help only |
+| Shortcuts | Keyboard shortcut reference |
+| About | UI, native client when present, server, and protocol versions |
+
+Desktop keeps model, image-picker, and hands-free shortcuts directly in the
+composer. On phones those secondary controls move into the sections above;
+the microphone and Send/Stop stay beside the draft. Settings does not replace
+the live session or discard its draft.
 
 ## Copy and Paste Screenshots
 
@@ -38,9 +64,11 @@ The image stays in the browser until Send. Ordinary prompts and screenshot file
 references are forwarded once directly to the same CLI even while working/running;
 the native CLI decides when to process them. There is no Harken future-turn
 scheduler or queue control. PNG/JPEG, one image, 5 MiB and 16 megapixels maximum. Image file
-selection is also available; on phones it lives under More. The CLI receives a
-private host-file reference, not a native inline attachment. Agent file/vision
-support and normal permissions still apply. See [Screenshot Pasting](screenshots.md).
+selection is also available directly in the desktop composer and under
+Settings > Session on phones. Clipboard screenshot paste remains in the composer
+on both layouts. The CLI receives a private host-file reference, not a native
+inline attachment. Agent file/vision support and normal permissions still apply.
+See [Screenshot Pasting](screenshots.md).
 
 ## Direct Input, Not a Harken Queue
 
@@ -75,8 +103,10 @@ same interaction in browser and desktop when the OS delivers the keys. See
 
 ## Phone Conversation and Navigation
 
-The phone layout keeps the composer compact and puts secondary actions under
-More. Tap Threads to open the numbered navigation drawer.
+The phone layout keeps only the microphone and Send/Stop beside the draft, with
+no `+` or More menu. Open full-screen Settings and scroll its section bar for
+secondary controls: Session holds model/image selection and Stop agent; Voice
+holds hands-free. Tap Threads to open the numbered navigation drawer.
 
 ![Synthetic phone-width browser conversation](images/mobile-conversation.png)
 
@@ -109,7 +139,8 @@ hands-free loop when that mode is enabled.
 ![Synthetic Voice settings with local provider and page-local auto-read option](images/voice-settings.png)
 
 Hands-free is explicitly enabled and local-provider only. Review your draft, then
-say exactly `submit message`. Say `discard` to clear the draft or `stop listening`
+say exactly `submit message`. Enable it from the desktop composer or Settings >
+Voice on phones. Say `discard` to clear the draft or `stop listening`
 to turn the mode off. No wake phrase is required. Auto-read starts off after
 refresh/reconnect; hands-free enables it only temporarily. Real speech can be
 misrecognized. See [Dictation](dictation.md), [Hands-free](handsfree.md), and
@@ -118,11 +149,23 @@ misrecognized. See [Dictation](dictation.md), [Hands-free](handsfree.md), and
 ## Stop Agent Work
 
 While an agent is working and the composer is empty, Send becomes a square Stop
-agent button. With a draft, Send remains available and More offers Stop agent.
-It requests one Escape in the verified target pane with a per-session cooldown
-and no retry. It does not undo work, guarantee cancellation, or promise to cancel
+agent button. With a draft or image, Send remains available; Settings > Session >
+Stop agent provides the secondary action on all clients and preserves the draft
+and screenshot preview. It requests one Escape in the verified target pane with
+a per-session cooldown and no retry. It does not undo work, guarantee cancellation, or promise to cancel
 native buffered input; keyboard Escape remains local to voice/dialog controls.
 See [Commands](commands.md#stop-agent).
+
+## Project Pull Requests
+
+When a private inbox is configured, use the project-data header button for the
+selected project's PRs. Desktop opens the resizable right panel. Phones open a
+full-screen project view with readable cards: title/state/review/CI first,
+Details for remaining fields, and an Actions menu for CLI requests. Back returns
+to the conversation with its draft intact. Settings > Data connectors is setup
+and handoff help only. Refreshing reads delivered data, never starts a collector
+or contacts a forge. No dashboard is inserted in the
+conversation. See [Project Data Connectors](connectors.md).
 
 ## Screenshot Provenance
 

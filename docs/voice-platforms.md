@@ -4,11 +4,11 @@ Voice input targets the Harken composer draft, not arbitrary operating-system
 text fields. Browser and Windows desktop use the same capture, local hands-free
 loop, voice commands and local-voice readback implementation. Ordinary dictation
 only fills a draft. Hands-free voice commands require separate explicit opt-in
-and a configured local transcription provider. In development 0.3.0, an explicit
+and a configured local transcription provider. In development 0.4.0, an explicit
 `submit message` forwards ordinary text once to the same CLI, including while
 working/running; the native CLI owns when to process it. There is no Harken
 scheduler or queue, and voice cannot send screenshots, commands, skills, model
-changes, or agent Stop. Matching 0.3.x components are required; published 0.2.3
+changes, or agent Stop. Matching 0.4.x components are required; published 0.2.3
 packages retain their old behavior.
 
 | Capability | Localhost browser | Native Windows Tauri | iPhone native |

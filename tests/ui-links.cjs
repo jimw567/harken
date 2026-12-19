@@ -8,7 +8,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),asse
  try{
   const page=await browser.newPage();
   await page.addInitScript(()=>{window.opened=[];window.__TAURI__={core:{invoke:async(command,args)=>{
-   if(command==='app_info')return {version:'0.3.0',protocol_version:1};
+   if(command==='app_info')return {version:'0.4.0',protocol_version:1};
    if(command==='open_external'){window.opened.push(args.url);return;}
    if(command==='get_json'&&args.path==='/api/dictation/providers')return {providers:[]};
    throw Error('Unexpected command '+command);

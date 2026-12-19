@@ -10,8 +10,9 @@ async function scenario(browser,base,native,mobile){
  const result={thread:b,message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;requests.push(p);
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
   if(p==='/api/threads')return{threads:fixtures};
+  if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
   if(p==='/api/messages')return parsed.searchParams.has('revision')?{unchanged:true,revision:'a'.repeat(64)}:{revision:'a'.repeat(64),messages:[{id:'current',role:'user',text:'Current retained prompt'}]};
@@ -27,7 +28,7 @@ async function scenario(browser,base,native,mobile){
   }
   throw Error('Unexpected route '+p);
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.3.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',async route=>{
   if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}
   try{return await route.fulfill({json:await read(route.request().url())});}
@@ -44,7 +45,7 @@ async function scenario(browser,base,native,mobile){
  const initial=await page.evaluate(()=>selected);
  assert.equal(await page.locator('#conversation-search-trigger svg circle').count(),1,'Only conversation search uses a magnifier');
  assert.equal(await page.locator('#thread-switcher-trigger').count(),0,'Thread switching remains keyboard-only in the header');
- assert.deepEqual(await page.locator('.top-actions button').evaluateAll(nodes=>nodes.map(node=>node.id)),['conversation-search-trigger','settings-trigger']);
+ assert.deepEqual(await page.locator('.top-actions button:visible').evaluateAll(nodes=>nodes.map(node=>node.id)),['conversation-search-trigger','settings-trigger']);
  await page.locator('#conversation-search-trigger').click();
  assert.equal(await page.locator('#conversation-query').evaluate(node=>node===document.activeElement),true);
  await page.locator('#conversation-query').fill('keyboard focus');await page.locator('#conversation-query').press('Enter');
