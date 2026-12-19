@@ -1,7 +1,9 @@
 # Remote browser access (desktop and mobile)
 
 Harken uses the same browser UI and bearer-token authentication on desktop and
-mobile. Choose either path below; HTTPS is optional, not a replacement for SSH.
+mobile. Current development 0.3.0 requires matching 0.3.x components; published
+0.2.3 packages remain unchanged. See [compatibility](version-compatibility.md).
+Choose either path below; HTTPS is optional, not a replacement for SSH.
 The Harken backend stays on `127.0.0.1:4317` in both cases.
 
 | Path | Browser address | What you manage |
@@ -169,14 +171,16 @@ the candidate against `/api/health` on the existing origin only, without URL
 tokens or redirects. A rejected token leaves the saved token untouched. A valid
 token replaces this tab's saved token and reloads the same tab, rechecking
 version compatibility. Saved drafts, selection, and pending request IDs remain;
-no prompt or enqueue is retried. Local screenshot previews and page-only
+no prompt is retried. Development 0.3.0 has no Harken scheduler or queue UI;
+legacy queue/attachment items remain intact, paused and inert. Local screenshot previews and page-only
 conversation history are lost on reload. The native desktop client continues
 to use its existing SSH connection form.
 
 ## Sanitized browser screenshots
 
-These images use synthetic conversation/settings fixtures in desktop or
-phone-width browser layouts. They contain no real session content or usable
+These existing 0.2.3-era images have not been regenerated for development 0.3.0;
+any old queue labels/controls are not current behavior. They use synthetic
+conversation/settings fixtures in desktop or phone-width browser layouts. They contain no real session content or usable
 credentials. They illustrate the UI, not real iPhone Safari, microphone,
 certificate, VPN, or native desktop runtime validation.
 

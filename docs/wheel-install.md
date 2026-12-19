@@ -8,7 +8,16 @@ on PATH. Installing the wheel does not install/start Herdr or launch an agent.
 The wheel includes the browser UI and third-party notices. No speech models,
 audio, credentials or journals are bundled.
 
-## Full URL installation
+## Development 0.3.0 Versus Published 0.2.3
+
+The URLs below still install the old, unmodified public 0.2.3 packages. They do
+not provide development 0.3.0, and no 0.3.0 release asset is implied. For current
+development use `python3 -m pip install .` from this checkout, restart the server,
+refresh its UI, and rebuild a matching 0.3.x desktop client if used. The 0.3.x API
+is incompatible with 0.2.x UI/server/native components. Herdr 0.8.0 supports the
+working/running input path. See [compatibility](version-compatibility.md).
+
+## Full URL installation (Published 0.2.3)
 
 pip can install a wheel directly from a publicly downloadable HTTPS URL:
 
@@ -46,7 +55,8 @@ python3 -m build --wheel
 ```
 
 Builds should run in a scratch staging directory if the checkout must stay free
-of generated output. Output: dist/harken_server-0.2.3-py3-none-any.whl.
+of generated output. Current development output:
+`dist/harken_server-0.3.0-py3-none-any.whl` (use the actual checkout version).
 Publishing a release asset is a separate explicit action; no PyPI upload occurs.
 
 Validation includes an isolated wheel installation with bundled UI/license

@@ -1,37 +1,63 @@
-# Resolve ambiguous delivery
+# Delivery Acknowledgment and Reconciliation
 
-A successful Herdr CLI acknowledgment is not proof that a prompt was recorded
-as a separate transcript turn. Local typing, paste envelopes, or interleaved
-input can make automatic matching ambiguous. Harken does not resend or treat a
-substring match as delivery evidence.
+Development 0.3.0 forwards ordinary prompts once directly to the same live CLI,
+including while working/running. The CLI owns when to process them. Harken's
+journal state `accepted`, displayed as **Sent to CLI**, is only Herdr transport
+acknowledgment: it is not proof of native queue insertion, transcript observation,
+execution, or completion. Harken cannot inspect or confirm the native queue.
 
-When a submitted/unknown message remains unresolved, wait for the pinned session
-to become idle and use Resolve delivery on the message. The review dialog shows
-the submitted text and the first eligible user transcript record after the
-saved pre-dispatch offset. It does not search later turns to manufacture a match.
+## Conservative Transcript Evidence
 
-Two explicit choices require a reason:
+Observation requires exact text after the saved pre-dispatch offset. For
+acknowledged ordinary forwards (`accepted`), reconcile older requests first,
+skip transcript UUIDs already claimed by another request in the same session,
+and scan past unrelated input. This supports buffered prompts with shared or
+different baselines without reusing an earlier receipt. An older identical send
+without a receipt remains ambiguous even after its notification expires; expiry
+cannot donate that send's later transcript record to a newer request. Commands and unknown
+transport outcomes still require the first eligible user record; they cannot
+skip interleaved input. Commands also have exact-envelope rules; see
+[Commands](commands.md).
 
-- Confirm received: select the displayed transcript candidate and explicitly
-  acknowledge that it includes the intended prompt. This records acknowledged,
-  not automatically observed or completed.
-- Close without resending: close the pending gate without claiming receipt.
-  This records closed-unresolved. It never dispatches the old prompt.
+Multiple inputs may be buffered, combined, or recorded differently by the CLI.
+Substrings, assistant activity, and working/idle changes never prove receipt.
+**Observed** means matching saved transcript evidence only, not native queue
+acceptance, execution, completion, or proof of origin. Identity and transcript
+replacement/truncation checks still fail closed.
 
-The evidence token binds the exact request and transcript snapshot. If new
-records arrive or the session state changes, refresh/reopen the review rather
-than submitting a stale decision. Replaced/truncated/missing transcripts and
-changed session identity fail closed; this flow does not bypass those cases.
+## Thirty-Second Notification Policy
 
-Resolution is durably audited in the existing private journal, including the
-reason, previous state, decision, selected candidate when applicable, timestamp,
-and prompt hash. It does not modify the session transcript or run any commands.
-Duplicate request IDs remain non-replayable after closure.
+Unconfirmed delivery notifications expire after 30 seconds. An unknown
+acknowledgment blocks fresh sends for up to that window; expiry releases that
+pending gate without retrying the old input. Commands, whitelisted skills, and
+model changes remain blocked while an earlier accepted input is unconfirmed,
+as well as whenever the session is not idle/done.
 
-Affected queues are paused when resolving a request. Inspect the original
-terminal and explicitly Resume when ready; reconciliation itself never drains
-or restarts a queue. Keep the journal intact across restarts.
+Expiry is not proof of failure, success, native queue removal, or cancellation.
+There is no Resolve delivery dialog, Confirm received action, manual bypass, or
+automatic replay. Check the original terminal before deciding to send related
+work again. A new UUID represents a new action and could duplicate work already
+accepted by the CLI.
 
-This is a user acknowledgment, not an automatic guarantee. Existing coordinated
-control restrictions still apply, including avoiding simultaneous terminal typing
-or pane changes. Tests use synthetic transcripts and do not reconcile live state.
+Request UUIDs and payload digests remain in the durable private journal even
+after a notification expires. A duplicate UUID never dispatches again, including
+after restart or an unknown outcome. Reconnect does not resend prompts. Keep the
+same state directory and journal intact; deleting it defeats duplicate protection.
+
+Legacy Harken queue/attachment items remain preserved, paused and inert, with no
+automatic resend, migration, or deletion. There is no Harken scheduler to resume.
+See [CLI-owned handling and migration](queue.md). Stop agent sends one Escape
+without retry and does not promise to cancel anything already buffered by the CLI.
+
+This remains coordinated control, not atomic safe concurrent control. Herdr
+0.8.0 writes bracketed-paste text immediately and schedules Enter 300 ms later;
+500 ms inline transport spacing reduces rapid text/Enter collisions. The pacing
+wait releases Harken's journal/interrupt locks, then rechecks under the dispatch
+lock; an in-flight Herdr call itself remains serialized. This does not guarantee
+lossless delivery or serialize terminal typing and other controllers.
+No intentional draft clearing or interrupt is part of ordinary submission.
+Pending input after Stop remains under CLI control. If the native CLI restores
+queued input into its composer, Herdr can insert the next send into that draft;
+Harken cannot inspect or safely clear it. Check the original terminal after an
+interrupt before sending related input. Avoid concurrent terminal input and pane
+changes.

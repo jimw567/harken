@@ -19,10 +19,9 @@ async function scenario(browser, base, mobile, missing) {
     if (failure === 'server') return route.fulfill({status:503,json:{error:'Synthetic server unavailable'}});
     if (failure === 'forbidden') return route.fulfill({status:403,json:{error:'Synthetic host forbidden'}});
     if (request.headers().authorization !== 'Bearer ' + current) return route.fulfill({status:401,json:{error:'Authentication required'}});
-    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.2.2',protocol_version:1}
+    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.3.0',protocol_version:1}
       : endpoint === '/api/threads' ? {send_enabled:true,queue_enabled:true,threads:[{id:thread,title:'Token fixture',project:'/fixture',cli:'claude',server:'fixture',status:'idle'}]}
       : endpoint === '/api/submission' ? {submission:null}
-      : endpoint === '/api/queue' ? {queue:{paused:true,continue_when_disconnected:true,items:[]}}
       : endpoint === '/api/dictation/providers' ? {providers:[]}
       : endpoint === '/api/models' ? {options:[]}
       : {messages:[{id:'fixture-message',role:'assistant',text:'Fixture response'}]};
@@ -45,6 +44,8 @@ async function scenario(browser, base, mobile, missing) {
       failure = kind;
       await page.evaluate(() => refresh());
       await page.waitForFunction(() => !busy && document.getElementById('connection').textContent === 'Disconnected / retrying');
+      assert.equal(await page.locator('#connection').getAttribute('data-state'),'disconnected');
+      assert.equal(await page.locator('#connection').evaluate(node => getComputedStyle(node,'::before').backgroundColor),'rgb(251, 191, 36)');
       assert.equal(await page.locator('#update-token').count(), 0, kind + ' must not offer token replacement');
       const notice = page.locator('main #notice');
       assert.equal(await notice.isVisible(), true);
@@ -64,7 +65,11 @@ async function scenario(browser, base, mobile, missing) {
       assert.equal(await page.locator('#prompt').inputValue(), 'Keep my unsent draft');
       failure = null;
       await page.evaluate(() => refresh());
-      await page.waitForFunction(() => !busy && document.getElementById('connection').textContent.startsWith('Connected'));
+      await page.waitForFunction(() => !busy && document.getElementById('connection').textContent === 'Connected');
+      assert.equal(await page.locator('#connection').getAttribute('data-state'),'connected');
+      assert.equal(await page.locator('.top-actions .badge').count(),0);
+      assert.equal(await page.locator('#connection').evaluate(node => getComputedStyle(node,'::before').backgroundColor),'rgb(74, 222, 128)');
+      assert.equal(await page.locator('footer').textContent().then(text => text.includes('Harken server / read only')),false);
       assert.equal(await page.locator('#update-token').count(), 0);
       assert.equal(await page.locator('#notice').textContent(), '');
       assert.equal(await page.locator('#notice').isVisible(), false);
@@ -128,7 +133,8 @@ async function scenario(browser, base, mobile, missing) {
     assert.equal(await page.locator('#prompt').inputValue(), 'Keep my unsent draft');
     assert.equal(await page.evaluate(() => (submissions.get(selected) || saved('submission', selected)).request_id), 'pending-fixture');
     assert.equal(await page.locator('#send-button').isDisabled(), true);
-    assert.equal(await page.locator('#outgoing-text').textContent(), 'Previously attempted fixture');
+    assert.equal((await page.locator('.sent-prompt .markdown').textContent()).trim(), 'Previously attempted fixture');
+    assert.equal(await page.locator('#outgoing-text').textContent(), '');
   }
   assert.deepEqual(posts, []);
   assert.deepEqual(errors, []);

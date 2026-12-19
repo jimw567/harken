@@ -11,10 +11,9 @@ async function scenario(browser, base, native) {
   let policy, status = 'idle', unavailable = false, receipt = null;
   function read(endpoint) {
     if (unavailable && endpoint === '/api/threads') throw Error('Synthetic disconnect');
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.2.2',protocol_version:1};
-    if (endpoint === '/api/threads') return {send_enabled:true,queue_enabled:true,attachments_enabled:true,allowed_skills:policy,threads:[{id:thread,title:'Skills fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
+    if (endpoint === '/api/threads') return {send_enabled:true,busy_send_enabled:true,attachments_enabled:true,allowed_skills:policy,threads:[{id:thread,title:'Skills fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
     if (endpoint.startsWith('/api/submission?')) return {submission:receipt};
-    if (endpoint.startsWith('/api/queue?')) return {queue:{paused:true,continue_when_disconnected:true,items:[]}};
     if (endpoint === '/api/dictation/providers') return {providers:[]};
     if (endpoint.startsWith('/api/models?')) return {options:[]};
     if (endpoint.startsWith('/api/messages?')) return {messages:[]};
@@ -29,7 +28,7 @@ async function scenario(browser, base, native) {
   page.on('pageerror', e => errors.push(e.message));
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.2.2',protocol_version:1};
+      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return read(args.path);
       assert.equal(command, 'send_prompt');
@@ -78,7 +77,7 @@ async function scenario(browser, base, native) {
   status = 'working';
   await page.waitForFunction(() => threads[0].status === 'working');
   await input.fill(command); await input.press('Enter');
-  assert.match(await notices.last().textContent(), /Commands cannot be queued/);
+  assert.match(await notices.last().textContent(), /Commands and personal skills require an idle session/);
   assert.equal(sent.length, 0);
   status = 'idle';
   await page.waitForFunction(() => threads[0].status === 'idle');
@@ -111,7 +110,7 @@ async function scenario(browser, base, native) {
   assert.equal(sent.length, 2);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log('PASS: server-sourced skill whitelist, Settings, exact dispatch, literal arguments, stale policy/queue/image guards (' + (native ? 'native bridge' : 'browser') + ')');
+  console.log('PASS: server-sourced skill whitelist, Settings, exact dispatch, literal arguments, stale policy/busy-session/image guards (' + (native ? 'native bridge' : 'browser') + ')');
 }
 (async () => {
   const server = http.createServer((req,res) => {

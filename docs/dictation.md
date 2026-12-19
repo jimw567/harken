@@ -10,7 +10,8 @@ see [Voice Platforms](voice-platforms.md) for the capability and test matrix.
 
 ![Synthetic local-provider Voice settings in the browser](images/voice-settings.png)
 
-Synthetic browser fixture, not evidence of microphone access on a physical device.
+Existing 0.2.3-era synthetic browser fixture, not regenerated for development
+0.3.0 and not evidence of microphone access on a physical device.
 See the [UI tour](ui-tour.md#voice-controls) for the capture/review workflow.
 
 ## Free local CPU setup
@@ -58,7 +59,9 @@ active recording or invalidates pending capture/transcription; it never sends
 or interrupts an agent. A timer and pulsing Stop control stay in the composer.
 The transcript appends only when the original thread is still selected and
 editable; otherwise review it under Voice settings and results. No automatic
-Send or queue action occurs. Closing settings does not stop the mic.
+Send action occurs. In development 0.3.0 there is no Harken scheduler or queue;
+an explicit Send forwards ordinary input once even while working/running, and
+the native CLI owns when to process it. Closing settings does not stop the mic.
 
 There is no separate in-app consent checkbox. Selecting a cloud provider and
 stopping a recording makes a billed upload; browser/OS microphone permissions

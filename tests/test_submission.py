@@ -27,14 +27,14 @@ class JournalTests(unittest.TestCase):
         self.path_patch.start()
         self.run_patch = patch.object(server, 'run', side_effect=self.query)
         self.run = self.run_patch.start()
-        self.fail = False
+        self.dispatch_fails = False
         self.dispatches = 0
 
     def query(self, *args):
         if 'prompt' in args:
             self.dispatches += 1
             self.assertEqual(args, ('--session', 'fixture', 'agent', 'prompt', 'p1', self.request['text']))
-            if self.fail:
+            if self.dispatch_fails:
                 raise server.subprocess.TimeoutExpired('mock', 1)
             return {}
         return {'agent': self.current}
@@ -47,7 +47,7 @@ class JournalTests(unittest.TestCase):
     def send(self, request=None):
         return self.journal.send(request or self.request, [self.agent])
 
-    def test_interrupt_pauses_queue_and_sends_only_one_escape(self):
+    def test_interrupt_sends_only_one_escape_without_native_queue_claim(self):
         self.agent['status'] = self.current['agent_status'] = 'working'
         payload = dict(thread=self.agent['id'], request_id=str(uuid.uuid4()))
         def query(*args):
@@ -55,13 +55,13 @@ class JournalTests(unittest.TestCase):
                 self.assertEqual(args, ('--session','fixture','agent','send-keys','p1','esc'))
                 with self.journal.connect() as db:
                     self.assertEqual(db.execute('SELECT state FROM interrupts').fetchone()[0], 'unknown')
-                    self.assertEqual(db.execute('SELECT paused FROM queues').fetchone()[0], 1)
+                    self.assertIsNone(db.execute('SELECT * FROM queues').fetchone())
                 return {}
             return {'agent': self.current}
         self.run.side_effect = query
         result = self.journal.interrupt(payload, [self.agent])
         self.assertEqual(result['interrupt']['state'], 'requested')
-        self.assertTrue(result['queue']['paused'])
+        self.assertNotIn('queue', result)
         self.journal.interrupt(payload, [self.agent])
         self.assertEqual(sum('send-keys' in call.args for call in self.run.call_args_list), 1)
         self.assertEqual(self.journal.interrupt(dict(payload,request_id=str(uuid.uuid4())), [self.agent])['interrupt']['state'], 'rejected')
@@ -92,7 +92,7 @@ class JournalTests(unittest.TestCase):
                 self.run.side_effect = lambda *args: {'agent':current}
                 result = self.journal.interrupt(dict(thread=self.agent['id'],request_id=str(uuid.uuid4())), [self.agent])
                 self.assertEqual(result['interrupt']['state'], 'rejected')
-                self.assertTrue(result['queue']['paused'])
+                self.assertNotIn('queue', result)
         self.assertFalse(any('send-keys' in call.args for call in self.run.call_args_list))
         self.run.reset_mock()
         for status in ('idle','done','blocked','unknown'):
@@ -157,9 +157,8 @@ class JournalTests(unittest.TestCase):
 
     def test_personal_skill_cannot_be_queued_or_change_builtin_rules(self):
         self.configure_skills(['/pr'])
-        with self.assertRaises(ValueError):
-            self.journal.queue_action(dict(action='enqueue', thread=self.agent['id'], item_id=str(uuid.uuid4()), text='/pr review'), [self.agent])
-        for text in ('/compact', '/compact extra', '/model unsafe', '/clear extra', '/exit', '/permissions'):
+        self.assertFalse(hasattr(self.journal, 'queue_action'))
+        for text in ('/compact extra', '/model unsafe', '/clear extra', '/exit', '/permissions'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.send(dict(self.request, text=text))
         self.assertEqual(self.dispatches, 0)
@@ -238,7 +237,7 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(self.dispatches, 1)
             self.request = dict(self.request, request_id=str(uuid.uuid4()), text='First prompt after clear')
             self.current['agent_session']['value'] = fresh['session']
-            self.assertEqual(self.journal.send(self.request, mapped)['state'], 'submitted')
+            self.assertEqual(self.journal.send(self.request, mapped)['state'], 'accepted')
             self.assertEqual(self.dispatches, 2)
             restarted = server.SubmissionJournal(self.directory)
             self.assertEqual(restarted.bind_discovered([fresh])[0]['id'], self.agent['id'])
@@ -276,7 +275,7 @@ class JournalTests(unittest.TestCase):
 
     def test_clear_unknown_ack_does_not_authorize_following(self):
         self.request['text'] = '/clear'
-        self.fail = True
+        self.dispatch_fails = True
         with patch.object(server.SubmissionJournal, 'process_generation', return_value='123:456'):
             self.assertEqual(self.send()['state'], 'unknown')
             fresh = dict(self.agent, id='b' * 64, session=str(uuid.uuid4()))
@@ -286,11 +285,11 @@ class JournalTests(unittest.TestCase):
 
     def test_explicit_reconciliation_audit_and_restart(self):
         self.send()
+        with self.journal.connect() as db:
+            db.execute("UPDATE requests SET state='submitted'")
         candidate = str(uuid.uuid4())
         self.source.write_text(json.dumps(dict(type='user', uuid=candidate, sessionId=self.agent['session'], message={'content': 'Other terminal draft ' + self.request['text']})) + '\n')
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
-        with self.journal.connect() as db:
-            db.execute('INSERT INTO queues (thread,session_key,paused,reason,heartbeat) VALUES (?,?,0,?,0)', (self.agent['id'], self.agent['session'], 'Ready'))
         evidence = self.journal.reconciliation_evidence(self.agent['id'], [self.agent])
         payload = dict(thread=self.agent['id'], request_id=self.request['request_id'], evidence_token=evidence['evidence_token'], decision='received', candidate_uuid=candidate, reason='I reviewed the combined user text and confirm inclusion')
         with self.assertRaises(ValueError):
@@ -300,17 +299,8 @@ class JournalTests(unittest.TestCase):
             self.journal.reconcile_submission(payload, [self.agent])
         self.assertEqual(self.send()['state'], 'acknowledged')
         self.assertEqual(self.dispatches, 1)
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        # Background ticks never unpause; an explicit Resume releases the manual barrier.
-        self.journal.queue_action(dict(action='tick', thread=self.agent['id']), [self.agent], internal=True)
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.journal.queue_action(dict(action='resume', thread=self.agent['id']), [self.agent])
-        self.assertFalse(self.journal.queue_status(self.agent['id'])['paused'])
-        with self.journal.connect() as db:
-            self.assertEqual(db.execute('SELECT busy_seen FROM queues').fetchone()[0], 1)
         self.journal = server.SubmissionJournal(self.directory)
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'acknowledged')
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
         with self.journal.connect() as db:
             audit = db.execute('SELECT * FROM reconciliation_audit').fetchone()
             self.assertEqual(audit['old_state'], 'submitted')
@@ -320,6 +310,8 @@ class JournalTests(unittest.TestCase):
 
     def test_reconciliation_stale_and_wrong_identity(self):
         self.send()
+        with self.journal.connect() as db:
+            db.execute("UPDATE requests SET state='submitted'")
         evidence = self.journal.reconciliation_evidence(self.agent['id'], [self.agent])
         payload = dict(thread=self.agent['id'], request_id=self.request['request_id'], evidence_token=evidence['evidence_token'], decision='close-unresolved', reason='Receipt cannot be established; no resend')
         self.source.write_text('{}\n')
@@ -333,6 +325,8 @@ class JournalTests(unittest.TestCase):
 
     def test_reconciliation_first_candidate_and_truncation(self):
         self.send()
+        with self.journal.connect() as db:
+            db.execute("UPDATE requests SET state='submitted'")
         first, later = str(uuid.uuid4()), str(uuid.uuid4())
         self.source.write_text(''.join(json.dumps(dict(type='user', uuid=i, message={'content': text})) + '\n' for i, text in [(first, 'Interleaved text'), (later, self.request['text'])]))
         evidence = self.journal.reconciliation_evidence(self.agent['id'], [self.agent])
@@ -348,14 +342,14 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.dispatches, 1)
 
     def test_duplicate_ack_and_digest_conflict(self):
-        self.assertEqual(self.send()['state'], 'submitted')
-        self.assertEqual(self.send()['state'], 'submitted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
         self.assertEqual(self.dispatches, 1)
         with self.assertRaises(ValueError):
             self.send(dict(self.request, text='Different'))
 
     def test_unknown_restart_and_pending_gate(self):
-        self.fail = True
+        self.dispatch_fails = True
         self.assertEqual(self.send()['state'], 'unknown')
         self.journal = server.SubmissionJournal(self.directory)
         self.assertEqual(self.send()['state'], 'unknown')
@@ -365,7 +359,7 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.dispatches, 1)
 
     def test_identity_busy_blocked(self):
-        for state in ('running', 'blocked', 'unknown'):
+        for state in ('blocked', 'unknown'):
             self.agent['status'] = state
             self.assertEqual(self.send(dict(self.request, request_id=str(uuid.uuid4())))['state'], 'rejected')
         self.agent['status'] = 'idle'
@@ -386,7 +380,7 @@ class JournalTests(unittest.TestCase):
             row = dict(type='user', uuid='ignored', message={'content': self.request['text']}, **extra)
             with self.source.open('a') as stream:
                 stream.write(json.dumps(row) + '\n')
-        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
         with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='user', uuid='observed-id', message={'content': self.request['text']})) + '\n')
         result = self.journal.status(self.agent['id'])
@@ -398,10 +392,10 @@ class JournalTests(unittest.TestCase):
         replacement = self.root / 'new'
         replacement.write_text(json.dumps(dict(type='user', uuid='x', message={'content': self.request['text']})) + '\n')
         replacement.replace(self.source)
-        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
 
     def test_session_pending_survives_new_pane_binding(self):
-        self.fail = True
+        self.dispatch_fails = True
         self.send()
         replacement = dict(self.agent, id='b' * 64, pane='p2')
         request = dict(self.request, thread=replacement['id'], request_id=str(uuid.uuid4()))
@@ -425,13 +419,12 @@ class JournalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.send(dict(self.request, text=text, confirmed_clear=confirmation))
         self.request.update(text='/clear')
-        self.fail = True
+        self.dispatch_fails = True
         self.assertEqual(self.send()['state'], 'unknown')
         self.assertEqual(self.send()['state'], 'unknown')
         self.assertEqual(self.dispatches, 1)
         envelope = '<command-name>/clear</command-name><command-message>clear</command-message><command-args></command-args>'
         self.assertTrue(server.command_envelope(envelope, '/clear'))
-        self.assertTrue(server.command_envelope(envelope, '/clear', True))
         # New conversation UUID is not blocked or inferred successful by old unknown.
         new_agent = dict(self.agent, id='b' * 64, session=str(uuid.uuid4()))
         self.assertIsNone(self.journal.status(new_agent['id'], new_agent['session']))
@@ -445,26 +438,25 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.journal.status(self.agent['id'], self.agent['session'])['state'], 'observed')
         self.assertEqual(self.dispatches, 2)
 
-    def test_compact_confirmation_receipt_and_no_retry(self):
-        for fields in ({}, {'confirmed_compact': False}, {'confirmed_compact': 1},
-                       {'confirmed_clear': True}, {'confirmed_compact': True, 'confirmed_clear': True}):
+    def test_compact_direct_receipt_and_no_retry(self):
+        for fields in ({'confirmed_compact': False}, {'confirmed_compact': 1},
+                       {'confirmed_compact': True}, {'confirmed_clear': True},
+                       {'confirmed_compact': True, 'confirmed_clear': True}):
             with self.assertRaises(ValueError):
                 self.send(dict(self.request, text='/compact', **fields))
-        for text in ('/compact extra', '/compact ', ' /compact', '/compact\n', '/cost', '/clear', 'hello'):
+        for text in ('/compact extra', '/compact ', ' /compact', '/compact\n'):
             with self.assertRaises(ValueError):
-                self.send(dict(self.request, text=text, confirmed_compact=True))
+                self.send(dict(self.request, text=text))
         self.assertEqual(self.dispatches, 0)
-        self.request.update(text='/compact', confirmed_compact=True)
+        self.request.update(text='/compact')
         self.assertEqual(self.send()['state'], 'submitted')
         self.journal = server.SubmissionJournal(self.directory)
         self.assertEqual(self.send()['state'], 'submitted')
         self.assertEqual(self.dispatches, 1)
         envelope = '<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>'
-        self.assertFalse(server.command_envelope(envelope, '/compact'))
-        self.assertFalse(server.command_envelope(envelope, '/compact', confirmed_clear=True))
-        self.assertTrue(server.command_envelope(envelope, '/compact', confirmed_compact=True))
-        self.assertFalse(server.command_envelope(envelope.replace('<command-args>', '<command-args>extra'), '/compact', confirmed_compact=True))
-        self.assertFalse(server.command_envelope(envelope.replace('/compact', '/clear'), '/compact', confirmed_compact=True))
+        self.assertTrue(server.command_envelope(envelope, '/compact'))
+        self.assertFalse(server.command_envelope(envelope.replace('<command-args>', '<command-args>extra'), '/compact'))
+        self.assertFalse(server.command_envelope(envelope.replace('/compact', '/clear'), '/compact'))
         with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='assistant', uuid='not-receipt', message={'content': '/compact'})) + '\n')
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
@@ -477,8 +469,8 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.dispatches, 1)
 
     def test_compact_plain_text_is_not_receipt(self):
-        self.request.update(text='/compact', confirmed_compact=True)
-        self.fail = True
+        self.request.update(text='/compact')
+        self.dispatch_fails = True
         self.assertEqual(self.send()['state'], 'unknown')
         with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='user', uuid='plain', message={'content': '/compact'})) + '\n')
@@ -518,189 +510,180 @@ class JournalTests(unittest.TestCase):
             stream.write(json.dumps(dict(type='user', uuid='rename-receipt', message={'content': envelope})) + '\n')
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'observed')
 
-    def queue(self, action, **fields):
-        return self.journal.queue_action(dict(action=action, thread=self.agent['id'], **fields), [self.agent])
-
-    def test_queue_fifo_lifecycle_and_restart(self):
-        first, second = str(uuid.uuid4()), str(uuid.uuid4())
-        self.agent['status'] = 'working'
-        self.queue('enqueue', item_id=first, text=self.request['text'])
-        self.queue('enqueue', item_id=second, text='second')
-        self.queue('edit', item_id=second, text='edited')
-        self.queue('tick')
-        self.assertEqual(self.dispatches, 0)
-        self.agent['status'] = 'idle'
-        self.queue('tick')
-        self.assertEqual(self.dispatches, 1)
-        with self.source.open('a') as stream:
-            stream.write(json.dumps(dict(type='user', uuid='q-observed', message={'content':self.request['text']})) + '\n')
-        self.queue('tick')  # receipt plus stale idle does not advance FIFO
-        self.assertEqual(self.dispatches, 1)
-        self.queue('remove', item_id=second)
-        self.journal = server.SubmissionJournal(self.directory)
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.queue('tick')
-        self.assertEqual(self.dispatches, 1)
-        self.queue('resume')
-        self.assertFalse(self.journal.queue_status(self.agent['id'])['paused'])
-
-    def test_scheduler_background_fifo_receipt_and_lifecycle(self):
-        first, second = str(uuid.uuid4()), str(uuid.uuid4())
-        self.queue('enqueue', item_id=first, text=self.request['text'])
-        self.queue('enqueue', item_id=second, text=self.request['text'])
-        with self.journal.connect() as db:
-            db.execute('UPDATE queues SET heartbeat=0')
-        discover = unittest.mock.Mock(return_value=[self.agent])
-        worker = server.QueueScheduler(self.journal, discover)
-        worker.drain_once()
-        self.assertEqual(self.dispatches, 1)
-        worker.drain_once()  # no receipt
-        self.assertEqual(self.dispatches, 1)
-        with self.source.open('a') as stream:
-            stream.write(json.dumps(dict(type='user', uuid='receipt-one', message={'content':self.request['text']})) + '\n')
-        worker.drain_once()  # receipt without working must not advance
-        self.assertEqual(self.dispatches, 1)
-        self.agent['status'] = self.current['agent_status'] = 'working'
-        worker.drain_once()
-        self.agent['status'] = self.current['agent_status'] = 'idle'
-        worker.drain_once()
+    def test_busy_plain_prompts_forward_directly_and_commands_stay_idle_only(self):
+        for state in ('working', 'running'):
+            self.agent['status'] = self.current['agent_status'] = state
+            request = dict(self.request, request_id=str(uuid.uuid4()))
+            self.assertEqual(self.send(request)['state'], 'accepted')
+            self.assertEqual(self.send(request)['state'], 'accepted')
         self.assertEqual(self.dispatches, 2)
-        self.assertEqual(discover.call_count, 5)
-        with self.journal.connect() as db:
-            self.assertEqual([r[0] for r in db.execute('SELECT request_id FROM requests ORDER BY rowid')], [first, second])
-            self.assertEqual(db.execute('SELECT heartbeat FROM queues').fetchone()[0], 0)
+        self.configure_skills(['/pr'])
+        for text in ('/cost', '/context', '/clear', '/compact', '/rename example', '/pr review'):
+            request = dict(self.request, request_id=str(uuid.uuid4()), text=text)
+            self.assertEqual(self.send(request)['state'], 'rejected')
+        self.assertEqual(self.dispatches, 2)
 
-    def test_scheduler_disabled_heartbeat_and_config_validation(self):
-        self.queue('enqueue', item_id=str(uuid.uuid4()), text=self.request['text'])
-        for value in (0, 1, 'true', None, []):
-            with self.assertRaises(ValueError):
-                self.queue('configure', background=value)
-        self.queue('configure', background=False)
-        with self.journal.connect() as db:
-            db.execute('UPDATE queues SET heartbeat=0')
-        worker = server.QueueScheduler(self.journal, lambda: [self.agent])
-        worker.drain_once()
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.queue('configure', background=True)
-        worker.drain_once()
-        self.assertEqual(self.dispatches, 0)  # configure never resumes
-        self.queue('resume')
-        self.assertEqual(self.dispatches, 0)
-        worker.drain_once()
-        self.assertEqual(self.dispatches, 1)
+    def test_accepted_plain_send_does_not_block_next_but_blocks_commands(self):
+        self.assertEqual(self.send()['state'], 'accepted')
+        other = dict(self.request, request_id=str(uuid.uuid4()))
+        self.assertEqual(self.send(other)['state'], 'accepted')
+        self.assertEqual(self.dispatches, 2)
+        command = dict(self.request, request_id=str(uuid.uuid4()), text='/clear')
+        self.assertEqual(self.send(command)['state'], 'rejected')
+        self.assertEqual(self.dispatches, 2)
 
-    def test_scheduler_restart_and_identity_approval_unknown(self):
-        self.queue('enqueue', item_id=str(uuid.uuid4()), text=self.request['text'])
+    def test_repeated_buffered_prompt_never_reuses_earlier_receipt(self):
+        self.send()
+        other = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(other)
+        self.source.write_text(json.dumps(dict(type='user', uuid='first-only', message={'content':self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'observed')
+        command = dict(self.request, request_id=str(uuid.uuid4()), text='/clear')
+        self.assertEqual(self.send(command)['state'], 'rejected')
+        self.assertEqual(self.dispatches, 2)
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', uuid='second-only', message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.send(other)['observed_uuid'], 'second-only')
+        self.assertEqual(self.send()['observed_uuid'], 'first-only')
+        self.assertEqual(self.dispatches, 2)
+
+    def test_busy_receipts_scan_past_distinct_input_with_different_baselines(self):
+        self.agent['status'] = self.current['agent_status'] = 'working'
+        self.send()
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='assistant', uuid='progress', message={'content': 'Working'})) + '\n')
+        later = dict(self.request, request_id=str(uuid.uuid4()), text='Later synthetic prompt')
+        self.run.side_effect = lambda *args: {} if 'prompt' in args else {'agent': self.current}
+        self.assertEqual(self.send(later)['state'], 'accepted')
+        with self.source.open('a') as stream:
+            for uid, text in [('first', self.request['text']), ('second', later['text'])]:
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': text})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'second')
+        self.assertEqual(self.send()['observed_uuid'], 'first')
+        self.agent['status'] = self.current['agent_status'] = 'idle'
+        self.assertEqual(self.send(dict(later, request_id=str(uuid.uuid4()), text='/compact'))['state'], 'submitted')
+
+    def test_repeated_receipts_different_baselines_are_assigned_in_order(self):
+        self.send()
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='assistant', uuid='progress', message={'content': 'Working'})) + '\n')
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        def append(uid):
+            with self.source.open('a') as stream:
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': self.request['text']})) + '\n')
+        append('first')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        self.assertEqual(self.send()['observed_uuid'], 'first')
+        append('second')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'second')
+        self.assertEqual(self.send()['observed_uuid'], 'first')
+
+    def test_expired_or_missing_baseline_earlier_identical_send_stays_ambiguous(self):
+        self.send()
+        first = self.request['request_id']
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        self.source.write_text(json.dumps(dict(type='user', uuid='delayed-first', message={'content': self.request['text']})) + '\n')
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=? WHERE request_id=?', (server.time.time() - 31, first))
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        with self.journal.connect() as db:
+            db.execute("UPDATE requests SET state='accepted',created_at=?,source=NULL WHERE request_id=?", (server.time.time(), first))
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+
+    def test_only_acknowledged_receipts_skip_mismatches(self):
+        self.dispatch_fails = True
+        self.assertEqual(self.send()['state'], 'unknown')
+        self.source.write_text(''.join(json.dumps(dict(type='user', uuid=uid, message={'content': text})) + '\n'
+                                       for uid, text in [('other', 'Interleaved prompt'), ('later', self.request['text'])]))
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'unknown')
+
+    def test_legacy_queues_preserved_inert_across_restart(self):
+        item = str(uuid.uuid4())
+        with self.journal.connect() as db:
+            db.execute("INSERT INTO queues (thread,session_key,paused,reason,heartbeat) VALUES (?,?,0,'Ready',0)", (self.agent['id'], self.agent['session']))
+            db.execute("INSERT INTO queue_items (id,thread,text,state,attachment_ids) VALUES (?,?,?,'queued','[]')", (item, self.agent['id'], 'Legacy unsent text'))
         self.journal = server.SubmissionJournal(self.directory)
-        discover = unittest.mock.Mock(return_value=[self.agent])
-        worker = server.QueueScheduler(self.journal, discover)
-        worker.drain_once()
-        discover.assert_not_called()
-        self.queue('resume')
-        self.agent['status'] = 'blocked'
-        worker.drain_once()
-        self.agent['status'] = 'idle'
-        worker.drain_once()
+        self.assertFalse(hasattr(server, 'QueueScheduler'))
+        self.assertFalse(hasattr(self.journal, 'queue_action'))
+        self.assertFalse(hasattr(self.journal, 'queue_status'))
+        with self.journal.connect() as db:
+            self.assertEqual(db.execute('SELECT paused FROM queues').fetchone()[0], 1)
+            self.assertEqual(tuple(db.execute('SELECT id,text,state FROM queue_items').fetchone()), (item, 'Legacy unsent text', 'queued'))
         self.assertEqual(self.dispatches, 0)
-        self.queue('resume')
-        worker.discover_agents = lambda: [dict(self.agent, session=str(uuid.uuid4()))]
-        worker.drain_once()
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.queue('resume')
-        worker.discover_agents = lambda: [self.agent]
-        self.fail = True
-        worker.drain_once()
-        self.queue('resume')
-        worker.drain_once()
-        self.assertEqual(self.dispatches, 1)
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
 
-    def test_scheduler_and_client_cross_journal_claim_once(self):
-        self.queue('enqueue', item_id=str(uuid.uuid4()), text=self.request['text'])
+    def test_busy_preflight_identity_and_status_rechecked(self):
+        self.agent['status'] = 'working'
+        for current in (dict(self.current, agent_status='blocked'), dict(self.current, terminal_id='replacement'), dict(self.current, agent_session={'kind':'id','value':str(uuid.uuid4())})):
+            self.current = current
+            self.assertEqual(self.send(dict(self.request, request_id=str(uuid.uuid4())))['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+    def test_direct_sends_from_two_clients_serialize_and_deduplicate(self):
         peer = server.SubmissionJournal(self.directory)
-        self.queue('resume')
         barrier = server.threading.Barrier(2)
-        errors = []
-        def tick(journal, internal):
+        results, errors = [], []
+        def submit(journal):
             try:
                 barrier.wait(timeout=2)
-                journal.queue_action(dict(action='tick', thread=self.agent['id']), [self.agent], internal=internal)
+                results.append(journal.send(self.request, [self.agent])['state'])
             except Exception as error:
                 errors.append(error)
-        workers = [server.threading.Thread(target=tick, args=(self.journal, True)),
-                   server.threading.Thread(target=tick, args=(peer, False))]
+        workers = [server.threading.Thread(target=submit, args=(journal,)) for journal in (self.journal, peer)]
         for worker in workers:
             worker.start()
         for worker in workers:
             worker.join(5)
             self.assertFalse(worker.is_alive())
         self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(state in ('accepted', 'unknown') for state in results))
+        self.assertIn('accepted', results)
         self.assertEqual(self.dispatches, 1)
 
-    def test_scheduler_all_resumed_queues_and_thread_stop(self):
-        self.queue('enqueue', item_id=str(uuid.uuid4()), text=self.request['text'])
-        other = dict(self.agent, id='b' * 64, session=str(uuid.uuid4()))
-        self.journal.queue_action(dict(action='enqueue', thread=other['id'], item_id=str(uuid.uuid4()), text='other'), [other])
-        discover = unittest.mock.Mock(return_value=[self.agent, other])
-        worker = server.QueueScheduler(self.journal, discover, interval=0.01)
-        with patch.object(self.journal, 'queue_action', wraps=self.journal.queue_action) as tick:
-            worker.drain_once()
-            self.assertEqual(tick.call_count, 2)
-        discover.assert_called_once()
-        # Start and stop a real synthetic worker without a server or commands.
-        event = server.threading.Event()
-        with patch.object(worker, 'drain_once', side_effect=event.set):
-            worker.start()
-            try:
-                self.assertTrue(event.wait(2))
-            finally:
-                worker.stop()
-        self.assertFalse(worker.worker.is_alive())
+    def test_direct_sends_paced_after_ack_before_identity_recheck(self):
+        self.send()
+        self.run.reset_mock()
+        clock = [server.time.time()]
+        def pause(delay):
+            # An independent writer can acquire SQLite while the sender waits.
+            with self.journal.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.rollback()
+            self.assertFalse(self.journal.lock._is_owned())
+            clock[0] += delay + 0.01
+        with patch.object(server.time, 'time', side_effect=lambda: clock[0]), patch.object(server.time, 'sleep', side_effect=pause) as sleep:
+            self.send(dict(self.request, request_id=str(uuid.uuid4())))
+        sleep.assert_called_once()
+        self.assertGreater(sleep.call_args.args[0], 0)
+        self.assertLessEqual(sleep.call_args.args[0], 0.5)
+        self.assertIn('get', self.run.call_args_list[0].args)
+        self.assertIn('prompt', self.run.call_args_list[1].args)
 
-    def test_queue_rejects_commands_bounds_and_conflict(self):
-        for text in ('/cost', ' /clear', '<command>', 'a' * 32769):
-            with self.assertRaises(ValueError):
-                self.queue('enqueue', item_id=str(uuid.uuid4()), text=text)
-        rid = str(uuid.uuid4())
-        self.queue('enqueue', item_id=rid, text='first')
-        self.queue('enqueue', item_id=rid, text='first')
-        with self.assertRaises(ValueError):
-            self.queue('enqueue', item_id=rid, text='other')
-        for i in range(19):
-            self.queue('enqueue', item_id=str(uuid.uuid4()), text=str(i))
-        with self.assertRaises(ValueError):
-            self.queue('enqueue', item_id=str(uuid.uuid4()), text='full')
-        self.assertEqual(self.dispatches, 0)
+    def test_model_selection_does_not_retain_outer_pacing_lock(self):
+        payload = dict(thread=self.agent['id'], request_id=str(uuid.uuid4()), model='fixture-model')
+        def send(*args, **kwargs):
+            self.assertFalse(self.journal.lock._is_owned())
+            return {'state': 'submitted'}
+        with patch.object(server, 'model_catalog', return_value={'options': [{'model': 'fixture-model'}]}), patch.object(self.journal, 'send', side_effect=send):
+            self.assertEqual(self.journal.select_model(payload, [self.agent])['state'], 'submitted')
 
-    def test_queue_claim_crash_unknown_identity_disconnect(self):
-        rid = str(uuid.uuid4())
-        self.queue('enqueue', item_id=rid, text=self.request['text'])
-        with self.journal.connect() as db:
-            db.execute("UPDATE queue_items SET state='claimed' WHERE id=?", (rid,))
-        self.journal = server.SubmissionJournal(self.directory)
-        self.queue('resume'); self.queue('tick')
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.assertEqual(self.dispatches, 0)
-        self.queue('configure', background=False)
-        with self.journal.connect() as db:
-            db.execute("UPDATE queue_items SET state='queued' WHERE id=?", (rid,))
-            db.execute('UPDATE queues SET heartbeat=0, paused=0')
-        self.queue('tick')
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.agent['session'] = str(uuid.uuid4())
-        self.queue('resume'); self.queue('sendnext')
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
-        self.assertEqual(self.dispatches, 0)
-
-    def test_queue_unknown_dispatch_never_replayed(self):
-        self.fail = True
-        self.queue('enqueue', item_id=str(uuid.uuid4()), text=self.request['text'])
-        self.queue('tick')
-        self.assertEqual(self.dispatches, 1)
-        self.journal = server.SubmissionJournal(self.directory)
-        self.queue('resume'); self.queue('tick'); self.queue('sendnext')
-        self.assertEqual(self.dispatches, 1)
-        self.assertTrue(self.journal.queue_status(self.agent['id'])['paused'])
+    def test_pacing_rechecks_if_another_client_forwarded_while_waiting(self):
+        self.send()
+        clock = [server.time.time()]
+        pauses = []
+        def pause(delay):
+            pauses.append(delay)
+            clock[0] += delay + 0.01
+            if len(pauses) == 1:
+                with self.journal.connect() as db:
+                    db.execute('UPDATE requests SET forwarded_at=?', (clock[0],))
+        with patch.object(server.time, 'time', side_effect=lambda: clock[0]), patch.object(server.time, 'sleep', side_effect=pause):
+            self.assertEqual(self.send(dict(self.request, request_id=str(uuid.uuid4())))['state'], 'accepted')
+        self.assertEqual(len(pauses), 2)
+        self.assertEqual(self.dispatches, 2)
 
     def test_unconfirmed_receipt_auto_discard_no_replay(self):
         self.send()
@@ -708,7 +691,7 @@ class JournalTests(unittest.TestCase):
         with self.journal.connect() as db:
             db.execute('UPDATE requests SET created_at=? WHERE request_id=?', (now, self.request['request_id']))
         with patch.object(server.time, 'time', return_value=now + 29):
-            self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
+            self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
         with patch.object(server.time, 'time', return_value=now + 31):
             self.assertEqual(self.journal.status(self.agent['id'])['state'], 'discarded')
         self.assertEqual(self.send()['state'], 'discarded')
@@ -762,10 +745,10 @@ class JournalTests(unittest.TestCase):
 
     def test_first_prompt_without_transcript(self):
         with patch.object(server, 'transcript', side_effect=ValueError('No transcript')), patch.object(server.Path, 'glob', return_value=iter([])):
-            self.assertEqual(self.send()['state'], 'submitted')
-            self.assertEqual(self.send()['state'], 'submitted')
+            self.assertEqual(self.send()['state'], 'accepted')
+            self.assertEqual(self.send()['state'], 'accepted')
         self.assertEqual(self.dispatches, 1)
-        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'submitted')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
 
     def test_forbidden_input_and_private_state(self):
         self.assertEqual(self.directory.stat().st_mode & 0o777, 0o700)

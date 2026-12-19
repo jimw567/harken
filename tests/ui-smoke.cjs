@@ -29,7 +29,7 @@ const fixtures = [
     const errors=[], requests=[];
     page.on('pageerror', e=>errors.push(e.message));
     await page.route('**/api/**', async route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.2.2',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
       const request = route.request(); requests.push({url:request.url(),method:request.method(),auth:request.headers().authorization});
       assert.equal(request.method(),'GET'); assert.equal(request.headers().authorization,'Bearer fixture-token');
       const url = new URL(request.url());
@@ -37,8 +37,8 @@ const fixtures = [
       if (url.pathname === '/api/models') return route.fulfill({json:{options:[],send_enabled:false}});
       assert.ok(['/api/threads','/api/messages'].includes(url.pathname));
       const data = url.pathname === '/api/threads' ? {threads:fixtures} : {model:url.searchParams.get('thread') === 'two' ? null : 'verified-session-model',notice:'Read-only attached session. Fixture data.',bounded:false,messages:[
-        {role:'user',text:url.searchParams.get('thread') === 'two' ? 'Review connection recovery.' : 'Can we make the thread navigation easier to scan?'},
-        {role:'assistant',text:'## Session navigation\n\nThe sidebar groups existing threads by project. The terminal remains in control.\n\n- Search projects and thread titles\n- Inspect the attached provider and model\n- Keep connection credentials in this tab\n\n```js\nconst session = await harkenServer.readThread(id);\n```\n\n| Capability | Status |\n| --- | --- |\n| View recent messages | Available |\n| Send or change model | Disabled |'},
+        {id:'fixture-user',role:'user',text:url.searchParams.get('thread') === 'two' ? 'Review connection recovery.' : 'Can we make the thread navigation easier to scan?'},
+        {id:'fixture-assistant',role:'assistant',text:'## Session navigation\n\nThe sidebar groups existing threads by project. The terminal remains in control.\n\n- Search projects and thread titles\n- Inspect the attached provider and model\n- Keep connection credentials in this tab\n\n```js\nconst session = await harkenServer.readThread(id);\n```\n\n| Capability | Status |\n| --- | --- |\n| View recent messages | Available |\n| Send or change model | Disabled |'},
       ]};
       await route.fulfill({json:data});
     });
@@ -121,10 +121,11 @@ const fixtures = [
     assert.equal(await page.locator('#title').textContent(),'Check connection handling');
     assert.ok(!page.url().includes('token')); assert.deepEqual(errors,[]);
     await page.locator('#settings-close').click();
-    await page.setViewportSize({width:480,height:850}); await page.locator('#model-trigger').click();
+    await page.setViewportSize({width:480,height:850}); await page.locator('#mobile-tools-trigger').click(); await page.locator('#model-trigger').click();
     assert.ok(await page.locator('#model-popup').evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
     await page.screenshot({path:path.join(output,'t3-mobile-picker.png')});
     await page.keyboard.press('Escape');
+    if (await page.locator('#mobile-tools-dialog').isVisible()) await page.locator('#mobile-tools-close').click();
     await page.setViewportSize({width:390,height:844});
     const noOverflow = async () => assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
     await noOverflow();
@@ -140,7 +141,8 @@ const fixtures = [
         assert.equal(await control.locator('svg').count(),1);
         assert(await control.getAttribute('aria-label'));
         assert(await control.getAttribute('title'));
-        assert((await control.boundingBox()).height >= 40);
+        if (await control.isVisible()) assert((await control.boundingBox()).height >= 40);
+        else assert(width<=650 && ['model-trigger','handsfree'].includes(id),'Only secondary actions belong in mobile More');
       }
       assert.equal(await page.locator('#speech-stop').isVisible(),false);
       await input.fill('First line\nSecond line\nThird line');
@@ -186,8 +188,8 @@ const fixtures = [
       window.desktopCalls=[];
       window.__TAURI__={core:{invoke:async(command,args)=>{
         window.desktopCalls.push({command,args});
-        if(command==='app_info') return {version:'0.2.2',protocol_version:1};
-        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.2.2',protocol_version:1};
+        if(command==='app_info') return {version:'0.3.0',protocol_version:1};
+        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.3.0',protocol_version:1};
         if(command==='get_json') return args.path==='/api/threads' ? {threads:fixtures} : {notice:'Read-only desktop fixture',messages:[{role:'assistant',text:'Desktop connection verified.'}]};
         if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
       }}};

@@ -92,7 +92,7 @@ const messages=[
   await page.locator('#prompt').fill('Here is the welcome screen. Please keep the button aligned on small screens.');
   await capture('screenshot-paste');
   await page.locator('#screenshot-preview button').click();
-  await page.locator('#thread-switcher-trigger').click();await page.locator('#thread-switcher-search').fill('3');
+  await page.keyboard.press('Control+Shift+k');await page.locator('#thread-switcher-search').fill('3');
   await capture('thread-switcher',page.locator('#thread-switcher'));
   await page.keyboard.press('Escape');
   await page.locator('#settings-trigger').click();

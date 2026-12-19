@@ -1,9 +1,11 @@
 """Harken server: read-only by default, optional coordinated live submission."""
 import argparse
+import base64
+from contextlib import contextmanager
 import hashlib
+import hmac
 import ipaddress
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -27,9 +29,9 @@ _dictation_spec.loader.exec_module(dictation)
 _attachment_spec = importlib.util.spec_from_file_location('harken_attachments', ROOT / 'attachments.py')
 attachments = importlib.util.module_from_spec(_attachment_spec)
 _attachment_spec.loader.exec_module(attachments)
-# Built-in commands keep their dedicated argument/confirmation rules.
-SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear'))
-CONFIRMED_COMMANDS = {'/compact': 'confirmed_compact'}
+# Built-in commands keep their dedicated argument rules, without extra approval.
+SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
+ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
 SKILL_NAME = re.compile(r'/[A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*')
 # Personal skills must not turn terminal lifecycle/configuration controls into
 # unrestricted commands. Names are matched case-insensitively for reservation.
@@ -188,7 +190,7 @@ def parse_command_envelope(content):
     return fields
 
 
-def command_envelope(content, expected, confirmed_clear=False, confirmed_compact=False, allowed_skills=frozenset()):
+def command_envelope(content, expected, allowed_skills=frozenset()):
     fields = parse_command_envelope(content)
     if not fields:
         return False
@@ -196,13 +198,12 @@ def command_envelope(content, expected, confirmed_clear=False, confirmed_compact
     skill = skill_invocation(expected, allowed_skills)
     if skill:
         return (command, arguments) == skill
-    confirmed = (expected == '/clear' and confirmed_clear is True) or (expected == '/compact' and confirmed_compact is True)
     if isinstance(expected, str) and expected.startswith('/model ') and MODEL_ID.fullmatch(expected[7:]):
         return command == '/model' and fields['command-message'] == 'model' and arguments == expected[7:]
     name = rename_argument(expected)
     if name is not None:
         return command == '/rename' and fields['command-message'] == 'rename' and arguments == name
-    return (expected in SAFE_COMMANDS or confirmed) and command == expected and not arguments.strip()
+    return expected in SAFE_COMMANDS and command == expected and not arguments.strip()
 
 
 
@@ -259,8 +260,70 @@ def discover():
     return agents
 
 
-def recent(path, limit=40, max_bytes=2 * 1024 * 1024):
-    """Bounded tail; follow the final observed parent chain, never render raw HTML."""
+def display_text(text):
+    """Plain display text, not a terminal emulator or an input/receipt normalizer.
+
+    Drop CSI, OSC and other terminal control strings (including unfinished
+    streaming tails) in one pass. Preserve literal escaped examples and Unicode.
+    """
+    if not re.search(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', text):
+        return text
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    output, index = [], 0
+    while index < len(text):
+        code = ord(text[index])
+        index += 1
+        if code == 0x1b:
+            if index == len(text):
+                break
+            code = ord(text[index])
+            index += 1
+            if code not in (0x5b, 0x5d, 0x50, 0x58, 0x5e, 0x5f):
+                while 0x20 <= code <= 0x2f and index < len(text):
+                    code = ord(text[index])
+                    index += 1
+                if not 0x30 <= code <= 0x7e:
+                    index -= 1  # Preserve non-sequence text, including newlines.
+                continue
+            mode = 'csi' if code == 0x5b else 'osc' if code == 0x5d else 'string'
+        elif code == 0x9b:
+            mode = 'csi'
+        elif code in (0x90, 0x98, 0x9d, 0x9e, 0x9f):
+            mode = 'osc' if code == 0x9d else 'string'
+        else:
+            if code >= 0x20 and not 0x7f <= code <= 0x9f or code in (9, 10):
+                output.append(chr(code))
+            continue
+        if mode == 'csi':
+            while index < len(text):
+                code = ord(text[index])
+                if code in (0x18, 0x1a):  # CAN/SUB cancel the sequence.
+                    index += 1
+                    break
+                if code == 0x1b:  # A new escape starts another sequence.
+                    break
+                if 0x40 <= code <= 0x7e:
+                    index += 1
+                    break
+                if code in (9, 10) or code >= 0x80:
+                    break  # Preserve layout/Unicode after malformed CSI.
+                index += 1
+        else:
+            while index < len(text):
+                # BEL terminates OSC only; CAN/SUB cancel every string type.
+                if text[index] in ('\x18', '\x1a', '\x9c') or (mode == 'osc' and text[index] == '\x07'):
+                    index += 1
+                    break
+                if text.startswith('\x1b\\', index):
+                    index += 2
+                    break
+                index += 1
+    return ''.join(output)
+
+
+def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
+    """Bounded active-chain tail; retain 20 prompt exchanges plus 24h of history."""
+    from datetime import datetime, timedelta, timezone
     with path.open('rb') as stream:
         size = stream.seek(0, 2)
         start = max(0, size - max_bytes)
@@ -296,6 +359,8 @@ def recent(path, limit=40, max_bytes=2 * 1024 * 1024):
             break
     activity = None
     for row in chain:
+        if row.get('isCompactSummary'):
+            continue
         content = (row.get('message') or {}).get('content', [])
         if row.get('type') == 'assistant' and isinstance(content, list):
             tools = [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_use']
@@ -303,15 +368,15 @@ def recent(path, limit=40, max_bytes=2 * 1024 * 1024):
                 tool = tools[-1]
                 inputs = tool.get('input') or {}
                 description = inputs.get('description') if isinstance(inputs, dict) else None
-                activity = {'id': row['uuid'], 'text': ('Tool: ' + str(tool.get('name', 'unknown')) + (' - ' + description if isinstance(description, str) else ''))[:200], 'timestamp': row.get('timestamp')}
+                activity = {'id': row['uuid'], 'text': display_text('Tool: ' + str(tool.get('name', 'unknown')) + (' - ' + description if isinstance(description, str) else ''))[:200], 'timestamp': row.get('timestamp')}
                 break
             texts = [b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text']
             if any(texts):
-                activity = {'id': row['uuid'], 'text': 'Assistant update: ' + ' '.join(texts)[:180], 'timestamp': row.get('timestamp')}
+                activity = {'id': row['uuid'], 'text': 'Assistant update: ' + display_text(' '.join(texts))[:180], 'timestamp': row.get('timestamp')}
                 break
     messages = []
     for row in reversed(chain):
-        if row.get('type') not in ('user', 'assistant') or row.get('isMeta'):
+        if row.get('type') not in ('user', 'assistant') or row.get('isMeta') or row.get('isCompactSummary'):
             continue
         content = (row.get('message') or {}).get('content', [])
         if isinstance(content, str):
@@ -320,6 +385,8 @@ def recent(path, limit=40, max_bytes=2 * 1024 * 1024):
             text = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
         else:
             continue
+        # Presentation only: the transcript and receipt matcher keep raw text.
+        text = display_text(text)
         command = parse_command_envelope(text)
         if command:
             name, arguments = command['command-name'], command['command-args']
@@ -327,12 +394,50 @@ def recent(path, limit=40, max_bytes=2 * 1024 * 1024):
                              'text': name + (' ' + arguments.strip() if arguments.strip() else ''),
                              'timestamp': row.get('timestamp')})
             continue
-        if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>')):
+        if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>',
+                                                        '<local-command-stdout>', '<local-command-caveat>')):
             messages.append({'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
                              'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None})
-    return {'messages': messages[-limit:], 'activity': activity, 'model': model, 'model_timestamp': model_timestamp,
+    if limit is not None:
+        selected = messages[-limit:]
+        pruned = len(messages) > limit
+    else:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+
+        def within_day(message):
+            value = message.get('timestamp')
+            if not isinstance(value, str):
+                return False
+            value = value.strip()
+            if not re.match(r'^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}', value):
+                return False
+            try:
+                stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                return stamp.astimezone(timezone.utc) >= cutoff
+            except (ValueError, OverflowError):
+                return False
+
+        anchors = [i for i, message in enumerate(messages)
+                   if message['role'] == 'user' and message.get('kind') != 'command']
+        if not anchors:
+            # A bounded tail can begin after its prompt. Preserve the newest
+            # 20 assistant updates and their trailing commands in that case.
+            anchors = [i for i, message in enumerate(messages) if message['role'] == 'assistant']
+        if not anchors:
+            anchors = list(range(len(messages)))  # Command-only history.
+        protected = set(anchors[-20:])
+        boundaries = ([0] if anchors and anchors[0] else []) + anchors + [len(messages)]
+        selected = []
+        for first, last in zip(boundaries, boundaries[1:]):
+            group = messages[first:last]
+            if first in protected or any(within_day(message) for message in group):
+                selected.extend(group)
+        pruned = len(selected) < len(messages)
+    return {'messages': selected, 'activity': activity, 'model': model, 'model_timestamp': model_timestamp,
             'model_source': 'last-assistant-response' if model else None,
-            'bounded': bool(start or len(messages) > limit),
+            'bounded': bool(start or pruned),
             'notice': 'Recent saved messages; token streaming is not yet supported.'}
 
 
@@ -341,6 +446,273 @@ def transcript(agent):
     if len(paths) != 1:
         raise ValueError('Transcript unavailable or ambiguous')
     return paths[0]
+
+
+# Search never uses recent()'s retention tail or persists transcript copies.
+# Limits cover both search and temporary exchange reads. A partially scanned
+# file yields no hits: its final active branch has not been established.
+SEARCH_MAX_SESSIONS = 64
+SEARCH_MAX_BYTES = 64 * 1024 * 1024
+SEARCH_FILE_BYTES = 32 * 1024 * 1024
+SEARCH_MAX_RECORDS = 200000
+SEARCH_FILE_RECORDS = 100000
+SEARCH_RECORD_BYTES = 1024 * 1024
+SEARCH_SECONDS = 2.0  # Cooperative deadline, checked between bounded file reads.
+SEARCH_TOKEN_SECONDS = 600
+SEARCH_EXCHANGE_BYTES = 256 * 1024
+SEARCH_EXCHANGE_MESSAGES = 100
+
+
+class SearchError(Exception):
+    def __init__(self, status, detail):
+        self.status, self.detail = status, detail
+        super().__init__(detail)
+
+
+class ConversationSearch:
+    """Read only authorized current sessions; tokens survive neither restart nor expiry."""
+    def __init__(self, secret):
+        self.secret = secret
+        self.slot = threading.BoundedSemaphore(1)
+
+    @staticmethod
+    def parameters(raw, exchange=False):
+        try:
+            if len(raw) > 8192 or re.search(r'%(?![0-9a-fA-F]{2})', raw):
+                raise ValueError()
+            query = parse_qs(raw, keep_blank_values=True, strict_parsing=True,
+                             errors='strict', max_num_fields=3)
+            required, optional = ({'token'}, set()) if exchange else ({'q'}, {'offset', 'limit'})
+            if not required <= set(query) or set(query) - required - optional or any(len(v) != 1 for v in query.values()):
+                raise ValueError()
+            if exchange:
+                return query['token'][0]
+            text = query['q'][0].strip()
+            if not 1 <= len(text.encode('utf-8')) <= 256 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in text):
+                raise ValueError()
+            numbers = []
+            for key, default, low, high in (('offset', '0', 0, 10000), ('limit', '20', 1, 50)):
+                value = query.get(key, [default])[0]
+                if not re.fullmatch(r'[0-9]{1,5}', value) or not low <= int(value) <= high:
+                    raise ValueError()
+                numbers.append(int(value))
+            return text, *numbers
+        except (ValueError, UnicodeError):
+            raise SearchError(400, 'Invalid search parameters; use q (1-256 UTF-8 bytes), offset (0-10000), limit (1-50), or one exchange token') from None
+
+    @staticmethod
+    def visible(row):
+        if row.get('type') not in ('user', 'assistant') or row.get('isMeta') or row.get('isCompactSummary'):
+            return None
+        message = row.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = '\n'.join(b['text'] for b in content if isinstance(b, dict)
+                             and b.get('type') == 'text' and isinstance(b.get('text'), str))
+        else:
+            return None
+        text = display_text(text)
+        if (not text.strip() or parse_command_envelope(text)
+                or re.match(r'<(?:task-notification|system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-caveat)>', text.lstrip())):
+            return None
+        return text
+
+    @staticmethod
+    def budget():
+        return {'deadline': time.monotonic() + SEARCH_SECONDS, 'bytes': 0, 'records': 0}
+
+    @staticmethod
+    def check(budget):
+        if time.monotonic() >= budget['deadline']:
+            raise SearchError(409, 'Search time limit reached')
+
+    def read_chain(self, agent, budget):
+        """Scan from byte zero, then follow the final non-sidechain parent chain."""
+        self.check(budget)
+        try:
+            path = transcript(agent)  # Exact current SID only; no client path.
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise SearchError(409, 'Transcript is not a regular file')
+                if info.st_size > SEARCH_FILE_BYTES or budget['bytes'] + info.st_size > SEARCH_MAX_BYTES:
+                    raise SearchError(409, 'Search byte limit reached')
+                nodes, last, remaining, records = {}, None, info.st_size, 0
+                while remaining:
+                    self.check(budget)
+                    if records >= SEARCH_FILE_RECORDS or budget['records'] >= SEARCH_MAX_RECORDS:
+                        raise SearchError(409, 'Search record limit reached')
+                    line = stream.readline(min(remaining, SEARCH_RECORD_BYTES + 1))
+                    budget['bytes'] += len(line)
+                    budget['records'] += 1
+                    records += 1
+                    remaining -= len(line)
+                    if not line or len(line) > SEARCH_RECORD_BYTES:
+                        raise SearchError(409, 'Search record size limit reached')
+                    if not line.endswith(b'\n'):
+                        if remaining:
+                            raise SearchError(409, 'Transcript changed during search')
+                        break  # In-progress final JSONL record, as in recent().
+                    try:
+                        row = json.loads(line)
+                    except (ValueError, UnicodeError, RecursionError):
+                        raise SearchError(409, 'Transcript contains an unreadable record') from None
+                    if not isinstance(row, dict) or not row.get('uuid') or row.get('isSidechain'):
+                        continue
+                    uid, parent = row['uuid'], row.get('parentUuid')
+                    if (not isinstance(uid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', uid)
+                            or (parent is not None and not isinstance(parent, str)) or uid in nodes):
+                        raise SearchError(409, 'Transcript record identity is ambiguous')
+                    stamp = row.get('timestamp')
+                    if (not isinstance(stamp, str) or not re.fullmatch(
+                            r'\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})?', stamp)):
+                        stamp = None
+                    nodes[uid] = {'id': uid, 'parent': parent, 'role': row.get('type'),
+                                  'text': self.visible(row), 'timestamp': stamp,
+                                  'digest': hashlib.sha256(line).hexdigest()}
+                    last = uid
+                after = os.fstat(stream.fileno())
+                current = path.stat(follow_symlinks=False)
+                if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                        or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
+                    raise SearchError(409, 'Transcript changed during search')
+            chain, seen = [], set()
+            while last is not None:
+                self.check(budget)
+                if last in seen:
+                    raise SearchError(409, 'Transcript parent chain is ambiguous')
+                if last not in nodes:
+                    # A compaction can omit ancestors. Never invent their text.
+                    raise SearchError(409, 'Transcript parent chain is incomplete')
+                seen.add(last)
+                node = nodes[last]
+                chain.append(node)
+                last = node['parent']
+            return list(reversed(chain)), (info.st_dev, info.st_ino)
+        except SearchError:
+            raise
+        except (OSError, ValueError, UnicodeError):
+            raise SearchError(404, 'Current transcript unavailable or ambiguous') from None
+
+    def session_binding(self, agent):
+        return hmac.new(self.secret, ('search-session:' + agent['session']).encode(), hashlib.sha256).hexdigest()
+
+    def sign(self, agent, node, identity, position):
+        payload = {'v': 2, 'thread': agent['id'], 'binding': self.session_binding(agent), 'message': node['id'],
+                   'digest': node['digest'], 'file': identity, 'at': position, 'issued': int(time.time())}
+        encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode()).rstrip(b'=').decode()
+        return encoded + '.' + hmac.new(self.secret, encoded.encode(), hashlib.sha256).hexdigest()
+
+    def verify(self, token):
+        try:
+            if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,2048}\.[a-f0-9]{64}', token):
+                raise ValueError()
+            encoded, signature = token.split('.')
+            if not hmac.compare_digest(signature, hmac.new(self.secret, encoded.encode(), hashlib.sha256).hexdigest()):
+                raise ValueError()
+            payload = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
+            now = time.time()
+            if payload['v'] != 2 or not 0 <= now - payload['issued'] < SEARCH_TOKEN_SECONDS:
+                raise ValueError()
+            return payload
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            raise SearchError(410, 'Invalid or expired search match token; search again') from None
+
+    @staticmethod
+    def excerpt(text, position, size=320):
+        start = max(0, position - size // 3)
+        start = min(start, max(0, len(text) - size))
+        return text[start:start + size]
+
+    def search(self, agents, query, offset=0, limit=20):
+        budget, results, hits, scanned, reasons = self.budget(), [], 0, 0, set()
+        ordered = sorted(agents, key=lambda a: (a['id'], a['session']))
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        for agent in ordered[:SEARCH_MAX_SESSIONS]:
+            try:
+                chain, identity = self.read_chain(agent, budget)
+                pending = []
+                for node in chain:
+                    self.check(budget)
+                    match = pattern.search(node['text']) if node['text'] is not None else None
+                    if match:
+                        if offset <= hits + len(pending) < offset + limit:
+                            pending.append({**{k: node[k] for k in ('role', 'timestamp')},
+                                            'thread': agent['id'],
+                                            'message_id': node['id'], 'excerpt': self.excerpt(node['text'], match.start()),
+                                            'match_token': self.sign(agent, node, identity, match.start())})
+                        else:
+                            pending.append(None)
+                hits += len(pending)
+                results.extend(item for item in pending if item is not None)
+                scanned += 1
+            except SearchError as exc:
+                reasons.add(exc.detail)
+            if time.monotonic() >= budget['deadline']:
+                reasons.add('Search time limit reached')
+                break
+        if len(ordered) > SEARCH_MAX_SESSIONS:
+            reasons.add('Search session limit reached')
+        skipped = len(ordered) - scanned
+        detail = ('Searched current authorized live sessions only; ordinary user and assistant text on each active parent chain. '
+                  'Offset pages rescan live transcripts, not a snapshot; results can shift. ')
+        detail += ('Coverage incomplete: ' + '; '.join(sorted(reasons)) + '.' if skipped else 'All current sessions scanned within limits.')
+        return {'results': results, 'next_offset': offset + limit if hits > offset + limit and offset + limit <= 10000 else None,
+                'coverage': {'complete': not skipped, 'scanned_sessions': scanned, 'total_sessions': len(ordered),
+                             'skipped_sessions': skipped, 'detail': detail}}
+
+    def exchange(self, agents, token):
+        payload = self.verify(token)
+        agent = next((a for a in agents if a['id'] == payload['thread']
+                      and self.session_binding(a) == payload['binding']), None)
+        if agent is None:
+            raise SearchError(404, 'Session ended, changed, or not allowed')
+        chain, identity = self.read_chain(agent, self.budget())
+        if list(identity) != payload['file']:
+            raise SearchError(409, 'Transcript file changed; search again')
+        found = next((i for i, node in enumerate(chain) if node['id'] == payload['message'] and node['text'] is not None), None)
+        if found is None:
+            raise SearchError(404, 'Match is no longer on the active conversation chain')
+        if chain[found]['digest'] != payload['digest']:
+            raise SearchError(409, 'Matched message changed; search again')
+        first = found
+        while first > 0 and not (chain[first]['role'] == 'user' and chain[first]['text'] is not None):
+            first -= 1
+        last = found + 1
+        while last < len(chain) and not (chain[last]['role'] == 'user' and chain[last]['text'] is not None):
+            last += 1
+        nodes = [node for node in chain[first:last] if node['text'] is not None]
+        bounded = len(nodes) > SEARCH_EXCHANGE_MESSAGES
+        if bounded:
+            selected = nodes[:SEARCH_EXCHANGE_MESSAGES]
+            if not any(node['id'] == payload['message'] for node in selected):
+                selected[-1] = chain[found]
+            nodes = selected
+        result = {'thread': agent['id'], 'match_id': payload['message'],
+                  'messages': [{k: node[k] for k in ('id', 'role', 'timestamp')} | {'text': ''} for node in nodes],
+                  'bounded': bounded}
+        remaining = SEARCH_EXCHANGE_BYTES - len(json.dumps(result).encode())
+        for i, (node, message) in enumerate(zip(nodes, result['messages'])):
+            allowance = max(0, remaining // (len(nodes) - i))
+            text = node['text']
+            if len(json.dumps(text).encode()) - 2 > allowance:
+                # Keep the actual matched location, even in a very large answer.
+                position = payload['at'] if node['id'] == payload['message'] else 0
+                low, high = 0, min(len(text), allowance)
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    if len(json.dumps(self.excerpt(text, position, middle)).encode()) - 2 <= allowance:
+                        low = middle
+                    else:
+                        high = middle - 1
+                text = self.excerpt(text, position, low)
+                result['bounded'] = True
+            message['text'] = text
+            remaining -= len(json.dumps(text).encode()) - 2
+        return result
 
 
 class SubmissionJournal:
@@ -387,7 +759,11 @@ class SubmissionJournal:
             db.execute('CREATE TABLE IF NOT EXISTS queue_items (id TEXT PRIMARY KEY, thread TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL)')
             if 'attachment_ids' not in {r[1] for r in db.execute('PRAGMA table_info(queue_items)')}:
                 db.execute("ALTER TABLE queue_items ADD COLUMN attachment_ids TEXT NOT NULL DEFAULT '[]'")
-            db.execute("UPDATE queues SET paused=1, reason='Harken server restarted; explicit resume required', heartbeat=0")
+            # Retain legacy queue contents for manual recovery only. No code in
+            # this version can resume, dispatch, or automatically replay them.
+            db.execute("UPDATE queues SET paused=1, reason='Legacy Harken queue retired; items retained, never dispatched', heartbeat=0")
+            if 'forwarded_at' not in {r[1] for r in db.execute('PRAGMA table_info(requests)')}:
+                db.execute('ALTER TABLE requests ADD COLUMN forwarded_at REAL NOT NULL DEFAULT 0')
 
         self.attachments = attachments.Store(self)
 
@@ -428,138 +804,6 @@ class SubmissionJournal:
                 agent['id'] = row['thread']
         return agents
 
-    def queue_status(self, thread):
-        # Read-only: GET never reconciles, dispatches, or refreshes a heartbeat.
-        with self.lock, self.connect() as db:
-            row = db.execute('SELECT * FROM queues WHERE thread=?', (thread,)).fetchone()
-            items = [dict(r) for r in db.execute("SELECT * FROM queue_items WHERE thread=? AND state IN ('queued','claimed','unknown','rejected') ORDER BY (state IN ('queued','claimed')) DESC, rowid LIMIT 40", (thread,))]
-            value = dict(row) if row else dict(thread=thread, paused=True, reason='No queue', heartbeat=0)
-            unresolved = db.execute("SELECT state FROM requests WHERE (thread=? OR session_key=?) AND state IN ('submitted','unknown') ORDER BY rowid DESC LIMIT 1", (thread, row['session_key'] if row else '')).fetchone()
-            if unresolved:
-                value['reason'] = 'Waiting for prior delivery confirmation (' + unresolved['state'] + ')'
-            value.pop('session_key', None)
-            if not unresolved and value.get('last_request') and not value.get('busy_seen') and not value['paused']:
-                value['reason'] = 'Waiting to observe previous turn working then idle; receipt alone is insufficient'
-            if not value.get('continue_when_disconnected', True) and time.time() - value['heartbeat'] > 10:
-                value.update(paused=True, reason='Client disconnected; explicit resume required')
-            return dict(value, items=items)
-
-    def queue_action(self, payload, agents, *, internal=False):
-        if not isinstance(payload, dict):
-            raise ValueError('Expected queue object')
-        action = payload.get('action')
-        fields = {'enqueue': {'item_id', 'text'}, 'edit': {'item_id', 'text'}, 'remove': {'item_id'},
-                  'resume': set(), 'pause': set(), 'sendnext': set(), 'tick': set(), 'configure': {'background'}}
-        ids = payload.get('attachment_ids', [])
-        if 'attachment_ids' in payload and action == 'enqueue':
-            fields['enqueue'] = fields['enqueue'] | {'attachment_ids'}
-        if action not in fields or set(payload) != {'action', 'thread'} | fields[action]:
-            raise ValueError('Invalid queue action')
-        if action == 'configure' and type(payload['background']) is not bool:
-            raise ValueError('Background must be a boolean')
-        thread = payload['thread']
-        if not isinstance(thread, str) or not re.fullmatch('[a-f0-9]{64}', thread):
-            raise ValueError('Invalid thread')
-        if 'item_id' in payload:
-            if not isinstance(payload['item_id'], str) or str(uuid.UUID(payload['item_id'])) != payload['item_id']:
-                raise ValueError('Invalid item ID')
-        if 'text' in payload:
-            text = payload['text']
-            if not isinstance(text, str) or (not text.strip() and not ids) or len(text.encode()) > 32768 or text.lstrip().startswith(('/', '<')) or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text):
-                raise ValueError('Queue accepts ordinary bounded text only')
-        if ids:
-            self.attachments.prompt(thread, payload.get('text', ''), ids, agents)
-        with self.lock:
-            with self.connect() as db:
-                db.execute('BEGIN IMMEDIATE')
-                q = db.execute('SELECT * FROM queues WHERE thread=?', (thread,)).fetchone()
-                agent = next((a for a in agents if a['id'] == thread), None)
-                if not q:
-                    if action != 'enqueue' or not agent or sum(a['session'] == agent['session'] for a in agents) != 1:
-                        raise ValueError('Verified unique identity required')
-                    db.execute('INSERT INTO queues (thread,session_key,paused,reason,heartbeat) VALUES (?,?,0,?,?)', (thread, agent['session'], 'Ready', time.time()))
-                    q = db.execute('SELECT * FROM queues WHERE thread=?', (thread,)).fetchone()
-                if action == 'resume' and agent and agent['session'] != q['session_key']:
-                    binding = db.execute('SELECT session FROM clear_bindings WHERE thread=?', (thread,)).fetchone()
-                    has_attachments = db.execute("SELECT 1 FROM queue_items WHERE thread=? AND state IN ('queued','claimed') AND attachment_ids != '[]'", (thread,)).fetchone()
-                    if binding and binding['session'] == agent['session'] and not has_attachments:
-                        # Explicit Resume consents to ordinary queued text in the cleared context.
-                        db.execute('UPDATE queues SET session_key=?,last_request=NULL,busy_seen=0 WHERE thread=?', (agent['session'], thread))
-                        q = db.execute('SELECT * FROM queues WHERE thread=?', (thread,)).fetchone()
-                unsafe = not agent or agent['session'] != q['session_key'] or sum(a['session'] == q['session_key'] for a in agents) != 1
-                reason = 'Identity changed or ambiguous' if unsafe else 'Client disconnected; explicit resume required' if not q['continue_when_disconnected'] and time.time() - q['heartbeat'] > 10 else 'Approval or uncertain agent status' if agent['status'] not in ('idle', 'done', 'working', 'running') else None
-                pending = db.execute("SELECT * FROM requests WHERE (thread=? OR session_key=? OR session_key='') AND state IN ('unknown','submitted')", (thread, q['session_key'])).fetchone()
-                pending = self.reconcile(db, pending)
-                if agent and agent['status'] in ('working', 'running'):
-                    db.execute('UPDATE queues SET busy_seen=1 WHERE thread=?', (thread,))
-                if pending and pending['state'] == 'unknown':
-                    reason = 'Unknown delivery; inspect terminal, never replay'
-                if reason:
-                    db.execute('UPDATE queues SET paused=1, reason=? WHERE thread=?', (reason, thread))
-                latest = db.execute('SELECT request_id FROM requests WHERE session_key=? ORDER BY rowid DESC LIMIT 1', (q['session_key'],)).fetchone()
-                if latest and latest['request_id'] != q['last_request']:
-                    db.execute('UPDATE queues SET last_request=?, busy_seen=? WHERE thread=?', (latest['request_id'], int(bool(agent) and agent['status'] in ('working', 'running')), thread))
-                if action in ('enqueue', 'edit', 'remove'):
-                    item = db.execute('SELECT * FROM queue_items WHERE id=?', (payload['item_id'],)).fetchone()
-                    if action == 'enqueue':
-                        if unsafe:
-                            raise ValueError('Identity changed')
-                        if item:
-                            if item['thread'] != thread or item['text'] != payload['text'] or json.loads(item['attachment_ids']) != ids:
-                                raise ValueError('Queue item conflict')
-                        else:
-                            count = db.execute("SELECT count(*) FROM queue_items i JOIN queues q ON q.thread=i.thread WHERE q.session_key=? AND i.state IN ('queued','claimed')", (q['session_key'],)).fetchone()[0]
-                            if count >= 20:
-                                raise ValueError('Queue full')
-                            db.execute("INSERT INTO queue_items (id,thread,text,state,attachment_ids) VALUES (?,?,?,'queued',?)", (payload['item_id'], thread, payload['text'], json.dumps(ids)))
-                    else:
-                        if not item or item['thread'] != thread or item['state'] != 'queued':
-                            raise ValueError('Only queued items can be changed')
-                        if action == 'edit':
-                            db.execute('UPDATE queue_items SET text=? WHERE id=?', (payload['text'], payload['item_id']))
-                        else:
-                            db.execute("UPDATE queue_items SET state='removed' WHERE id=?", (payload['item_id'],))
-                if action == 'configure':
-                    db.execute('UPDATE queues SET continue_when_disconnected=? WHERE thread=?', (int(payload['background']), thread))
-                if action == 'pause':
-                    db.execute("UPDATE queues SET paused=1, reason='Paused by user' WHERE thread=?", (thread,))
-                if action == 'resume' and not unsafe and agent['status'] in ('idle', 'done', 'working', 'running') and not (pending and pending['state'] == 'unknown'):
-                    # A crash after claiming is intentionally not replayable, even without a request row.
-                    if not db.execute("SELECT 1 FROM queue_items WHERE thread=? AND state='claimed'", (thread,)).fetchone():
-                        db.execute("UPDATE queues SET paused=0, reason='Ready' WHERE thread=?", (thread,))
-                        # Only an explicit Resume may release the manual-resolution barrier.
-                        manual = db.execute("SELECT state FROM requests WHERE request_id=?", (q['last_request'],)).fetchone()
-                        if manual and manual['state'] in ('acknowledged', 'closed-unresolved'):
-                            db.execute('UPDATE queues SET busy_seen=1 WHERE thread=?', (thread,))
-                if not internal and action in ('tick', 'resume', 'enqueue'):
-                    db.execute('UPDATE queues SET heartbeat=? WHERE thread=?', (time.time(), thread))
-                q = db.execute('SELECT * FROM queues WHERE thread=?', (thread,)).fetchone()
-                item = None
-                if action in ('tick', 'sendnext') and not q['paused'] and not unsafe and agent['status'] in ('idle', 'done') and not (pending and pending['state'] in ('submitted', 'unknown')) and (not q['last_request'] or q['busy_seen']):
-                    if db.execute("SELECT 1 FROM queue_items WHERE thread=? AND state='claimed'", (thread,)).fetchone():
-                        db.execute("UPDATE queues SET paused=1, reason='Uncertain claimed item; inspect terminal' WHERE thread=?", (thread,))
-                    else:
-                        item = db.execute("SELECT * FROM queue_items WHERE thread=? AND state='queued' ORDER BY rowid LIMIT 1", (thread,)).fetchone()
-                        if item:
-                            db.execute("UPDATE queue_items SET state='claimed' WHERE id=?", (item['id'],))
-                            db.execute('UPDATE queues SET last_request=?, busy_seen=0 WHERE thread=?', (item['id'], thread))
-            # Claim committed before send; no SQLite transaction held across journal.send.
-            if item:
-                try:
-                    outgoing = dict(request_id=item['id'], thread=thread, text=item['text'])
-                    if json.loads(item['attachment_ids']):
-                        outgoing['attachment_ids'] = json.loads(item['attachment_ids'])
-                    result = self.send(outgoing, agents)
-                except Exception:
-                    with self.connect() as db:
-                        db.execute("UPDATE queues SET paused=1, reason='Dispatch uncertain; inspect terminal' WHERE thread=?", (thread,))
-                    raise
-                with self.connect() as db:
-                    db.execute('UPDATE queue_items SET state=? WHERE id=?', (result['state'], item['id']))
-                    if result['state'] not in ('submitted', 'observed'):
-                        db.execute("UPDATE queues SET paused=1, reason='Dispatch not confirmed; never replay' WHERE thread=?", (thread,))
-            return self.queue_status(thread)
-
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
@@ -567,9 +811,7 @@ class SubmissionJournal:
         # Expire uncertainty, never replay it or label it as confirmed delivery.
         # Preserve request IDs/digests so duplicate submissions stay non-replayable.
         if 'created_at' in {r[1] for r in db.execute('PRAGMA table_info(requests)')}:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='queue_items'").fetchone():
-                db.execute("UPDATE queue_items SET state='discarded' WHERE id IN (SELECT request_id FROM requests WHERE state IN ('submitted','unknown') AND created_at < ?)", (time.time() - 30,))
-            db.execute("UPDATE requests SET state='discarded', detail='Unconfirmed receipt discarded after timeout; not resent and delivery unproven' WHERE state IN ('submitted','unknown') AND created_at < ?", (time.time() - 30,))
+            db.execute("UPDATE requests SET state='discarded', detail='Unconfirmed receipt notification expired; not resent and delivery unproven' WHERE state IN ('accepted','submitted','unknown') AND created_at < ?", (time.time() - 30,))
             db.commit()
         return db
 
@@ -581,13 +823,32 @@ class SubmissionJournal:
         text = json.loads(row['payload']).get('text', '')
         if row['state'] in ('context-clear-requested', 'context-changed'):
             result['command'] = '/clear'
+            result['created_at'] = row['created_at']
         if text.startswith('/model '):
             result.update(requested_model=text[7:], model_change_state='unverified')
         return result
 
     def reconcile(self, db, row):
-        if not row or row['state'] not in ('submitted', 'unknown'):
+        if row and row['state'] == 'accepted':
+            # Polls usually request only the newest send. Assign earlier receipts
+            # first, even when their baselines differ, so repeated text cannot
+            # consume an older request's record.
+            earlier = db.execute("SELECT * FROM requests WHERE session_key=? AND state='accepted' AND rowid<(SELECT rowid FROM requests WHERE request_id=?) ORDER BY rowid", (row['session_key'], row['request_id'])).fetchall()
+            for candidate in earlier:
+                self.reconcile_one(db, candidate)
+        return self.reconcile_one(db, row)
+
+    def reconcile_one(self, db, row):
+        if not row or row['state'] not in ('accepted', 'submitted', 'unknown'):
             return row
+        if row['state'] == 'accepted':
+            # Expiry does not cancel native input. An older identical forward
+            # without a receipt can still own the next matching transcript turn,
+            # including when its baseline was unavailable or its notice expired.
+            unresolved = db.execute("SELECT payload FROM requests WHERE session_key=? AND observed_uuid IS NULL AND state!='rejected' AND rowid<(SELECT rowid FROM requests WHERE request_id=?)", (row['session_key'], row['request_id'])).fetchall()
+            text = json.loads(row['payload'])['text'].strip()
+            if any(json.loads(candidate['payload'])['text'].strip() == text for candidate in unresolved):
+                return row
         if not row['source']:
             return row  # First-turn transcript did not exist; timeout clears uncertainty.
         try:
@@ -604,8 +865,14 @@ class SubmissionJournal:
                         item = json.loads(line)
                     except (ValueError, UnicodeDecodeError):
                         continue
-                    if not isinstance(item, dict) or item.get('type') != 'user' or item.get('isSidechain'):
+                    if not isinstance(item, dict) or item.get('type') != 'user' or item.get('isSidechain') or item.get('isCompactSummary'):
                         continue
+                    if item.get('sessionId', row['session_key']) != row['session_key']:
+                        return row
+                    if item.get('uuid') and db.execute('SELECT 1 FROM requests WHERE session_key=? AND observed_uuid=? AND request_id!=?', (row['session_key'], item['uuid'], row['request_id'])).fetchone():
+                        if row['state'] == 'accepted':
+                            continue
+                        return row
                     content = (item.get('message') or {}).get('content')
                     if item.get('isMeta'):
                         name = rename_argument(json.loads(row['payload'])['text'])
@@ -623,15 +890,20 @@ class SubmissionJournal:
                     pasted = re.fullmatch(r'\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\n([\s\S]*)\n</pasted_content id="\1">\s*', content)
                     if pasted:
                         content = pasted.group(2)
-                    # Match the FIRST ordinary user turn; never skip interleaving.
+                    # Acknowledged forwards may trail other native buffered
+                    # input. Unknown dispatches and commands keep first-turn-only
+                    # matching; they must not gain stronger receipt evidence.
+                    if row['state'] == 'accepted' and content.lstrip().startswith(('<local-command-', '<system-reminder>', '<task-notification>')):
+                        continue
                     payload = json.loads(row['payload'])
-                    matches = command_envelope(content, payload['text'], payload.get('confirmed_clear', False), payload.get('confirmed_compact', False), self.allowed_skills)
-                    if payload['text'] not in CONFIRMED_COMMANDS:
+                    matches = command_envelope(content, payload['text'], allowed_skills=self.allowed_skills)
+                    if payload['text'] not in ENVELOPE_ONLY_COMMANDS:
                         matches = matches or content.strip() == payload['text'].strip()
                     if matches and item.get('uuid'):
                         db.execute("UPDATE requests SET state='observed', detail='Exact user text observed; not proof of completion', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
                         return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
-                    return row
+                    if row['state'] != 'accepted':
+                        return row
         except OSError:
             pass
         return row
@@ -715,8 +987,6 @@ class SubmissionJournal:
             detail = 'User explicitly acknowledged receipt; not automatic observation or completion' if received else 'User closed unresolved delivery without resending; receipt unproven'
             db.execute('INSERT INTO reconciliation_audit (request_id,thread,old_state,evidence_token,candidate_uuid,decision,reason,timestamp,prompt_hash) VALUES (?,?,?,?,?,?,?,?,?)', (row['request_id'], row['thread'], row['state'], evidence['evidence_token'], chosen, payload['decision'], reason, time.time(), hashlib.sha256(evidence['text'].encode()).hexdigest()))
             db.execute('UPDATE requests SET state=?,detail=?,observed_uuid=? WHERE request_id=?', (state, detail, chosen, row['request_id']))
-            db.execute("UPDATE queues SET paused=1,reason='Delivery manually resolved; explicit resume required',last_request=? WHERE thread=? OR session_key=?", (row['request_id'], row['thread'], row['session_key']))
-            db.execute('UPDATE queue_items SET state=? WHERE id=?', (state, row['request_id']))
             return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone())
 
     def status(self, thread, session_key=''):
@@ -737,14 +1007,11 @@ class SubmissionJournal:
         model = payload['model']
         if not agent or not isinstance(model, str) or not MODEL_ID.fullmatch(model) or model not in {r['model'] for r in model_catalog(agent)['options']}:
             raise ValueError('Configured model and live identity required')
-        with self.lock:
-            with self.connect() as db:
-                db.execute("UPDATE queues SET paused=1,reason='Model selection requested; inspect CLI selection before explicitly resuming' WHERE thread=? OR session_key=?", (agent['id'], agent['session']))
-            return self.send({'request_id': payload['request_id'], 'thread': payload['thread'],
-                              'text': '/model ' + model}, agents, _model_selection=True)
+        return self.send({'request_id': payload['request_id'], 'thread': payload['thread'],
+                          'text': '/model ' + model}, agents, _model_selection=True)
 
     def interrupt(self, payload, agents):
-        """Pause queued work, pin a single Escape intent, never replay it."""
+        """Pin a single Escape intent; never replay or claim native queue control."""
         if not isinstance(payload, dict) or set(payload) != {'thread', 'request_id'}:
             raise ValueError('Exact interrupt identifiers required')
         thread, rid = payload['thread'], payload['request_id']
@@ -762,11 +1029,6 @@ class SubmissionJournal:
                 candidates = [a for a in agents if a['id'] == thread]
                 agent = candidates[0] if len(candidates) == 1 else None
                 session = agent['session'] if agent else ''
-                # Commit a pause before checking/sending keys, under the same lock
-                # as the scheduler. Even an unsuccessful stop cannot drain work.
-                db.execute("UPDATE queues SET paused=1,reason='Stop agent requested; explicit Resume required' WHERE thread=? OR (session_key=? AND session_key!='')", (thread, session))
-                if agent:
-                    db.execute("INSERT OR IGNORE INTO queues (thread,session_key,paused,reason,heartbeat) VALUES (?,?,1,'Stop agent requested; explicit Resume required',0)", (thread, session))
                 detail = 'Session changed, ended, ambiguous, or not working; Escape not sent'
                 ready = False
                 if agent and agent['status'] in ('working', 'running') and sum(a['session'] == session for a in agents) == 1:
@@ -785,18 +1047,32 @@ class SubmissionJournal:
                 result = dict(request_id=rid, thread=thread, state='unknown' if ready else 'rejected',
                               detail='Interrupt delivery unknown; never retry automatically' if ready else detail)
                 db.execute('INSERT INTO interrupts VALUES (?,?,?,?,?,?)', (rid, thread, session, result['state'], result['detail'], time.time()))
-                db.commit()  # Durable intent and pause precede the only key dispatch.
+                db.commit()  # Durable intent precedes the only key dispatch.
                 if ready:
                     try:
                         run('--session', agent['server'], 'agent', 'send-keys', agent['pane'], 'esc')
                     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                         pass
                     else:
-                        result.update(state='requested', detail='Interrupt requested (one Escape). Queue paused; work already done is not undone.')
+                        result.update(state='requested', detail='Interrupt requested (one Escape). Pending input remains under CLI control; work already done is not undone.')
                         db.execute('UPDATE interrupts SET state=?,detail=? WHERE request_id=?', (result['state'], result['detail'], rid))
                 db.commit()
-            db.commit()  # Release BEGIN IMMEDIATE before queue_status opens a connection.
-            return {'interrupt': result, 'queue': self.queue_status(thread)}
+            db.commit()
+            return {'interrupt': result}
+
+    @contextmanager
+    def paced_dispatch(self, session_key):
+        # Release both locks before pacing. Recheck under BEGIN IMMEDIATE so
+        # another client cannot consume the gap while this sender sleeps.
+        while True:
+            with self.lock, self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                prior = db.execute('SELECT MAX(forwarded_at) FROM requests WHERE session_key=?', (session_key,)).fetchone()[0] or 0
+                delay = min(0.5, max(0, prior + 0.5 - time.time()))
+                if not delay:
+                    yield db
+                    return
+            time.sleep(delay)
 
     def send(self, payload, agents, *, _model_selection=False):
         if not isinstance(payload, dict):
@@ -806,25 +1082,25 @@ class SubmissionJournal:
         original_text = payload.get('text')
         if ids is not None:
             payload['text'] = self.attachments.prompt(payload.get('thread'), payload.get('text'), ids, agents)
-        text = payload.get('text')
-        confirmation = CONFIRMED_COMMANDS.get(text) if isinstance(text, str) else None
-        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set()) | ({confirmation} if confirmation else set())
-        if set(payload) != expected or (confirmation and payload.get(confirmation) is not True):
-            raise ValueError('Exact /clear or /compact requires its own explicit confirmation')
+        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set())
+        if set(payload) != expected:
+            raise ValueError('Unexpected submission fields')
         rid, thread, text = (payload[k] for k in ('request_id', 'thread', 'text'))
         if not isinstance(rid, str) or not re.fullmatch(r'[a-f0-9-]{36}', rid):
             raise ValueError('Invalid request ID')
         uuid.UUID(rid)
         if not isinstance(thread, str) or not re.fullmatch(r'[a-f0-9]{64}', thread):
             raise ValueError('Invalid thread')
-        if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32768 or (text.lstrip().startswith('<') or (text.lstrip().startswith('/') and text not in SAFE_COMMANDS and not confirmation and not (_model_selection and text.startswith('/model ') and MODEL_ID.fullmatch(text[7:])) and rename_argument(text) is None and skill_invocation(text, self.allowed_skills) is None)) or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text):
+        if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32768 or (text.lstrip().startswith('<') or (text.lstrip().startswith('/') and text not in SAFE_COMMANDS and not (_model_selection and text.startswith('/model ') and MODEL_ID.fullmatch(text[7:])) and rename_argument(text) is None and skill_invocation(text, self.allowed_skills) is None)) or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text):
             raise ValueError('Use plain text, at most 32 KiB; commands/control input are forbidden')
         if ids is not None:
             payload['original_text'] = original_text
+        ordinary = not text.lstrip().startswith('/')
+        allowed_states = ('idle', 'done', 'working', 'running') if ordinary else ('idle', 'done')
         encoded = json.dumps(payload, sort_keys=True)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
-        with self.lock, self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        agent = next((a for a in agents if a['id'] == thread), None)
+        with self.paced_dispatch(agent['session'] if agent else '') as db:
             existing = db.execute('SELECT * FROM requests WHERE request_id=?', (rid,)).fetchone()
             if existing:
                 if existing['digest'] != digest:
@@ -832,20 +1108,28 @@ class SubmissionJournal:
                 return self.public(self.reconcile(db, existing))
             agent = next((a for a in agents if a['id'] == thread), None)
             session_key = agent['session'] if agent else ''
-            pending = db.execute("SELECT * FROM requests WHERE (thread=? OR session_key=? OR session_key='') AND state IN ('submitted','unknown')", (thread, session_key)).fetchone()
-            pending = self.reconcile(db, pending)
+            pending = None
+            candidates = db.execute("SELECT * FROM requests WHERE (thread=? OR session_key=? OR session_key='') AND (state IN ('submitted','unknown') OR (state='accepted' AND ?)) ORDER BY rowid", (thread, session_key, not ordinary)).fetchall()
+            for candidate in candidates:
+                candidate = self.reconcile(db, candidate)
+                if candidate['state'] in ('accepted', 'submitted', 'unknown'):
+                    pending = candidate
+                    break
             detail = 'Session changed, ended, or not allowed'
             source, info = None, None
             dispatch_ready = False
-            if pending and pending['state'] in ('submitted', 'unknown'):
+            if pending and pending['state'] in ('accepted', 'submitted', 'unknown'):
                 detail = 'Unresolved request blocks this session'
             elif agent and sum(a['session'] == session_key for a in agents) != 1:
                 detail = 'Claude session has multiple live bindings'
-            elif agent and agent['status'] in ('idle', 'done'):
-                # Requery exact pane immediately before durable intent. No atomic Herdr guard exists.
+            elif agent and agent['status'] in allowed_states:
+                # Herdr schedules Enter 300ms after accepting text. The pacing
+                # context waits without holding the interrupt/journal locks.
+                # Requery exact pane AFTER pacing and before durable intent.
+                # Herdr still provides no atomic identity/empty-draft guard.
                 current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
                 identity = current.get('agent_session') or {}
-                if current.get('agent') == 'claude' and current.get('pane_id') == agent['pane'] and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id' and identity.get('value') == agent['session'] and current.get('agent_status') in ('idle', 'done'):
+                if current.get('agent') == 'claude' and current.get('pane_id') == agent['pane'] and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id' and identity.get('value') == agent['session'] and current.get('agent_status') in allowed_states:
                     try:
                         source = transcript(agent)
                     except ValueError:
@@ -857,9 +1141,9 @@ class SubmissionJournal:
                             info = os.fstat(baseline.fileno())
                     dispatch_ready = True
                 else:
-                    detail = 'Identity changed or agent not idle/done'
+                    detail = 'Identity changed or session not ready for this input'
             elif agent:
-                detail = 'Agent is not idle/done'
+                detail = 'Agent is not ready; commands require idle/done'
             state = 'unknown' if dispatch_ready else 'rejected'
             db.execute('INSERT INTO requests (request_id,thread,digest,state,detail,payload,source,dev,inode,offset,observed_uuid,session_key,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?)', (rid, thread, digest, state, 'Dispatch outcome unknown; never retry' if dispatch_ready else detail, encoded, str(source) if source else None, info.st_dev if info else None, info.st_ino if info else None, info.st_size if info else None, session_key, time.time()))
             db.commit()  # Durable unknown BEFORE subprocess, even if this process dies next.
@@ -870,58 +1154,20 @@ class SubmissionJournal:
                         generation = self.process_generation(agent)
                     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                         pass  # Clear still works; identity continuation fails closed.
-                    db.execute("UPDATE queues SET paused=1,reason='Context clear requested; old queued prompts are paused' WHERE thread=?", (thread,))
-                    db.commit()
                 try:
                     run('--session', agent['server'], 'agent', 'prompt', agent['pane'], text)
                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                     pass  # Attempted dispatch is never a retryable rejection.
                 else:
                     if text == '/clear':
-                        db.execute("UPDATE requests SET state='context-clear-requested', detail='CLI accepted context clear; Harken history is unchanged' WHERE request_id=?", (rid,))
+                        db.execute("UPDATE requests SET state='context-clear-requested', detail='CLI accepted context clear; Harken history is unchanged',forwarded_at=? WHERE request_id=?", (time.time(), rid))
                         if generation:
                             db.execute('INSERT INTO clear_bindings (thread,server,pane,terminal,session,generation,deadline) VALUES (?,?,?,?,?,?,?) ON CONFLICT(thread) DO UPDATE SET session=excluded.session,generation=excluded.generation,deadline=excluded.deadline', (thread, agent['server'], agent['pane'], agent['terminal'], agent['session'], generation, time.time() + 120))
+                    elif ordinary:
+                        db.execute("UPDATE requests SET state='accepted', detail='Sent to CLI through Herdr; native queue acceptance and execution are not confirmed',forwarded_at=? WHERE request_id=?", (time.time(), rid))
                     else:
-                        db.execute("UPDATE requests SET state='submitted', detail='CLI acknowledged submission; not completion' WHERE request_id=?", (rid,))
+                        db.execute("UPDATE requests SET state='submitted', detail='Command forwarded; receipt and completion not confirmed',forwarded_at=? WHERE request_id=?", (time.time(), rid))
             return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (rid,)).fetchone())
-
-
-class QueueScheduler:
-    """Harken server-owned drain; browser requests are not required for progression."""
-    def __init__(self, journal, discover_agents, interval=2):
-        self.journal = journal
-        self.discover_agents = discover_agents
-        self.interval = interval
-        self.stopped = threading.Event()
-        self.worker = threading.Thread(target=self._run, name='queue-drain', daemon=True)
-
-    def drain_once(self):
-        with self.journal.lock, self.journal.connect() as db:
-            threads = [r['thread'] for r in db.execute('SELECT thread FROM queues WHERE paused=0')]
-        if not threads:
-            return
-        agents = self.discover_agents()
-        for thread in threads:
-            if self.stopped.is_set():
-                break
-            try:
-                self.journal.queue_action({'action': 'tick', 'thread': thread}, agents, internal=True)
-            except Exception:
-                logging.getLogger(__name__).warning('Queue drain unavailable; no automatic retry of claimed items')
-
-    def _run(self):
-        while not self.stopped.wait(self.interval):
-            try:
-                self.drain_once()
-            except Exception:
-                logging.getLogger(__name__).warning('Queue discovery unavailable')
-
-    def start(self):
-        self.worker.start()
-
-    def stop(self):
-        self.stopped.set()
-        self.worker.join()
 
 
 def public_origin(value):
@@ -1015,6 +1261,7 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
             for sid in allowed)]
 
     token = secrets.token_urlsafe(32)
+    conversation_search = ConversationSearch(secrets.token_bytes(32))
     dictation_slot = threading.BoundedSemaphore(1)
     speech_slot = threading.BoundedSemaphore(2)
     class Handler(BaseHTTPRequestHandler):
@@ -1103,7 +1350,9 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                     return self.reply(400, {'error': str(exc)})
                 except (OSError, sqlite3.Error, RuntimeError):
                     return self.reply(503, {'error': 'Screenshot storage unavailable; nothing sent'})
-            if self.path not in ('/api/send', '/api/queue', '/api/reconcile', '/api/model', '/api/interrupt') or not journal:
+            if self.path == '/api/queue':
+                return self.reply(410, {'error': 'Harken queue retired. Send directly to the CLI; legacy items are retained but never dispatched.'})
+            if self.path not in ('/api/send', '/api/reconcile', '/api/model', '/api/interrupt') or not journal:
                 return self.reply(403, {'error': 'Sending disabled'})
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1118,8 +1367,6 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                     return self.reply(200, {'submission': journal.select_model(payload, agents)})
                 if self.path == '/api/reconcile':
                     return self.reply(200, {'submission': journal.reconcile_submission(payload, agents)})
-                if self.path == '/api/queue':
-                    return self.reply(200, {'queue': journal.queue_action(payload, agents)})
                 return self.reply(200, {'submission': journal.send(payload, agents)})
             except (ValueError, UnicodeError):
                 return self.reply(409, {'error': 'Invalid submission or request ID conflict; nothing retried'})
@@ -1133,14 +1380,34 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
             if parsed.path.startswith('/api/'):
                 if not secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
                     return self.reply(401, {'error': 'Authentication required'})
+                if parsed.path == '/api/queue':
+                    return self.reply(410, {'error': 'Harken queue retired. Legacy items are retained but never dispatched.'})
                 if parsed.path == '/api/dictation/providers' and not parsed.query:
                     return self.reply(200, dictation.providers())
                 if parsed.path == '/api/health':
-                    return self.reply(200, {'status': 'ok', 'mode': 'read-only', 'server_version': '0.2.3', 'protocol_version': 1, 'capabilities': {'send_enabled': bool(journal), 'submission_mode': 'coordinated' if journal else 'disabled'}})
+                    return self.reply(200, {'status': 'ok', 'mode': 'read-only', 'server_version': '0.3.0', 'protocol_version': 1, 'capabilities': {'send_enabled': bool(journal), 'submission_mode': 'coordinated' if journal else 'disabled'}})
                 try:
                     agents = live_agents()
+                    if parsed.path in ('/api/search', '/api/search/exchange'):
+                        try:
+                            is_exchange = parsed.path.endswith('/exchange')
+                            parameters = conversation_search.parameters(parsed.query, exchange=is_exchange)
+                            if not conversation_search.slot.acquire(blocking=False):
+                                return self.reply(429, {'error': 'A conversation search is already in progress. No request queued.'})
+                            try:
+                                result = (conversation_search.exchange(agents, parameters) if is_exchange
+                                          else conversation_search.search(agents, *parameters))
+                                if is_exchange:
+                                    binding = conversation_search.verify(parameters)['binding']
+                                    if not any(a['id'] == result['thread'] and conversation_search.session_binding(a) == binding for a in live_agents()):
+                                        raise SearchError(404, 'Session ended, changed, or not allowed')
+                            finally:
+                                conversation_search.slot.release()
+                            return self.reply(200, result)
+                        except SearchError as exc:
+                            return self.reply(exc.status, {'error': exc.detail})
                     if parsed.path == '/api/threads':
-                        return self.reply(200, {'send_enabled': bool(journal), 'queue_enabled': bool(journal), 'interrupt_enabled': bool(journal), 'attachments_enabled': bool(journal) and attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills) if journal else [], 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in agents]})
+                        return self.reply(200, {'send_enabled': bool(journal), 'busy_send_enabled': bool(journal), 'interrupt_enabled': bool(journal), 'attachments_enabled': bool(journal) and attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills) if journal else [], 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in agents]})
                     if parsed.path == '/api/models':
                         query = parse_qs(parsed.query)
                         if set(query) != {'thread'} or len(query['thread']) != 1:
@@ -1154,18 +1421,18 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                         if set(query) != {'thread'} or len(query['thread']) != 1 or not journal:
                             raise ValueError('Exact thread required')
                         return self.reply(200, {'evidence': journal.reconciliation_evidence(query['thread'][0], agents)})
-                    if parsed.path == '/api/queue':
-                        key = parse_qs(parsed.query).get('thread', [''])[0]
-                        if not re.fullmatch('[a-f0-9]{64}', key) or not journal:
-                            return self.reply(404, {'error': 'Queue unavailable'})
-                        return self.reply(200, {'queue': journal.queue_status(key)})
                     if parsed.path == '/api/submission':
                         key = parse_qs(parsed.query).get('thread', [''])[0]
                         if not any(a['id'] == key for a in agents):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                         return self.reply(200, {'send_enabled': bool(journal), 'submission': journal.status(key, next(a['session'] for a in agents if a['id'] == key)) if journal else None, 'context_clear': journal.context_clear_status(key) if journal else None})
                     if parsed.path == '/api/messages':
-                        key = parse_qs(parsed.query).get('thread', [''])[0]
+                        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+                        if (set(query) - {'thread', 'revision'} or 'thread' not in query
+                                or any(len(values) != 1 for values in query.values())
+                                or ('revision' in query and not re.fullmatch(r'[a-f0-9]{64}', query['revision'][0]))):
+                            return self.reply(400, {'error': 'Exact thread and optional revision required'})
+                        key = query['thread'][0]
                         agent = next((a for a in agents if a['id'] == key), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
@@ -1174,7 +1441,17 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                             return self.reply(200, {'messages': [], 'model': None, 'model_source': None, 'activity': None, 'bounded': False, 'notice': '', 'transcript_pending': True})
                         if len(paths) != 1:
                             return self.reply(409, {'error': 'Transcript ambiguous'})
-                        return self.reply(200, recent(paths[0]))
+                        info = paths[0].stat()
+                        stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size,
+                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60))
+                        revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
+                        if query.get('revision') == [revision]:
+                            return self.reply(200, {'unchanged': True, 'revision': revision})
+                        result = recent(paths[0])
+                        after = paths[0].stat()
+                        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                            result['revision'] = revision
+                        return self.reply(200, result)
                     return self.reply(404, {'error': 'Unknown endpoint'})
                 except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
                     return self.reply(503, {'error': 'Session data temporarily unavailable'})
@@ -1216,22 +1493,17 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
     if claude_integration_installed() is False:
         print('WARNING: the Herdr Claude integration is not installed, so Herdr reports no session IDs and Harken will list no threads. '
               'Run "herdr integration install claude", then restart or resume your Claude sessions.', file=sys.stderr, flush=True)
-    scheduler = QueueScheduler(journal, lambda: live_agents()) if journal else None
     try:
-        if scheduler:
-            scheduler.start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if scheduler:
-            scheduler.stop()
         server.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', action='version', version='harken-server 0.2.3')
+    parser.add_argument('--version', action='version', version='harken-server 0.3.0')
     parser.add_argument('--port', type=int, default=4317)
     parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; Harken server remains on loopback')
     access = parser.add_mutually_exclusive_group(required=True)

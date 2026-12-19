@@ -124,8 +124,17 @@ class OriginTests(unittest.TestCase):
                         if authorized:
                             self.assertEqual(json.loads(body)['allowed_skills'], ['/plugin:review','/pr'])
                             self.assertTrue(json.loads(body)['interrupt_enabled'])
+                            self.assertTrue(json.loads(body)['busy_send_enabled'])
+                            self.assertNotIn('queue_enabled', json.loads(body))
                         else:
                             self.assertNotIn(b'/pr', body)
+                    # Retired queue calls never read legacy payloads or dispatch.
+                    for method in ('GET', 'POST'):
+                        for auth, expected in ((False, 401), (True, 410)):
+                            connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                            connection.request(method, '/api/queue' + ('?thread=' + 'a'*64 if method == 'GET' else ''), headers={'Authorization':'Bearer fixture-token'} if auth else {})
+                            response = connection.getresponse(); body = response.read(); connection.close()
+                            self.assertEqual(response.status, expected)
                     for auth, origin, expected in [(False, None, 401), (True, 'https://foreign.example', 403), (True, f'http://127.0.0.1:{port}', 200)]:
                         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                         headers = {'Content-Type':'application/json'}
@@ -138,6 +147,57 @@ class OriginTests(unittest.TestCase):
                         self.assertEqual(response.status, expected)
                         if expected == 200:
                             self.assertEqual(json.loads(body)['interrupt']['state'], 'rejected')
+                finally:
+                    captured[0].shutdown(); worker.join(5)
+                    self.assertFalse(worker.is_alive())
+
+    def test_busy_direct_send_http_and_unknown_no_replay(self):
+        import uuid
+        original = server.ThreadingHTTPServer
+        original_serve = original.serve_forever
+        ready, captured = threading.Event(), []
+        agent = dict(id='a'*64, session=str(uuid.uuid4()), server='fixture', pane='p1', terminal='t1', status='working')
+        current = dict(agent='claude', pane_id='p1', terminal_id='t1', agent_session={'kind':'id','value':agent['session']}, agent_status='working')
+        attempts = []
+        def query(*args):
+            if 'prompt' in args:
+                attempts.append(args)
+                if args[-1] == 'Uncertain fixture':
+                    raise server.subprocess.TimeoutExpired('fixture', 1)
+            return {'agent':current}
+        def factory(*args):
+            instance = original(*args); captured.append(instance); return instance
+        def serving(instance):
+            ready.set(); original_serve(instance, poll_interval=0.01)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'fixture.jsonl'; source.write_text('')
+            with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+                 patch.object(original, 'serve_forever', serving), \
+                 patch.object(server, 'discover', return_value=[agent]), \
+                 patch.object(server, 'transcript', return_value=source), \
+                 patch.object(server, 'run', side_effect=query), \
+                 patch.object(server.secrets, 'token_urlsafe', return_value='fixture-token'), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                worker = threading.Thread(target=server.serve, args=(0, {agent['session']}), kwargs={'enable_send':True,'state_dir':directory})
+                worker.start(); self.assertTrue(ready.wait(5))
+                port = captured[0].server_port
+                def send(payload):
+                    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    connection.request('POST', '/api/send', body=json.dumps(payload), headers={'Authorization':'Bearer fixture-token','Content-Type':'application/json'})
+                    response = connection.getresponse(); body = json.loads(response.read()); connection.close()
+                    self.assertEqual(response.status, 200)
+                    return body['submission']['state']
+                try:
+                    first = dict(thread=agent['id'], request_id=str(uuid.uuid4()), text='First busy fixture')
+                    self.assertEqual(send(first), 'accepted')
+                    self.assertEqual(send(first), 'accepted')
+                    self.assertEqual(send(dict(first, request_id=str(uuid.uuid4()), text='Second busy fixture')), 'accepted')
+                    uncertain = dict(first, request_id=str(uuid.uuid4()), text='Uncertain fixture')
+                    self.assertEqual(send(uncertain), 'unknown')
+                    self.assertEqual(send(uncertain), 'unknown')
+                    self.assertEqual(send(dict(first, request_id=str(uuid.uuid4()), text='Blocked by uncertainty')), 'rejected')
+                    self.assertEqual(len(attempts), 3)
+                    self.assertTrue(all(args[:5] == ('--session','fixture','agent','prompt','p1') for args in attempts))
                 finally:
                     captured[0].shutdown(); worker.join(5)
                     self.assertFalse(worker.is_alive())

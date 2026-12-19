@@ -23,7 +23,7 @@ const threads = ['claude','codex','unknown'].map(cli => ({id:cli,title:cli,cli,m
     const page = await browser.newPage(); const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/api/**',route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.2.2',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
       assert.equal(route.request().method(),'GET');
       const p=new URL(route.request().url()).pathname;
       return route.fulfill({json:p==='/api/threads'?{threads}:p==='/api/dictation/providers'?{providers:[]}:{model,messages:[{role:'assistant',text:'Fixture only.'}]}});
@@ -79,10 +79,12 @@ const threads = ['claude','codex','unknown'].map(cli => ({id:cli,title:cli,cli,m
         assert((await trigger.boundingBox()).width > 80, 'Desktop picker must not collapse to icon width');
       }
       const prompt=result.rects.find(r=>r.id==='prompt'); if(prompt) assert(prompt.width>=80);
+      if (width<=650) await page.locator('#mobile-tools-trigger').click();
       await page.locator('#model-trigger').click();
       const popup=await page.locator('#model-popup').boundingBox();
       assert(popup.x>=0 && popup.x+popup.width<=width+.5,JSON.stringify({width,popup}));
       await page.keyboard.press('Escape');
+      if (await page.locator('#mobile-tools-dialog').isVisible()) await page.locator('#mobile-tools-close').click();
       await page.screenshot({path:path.join(output,`${width}-${font}-${state}.png`)});
       cases++;
     }

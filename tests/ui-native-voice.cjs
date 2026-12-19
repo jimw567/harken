@@ -21,7 +21,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     const voices = [{name:'Albert',lang:'en-US'},{name:'Samantha',lang:'en-US'},{name:'Nathan (Enhanced)',lang:'en-US'},{name:'Bad News',lang:'en-US'},{name:'Ava (Premium)',lang:'en-US'}];
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.2.2',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
       if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
@@ -31,7 +31,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
       if (command === 'native_stt_status') throw Error('Native dictation is outside this fixture');
-      if (command === 'app_info') return {version:'0.2.2',protocol_version:1};
+      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices};

@@ -21,7 +21,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'c'.repeat(64);
     let releaseStop = null;
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.2.2',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
       if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'Stop fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
@@ -30,7 +30,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'c'.repeat(64);
       throw Error('Unexpected fixture path ' + endpoint);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.2.2',protocol_version:1};
+      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices:[]};

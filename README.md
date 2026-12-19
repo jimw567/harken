@@ -13,7 +13,8 @@ A super lightweight, voice-first orchestrator for AI coding agents.
   sessions, with no replacement agent or copied conversation.
 - **Fast thread navigation:** switch between numbered, searchable, reorderable
   threads with keyboard shortcuts.
-- **Prompt queues:** line up follow-up work while the coding agent is busy.
+- **Direct CLI input:** send ordinary prompts while the agent is busy; the native
+  CLI owns when to process them, not a Harken scheduler.
 - **Build wherever you are:** use a browser or Windows desktop app, with a compact,
   phone-friendly web interface for building on the go.
 
@@ -28,12 +29,19 @@ composer:
 
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
-All examples use synthetic data, not real sessions. See the
+All examples use synthetic data, not real sessions. These existing 0.2.3-era
+browser captures have not been regenerated for development 0.3.0; any old queue
+controls or labels are not current behavior. See the
 [illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
-connection settings, and voice controls. These are browser captures, not proof of
-real-device iPhone or native Windows behavior.
+connection settings, and voice controls. They are not proof of real-device
+iPhone or native Windows behavior.
 
-## Developer beta
+## Development 0.3.0 and Published Beta
+
+This checkout documents development **0.3.0**, a breaking API change requiring
+matching **0.3.x UI, server, and native client** components. The public **0.2.3**
+packages linked below remain old and unmodified; installing them does not provide
+the architecture described here. No 0.3.0 release download is published here.
 
 Harken presents existing Herdr-hosted coding sessions in a browser or Windows
 client. It does not start a replacement agent. The current session adapter
@@ -49,6 +57,8 @@ Start with [Quick Start](docs/quick-start.md) and read
 Download the **0.2.3 beta** server wheel and unsigned Windows installer from the
 [GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). The server
 requires Linux, Python 3.10+, compatible Herdr metadata, and an existing session.
+For development 0.3.0 use the source checkout and matching rebuilt clients;
+Herdr 0.8.0 supports its working/running prompt path.
 Install into your preferred Python environment:
 
 ```sh
@@ -80,7 +90,7 @@ npm run desktop:build
 The bundle is written to `src-tauri/target/release/bundle/macos/Harken.app`.
 It is not signed or notarized, so Gatekeeper may block it on first launch.
 
-## Sending and queues
+## Sending to the Existing CLI
 
 Sending is disabled unless you explicitly start with `--enable-send` and a
 private persistent `--state-dir`. Example (choose a writable directory suitable
@@ -103,23 +113,41 @@ Unsaved screenshot previews and page-only history do not survive that reload.
 Personal skills are blocked by default. To enable selected skills, create a
 private (mode `0600`) `config.json` inside `--state-dir`, for example
 `{"allowed_skills": ["/pr", "/my-review"]}`, and restart the server. Settings >
-Personal skills shows the loaded whitelist. Built-in restrictions still apply;
-skills cannot be queued. See [command policy](docs/commands.md) for the format,
-limits, and security implications.
+Personal skills shows the loaded whitelist. Commands, whitelisted skills, and
+model selection require idle/done and no earlier unconfirmed accepted input;
+exact argument-free `/compact` submits directly without an additional Harken
+confirmation. See [command policy](docs/commands.md)
+for the format, limits, and security implications.
 
 **Coordinated control is not atomic safe concurrent control.** Herdr lacks an
 atomic expected-session/draft guard. Avoid simultaneous terminal typing, pane
 changes, and other controllers while Harken submits. Normal CLI permissions
 still apply; Harken does not automatically approve tools.
 
-The durable journal records request IDs before dispatch. Unconfirmed receipts
-expire after 30 seconds without automatic retry; expiry is not proof of failure
-or success. A server-owned worker can continue resumed queues after the browser
-disconnects when Continue when disconnected is enabled. Queues restart paused.
-Later turns still require the observed working/idle lifecycle, but receipt expiry
-can release the delivery barrier without confirmed receipt. See
-[queue behavior](docs/queue.md). Do not enqueue work you are unwilling to have
-submitted while the client is closed.
+Ordinary prompts and screenshot prompts are forwarded once directly to the same
+CLI even while working/running. The native CLI decides when to process them.
+Harken has no prompt scheduler, queue controls, or native queue inspection,
+cancellation, reordering, or confirmation. Herdr 0.8.0 writes bracketed-paste text
+immediately and schedules Enter 300 ms later, without intentional interruption
+or draft clearing. Harken's 500 ms inline transport spacing reduces
+rapid text/Enter collisions; it is not lossless delivery or a future-turn scheduler. Terminal
+draft/input races remain: avoid concurrent typing and other controllers.
+
+The durable journal records request IDs before dispatch. `accepted`, shown as
+**Sent to CLI**, means transport acknowledgment, not natively enqueued, observed,
+or executed. Ordinary acknowledged receipt uses distinct exact-text transcript
+records assigned in journal order; commands and unknown transport outcomes keep
+first-user-only evidence. Combined or differently recorded inputs can stay unobserved.
+Unconfirmed notifications expire after 30 seconds without replay; expiry is not
+proof of failure or success. An unknown acknowledgment blocks fresh sends for up
+to that window. Duplicate UUIDs never replay, even after restart. Stop requests
+one Escape with identity checks and cooldown, not native queue cancellation.
+
+Legacy SQLite queue/attachment items are preserved intact, paused and inert,
+without automatic resend, migration, or deletion. GET/POST `/api/queue` return
+410 Gone and the native `queue_action` bridge is removed. See
+[CLI-owned handling and migration](docs/queue.md) and
+[delivery reconciliation](docs/reconciliation.md).
 
 ## Voice and images
 
@@ -135,6 +163,9 @@ submitted while the client is closed.
   certificate and optional private QR setup; no automatic network exposure.
 - [Model selection](docs/model-switching.md): configured CLI catalog, not universal
   account/model discovery; requested changes are not automatically confirmed.
+- [Search active conversations](docs/conversation-search.md): keyword/phrase search
+  across current authorized session transcripts, with temporary older-exchange
+  views that do not change retention or trigger read-back.
 - [Keyboard shortcuts and thread ordering](docs/keybindings.md).
 
 Audio, drafts, images, and transcripts can be sensitive. Local inference means
@@ -142,6 +173,11 @@ processing on the server host, not necessarily on the microphone device. Cloud
 transcription sends selected audio/vocabulary to that provider. Read-back never
 silently falls back to a cloud voice. Screenshot files and journal records are
 retained privately; no automatic attachment cleanup is implemented.
+
+The conversation view keeps the **latest 20 prompts and their responses at any
+age**, plus older exchanges active within **24 hours**. This is display/cache
+retention, not transcript or journal deletion. See
+[History Retention](docs/history-retention.md) for bounded-read and reload limits.
 
 ## Validation and security
 

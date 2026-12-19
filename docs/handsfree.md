@@ -11,8 +11,10 @@ No transcript rewriting or additional model service is used.
 
 Utterances append to the selected draft. Review the visible draft before saying
 exactly `submit message` as a separate utterance. That command uses the existing
-Send/Queue readiness safeguards; busy-session queueing requires the configured
-queue capability. Slash commands and markup-leading drafts cannot be voice-sent.
+direct-Send readiness safeguards in development 0.3.0: ordinary text is forwarded
+once to the same CLI, including while working/running. The native CLI owns when
+to process it; there is no Harken scheduler or queue capability. Slash commands,
+whitelisted skills, screenshots, and markup-leading drafts cannot be voice-sent.
 Exactly `discard` clears the draft; exactly `stop listening` turns hands-free off.
 No wake phrase is required. Case, horizontal spacing, and trailing sentence
 punctuation are ignored. No fuzzy matching, embedded commands, or partial
@@ -64,8 +66,17 @@ Browser and native Tauri share capture logic with separate authenticated
 transports; actual Windows microphone/playback remains runtime-unverified.
 No background or iOS reliability guarantee: permissions, audio policies, tab suspension and browser
 speech engines can prevent listening/readback. Use headphones to reduce echo.
-Stopping cancels pending capture/transcription continuations; already submitted
-prompts cannot be recalled. No real microphone, provider or paid call is used by
+Stopping cancels pending capture/transcription continuations, not CLI input.
+`accepted` / **Sent to CLI** is transport acknowledgment, not native enqueue,
+observation, or execution. Acknowledged ordinary receipts use distinct exact-text
+records in journal order; combined input can remain unobserved. Unconfirmed notifications expire
+after 30 seconds without replay, and unknown acknowledgment blocks fresh sends
+for up to that window. Duplicate UUIDs never replay, even after restart. Harken
+cannot inspect, cancel, reorder, or confirm the native CLI queue. Already forwarded
+prompts cannot be recalled; the separate Stop agent action requests one Escape
+with identity checks/cooldown and no native queue cancellation promise. Avoid
+concurrent terminal typing or other controllers. Matching 0.3.x UI/server/native
+components are required; the published 0.2.3 packages remain unchanged. No real microphone, provider or paid call is used by
 the synthetic browser tests.
 
 ## Gateway read-back voice

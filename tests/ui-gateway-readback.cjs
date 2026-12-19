@@ -23,7 +23,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  });
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url());
-  if (url.pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.2.2',protocol_version:1}});
+  if (url.pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
   if (url.pathname === '/api/speech') { speech.push(req.postDataJSON()); return route.fulfill({status:503,json:{error:'gateway down'}}); }
   let data;
   if(url.pathname==='/api/threads')data={send_enabled:true,threads:[{id:'fixture',title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
