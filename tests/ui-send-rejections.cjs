@@ -15,8 +15,8 @@ async function scenario(browser, base, native, mobile) {
   let submission = null;
   function response(url) {
     const endpoint = new URL(url, base).pathname;
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
-    if (endpoint === '/api/threads') return {send_enabled:true,busy_send_enabled:true,attachments_enabled:true,threads:[
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (endpoint === '/api/threads') return {attachments_enabled:true,threads:[
       {id:a,title:'Alpha fixture',project:'/fixture',server:'fixture',cli:'claude',status},
       {id:b,title:'Beta fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}
     ]};
@@ -29,7 +29,7 @@ async function scenario(browser, base, native, mobile) {
   page.on('pageerror', error => errors.push(error.message));
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command, args) => {
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return response(args.path);
       mutations.push(command); throw Error('Unexpected native mutation ' + command);

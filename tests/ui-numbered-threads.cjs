@@ -7,8 +7,8 @@ const fixtures=Array.from({length:24},(_,i)=>({id:'number-'+(i+1),title:'Task '+
 async function scenario(browser,base,native,mac=false){
  const page=await browser.newPage(),errors=[],mutations=[];
  page.on('pageerror',error=>errors.push(error.message));
- const read=url=>{const p=new URL(url,base).pathname;return p==='/api/health'?{status:'ok',server_version:'0.3.0',protocol_version:1}:p==='/api/threads'?{threads:fixtures}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};};
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.3.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(mac=>{if(mac)Object.defineProperty(navigator,'platform',{value:'MacIntel'});window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};},mac);}
+ const read=url=>{const p=new URL(url,base).pathname;return p==='/api/health'?{status:'ok',server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:fixtures}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};};
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(mac=>{if(mac)Object.defineProperty(navigator,'platform',{value:'MacIntel'});window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};},mac);}
  await page.route('**/api/**',route=>{if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}return route.fulfill({json:read(route.request().url())});});
  await page.goto(base+'/#token=fixture');
  if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
@@ -33,9 +33,10 @@ async function scenario(browser,base,native,mac=false){
   await fire(options);assert.equal(await selected(),before);
  }
  await page.locator('#settings-trigger').click();await page.keyboard.press('Control+Shift+Digit4');assert.equal(await selected(),before);
- await page.locator('#show-shortcuts').click();assert.match(await page.locator('#shortcuts-list').textContent(),/10-19/);
+ await page.locator('#settings-tab-shortcuts').click();
+ assert.equal(await page.locator('#keyboard-shortcuts').isVisible(),true);assert.match(await page.locator('#shortcuts-list').textContent(),/10-19/);
  await page.keyboard.press('Control+Shift+Digit5');assert.equal(await selected(),before);
- await page.locator('#shortcuts-close').click();await page.locator('#settings-close').click();
+ await page.locator('#settings-close').click();
  await page.keyboard.press(mac?'Meta+Shift+k':'Control+Shift+k');await page.keyboard.press('Control+Shift+Digit6');assert.equal(await selected(),before);await page.keyboard.press('Escape');
  await page.locator('#model-trigger').click();await page.keyboard.press('Control+Shift+Digit7');assert.equal(await selected(),before);await page.keyboard.press('Escape');
  // Reordering uses current displayed slots, not discovery order or recent usage.

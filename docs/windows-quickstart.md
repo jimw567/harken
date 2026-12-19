@@ -1,8 +1,8 @@
 # Windows Desktop Quick Start
 
-This guide covers development 0.3.0 and distinguishes the unchanged published
-0.2.3 Beta downloads. Development requires matching 0.3.x UI/server/native
-components; a published 0.2.3 installer cannot use a 0.3.x server. Harken connects
+This guide covers development 0.4.0 and distinguishes the unchanged published
+0.2.3 Beta downloads. Development requires matching 0.4.x UI/server/native
+components; a published 0.2.3 installer cannot use a 0.4.x server. Harken connects
 to existing Herdr-hosted coding sessions on a Linux host. The Windows app owns its SSH tunnel; it does not start Herdr, the coding
 agent, or the Harken server. The installer is unsigned. Build success and mocked
 IPC tests are not a claim of fully validated Windows microphone, sleep/reconnect,
@@ -10,21 +10,30 @@ or WebView keyboard behavior.
 
 ## Start the Linux Server
 
-For development 0.3.0, install from this checkout with `python3 -m pip install .`
-and use a matching source-built desktop app (see below). Herdr 0.8.0 supports
-ordinary input while working/running. For the old published 0.2.3 app only,
-install the matching old server wheel into your normal Python environment:
+For development 0.4.0, install from this checkout and use a matching source-built
+desktop app (see below). Herdr 0.8.0 supports ordinary input while working/running:
+
+```sh
+python3 -m pip install .
+harken-server --version
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
+```
+
+Replace the placeholder with a durable, private host-local directory outside
+HOME and temporary cleanup, owned by your account with mode `0700`. Every server
+startup requires this explicit directory and has coordinated sending available;
+there is no read-only server mode. `--discover` authorizes selected-thread access
+to supported sessions for this account. Use `--allow-session SESSION_UUID` instead
+for narrower access, retaining `--state-dir`. Keep the server terminal running
+and protect its printed private URL. Desktop setup needs only the token after
+`#token=`. Restart changes it.
+
+For the old published 0.2.3 app only, install the matching old server wheel into
+your normal Python environment instead:
 
 ```sh
 python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
-harken-server --version
-harken-server --discover
 ```
-
-Read-only is the default. `--discover` authorizes selected-thread reading of
-supported sessions for this account. Use `--allow-session SESSION_UUID` for
-narrower access. Keep the server terminal running and protect its printed private
-URL. Desktop setup needs only the token after `#token=`. Restart changes it.
 
 ## Prepare SSH
 
@@ -43,14 +52,14 @@ VPN may be required. Never paste a private key into Harken or chat.
 Download the unsigned x64 Windows installer from the
 [0.2.3 Beta release](https://github.com/jimw567/harken/releases/tag/v0.2.3), verify
 its published SHA-256, and install it only with a 0.2.x server. Windows may
-display a trust warning. For development 0.3.0, build from source instead; there
-is no published 0.3.0 installer linked here. The following describes the shared
-SSH connection flow; current feature descriptions below apply to 0.3.x.
+display a trust warning. For development 0.4.0, build from source instead; there
+is no published 0.4.0 installer linked here. The following describes the shared
+SSH connection flow; current feature descriptions below apply to 0.4.x.
 
 1. Start Harken and enter the SSH hostname or `user@hostname`.
 2. Paste the current Harken server token and click Connect.
 3. Check Settings > About for client/server versions and protocol compatibility.
-4. Select the intended thread. Read-only access is a good first test.
+4. Select the intended thread and verify its identity before sending.
 
 The SSH hostname is remembered locally. The token is held only in native process
 memory and is discarded on disconnect/exit. No separate Termius or editor-owned
@@ -61,18 +70,13 @@ HTTP/health failures trigger conservative tunnel recovery. An SSH exit can
 require explicit reconnect because authentication, host-key and transport errors
 are not always distinguishable. Recovery does not replay a message.
 
-## Enable Coordinated Sending
+## Coordinated Sending and State
 
-Stop and restart your Linux Harken server with the same durable, private,
-host-local state directory outside HOME and temporary cleanup:
-
-```sh
-harken-server --discover --enable-send --state-dir "/scratch/$USER/harken-state"
-```
-
-Reconnect the app using the new token. The directory must be owner-only (0700).
-It contains sensitive prompts, delivery IDs and screenshot references; preserve
-it across restarts. Losing it loses durable duplicate protection.
+Coordinated sending is available from server startup; no separate enabling step
+or restart is needed. Keep the same required private `--state-dir` across
+restarts. It contains sensitive prompts, delivery IDs and screenshot references;
+losing it loses durable duplicate protection. After any server restart,
+reconnect the app using the new token.
 
 Choose the intended thread and send once. Ordinary text and screenshots forward
 directly to the same CLI even while working/running; the native CLI owns when to
@@ -94,6 +98,18 @@ See [CLI-owned handling and migration](queue.md).
 
 ## Useful Features
 
+- Settings opens a T3-inspired workspace up to 980 x 720 pixels with a section
+  sidebar: General, Appearance, Voice, Session, Connection, Data connectors,
+  Shortcuts, and About. It is not a claim of pixel-exact T3 parity. The phone web
+  layout uses full-screen Settings with horizontally scrollable sections.
+- There is no `+` or More composer menu. Desktop model, image-picker, and
+  hands-free controls stay directly in the composer. On the phone web layout,
+  use Settings > Session for model/image controls and Settings > Voice for
+  hands-free; microphone and Send/Stop stay in the composer.
+- Optional project PR snapshots open from the project-data header button:
+  a right-side desktop panel or dedicated full-screen phone view. Settings >
+  Data connectors holds configuration/help only. Harken only reads externally delivered private-inbox data; see
+  [Project Data Connectors](connectors.md).
 - Paste a copied screenshot into the composer for a preview; Send uploads it as
   a private host file reference. Agent file-reading/vision support still applies.
 - Use dictation or explicitly enable local-provider hands-free mode. Standalone
@@ -104,8 +120,9 @@ See [CLI-owned handling and migration](queue.md).
   alternative. Hold the modifier, cycle, and release to select. Ctrl+K or
   Ctrl+Shift+K opens the searchable numbered switcher.
 - While working with an empty draft, Send becomes Stop agent. With text or a
-  screenshot, use More > Stop agent. It requests one Escape after identity and
-  working-state checks, with a cooldown and no retry; it does not undo work,
+  screenshot, use Settings > Session > Stop agent on any client; your draft and
+  screenshot stay intact. It requests one Escape after identity and working-state
+  checks, with a cooldown and no retry; it does not undo work,
   guarantee cancellation, or promise native queue cancellation.
 - HTTP/HTTPS links without embedded credentials open in the system browser.
 - Supported slash commands and personal skill configuration are documented in

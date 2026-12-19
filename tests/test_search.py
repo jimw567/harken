@@ -65,7 +65,7 @@ class SearchTests(unittest.TestCase):
             def server_close(self):
                 pass
         with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='fixture-auth'), patch('sys.stdout', io.StringIO()):
-            server.serve(4317, allowed or set(), discover_all=discover_all)
+            server.serve(4317, allowed or set(), discover_all=discover_all, state_dir=self.root / 'state')
         return captured['handler']
 
     def request(self, handler, path, authorization='Bearer fixture-auth', host='localhost:4317'):
@@ -112,6 +112,7 @@ class SearchTests(unittest.TestCase):
 
     def test_ignores_meta_tools_internal_and_command_envelopes(self):
         self.add('meta', 'user', 'excluded meta', isMeta=True)
+        self.add('summary', 'user', 'excluded compaction summary', isCompactSummary=True)
         self.add('tool-use', 'assistant', [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'excluded secret'}}])
         self.add('tool-result', 'user', [{'type': 'tool_result', 'content': 'excluded result'}])
         self.add('thinking', 'assistant', [{'type': 'thinking', 'thinking': 'excluded thought'}])
@@ -123,7 +124,10 @@ class SearchTests(unittest.TestCase):
         self.add('caveat', 'user', '<local-command-caveat>excluded caveat</local-command-caveat>')
         self.add('mixed', 'assistant', [{'type': 'tool_use', 'input': {'secret': 'excluded'}}, {'type': 'text', 'text': 'ordinary visible'}])
         self.assertFalse(self.search('excluded')['results'])
-        self.assertEqual([row['message_id'] for row in self.search('ordinary visible')['results']], ['mixed'])
+        result = self.search('ordinary visible')['results'][0]
+        self.assertEqual(result['message_id'], 'mixed')
+        exchange = self.searcher.exchange([self.agent], result['match_token'])
+        self.assertFalse(any('excluded' in message['text'] for message in exchange['messages']))
 
     def test_search_and_exchange_use_clean_display_text_but_raw_digest(self):
         raw = '\x1b[31mcolored\x1b[0m phrase\r\n\tcode\x00'
@@ -195,18 +199,160 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(result['results']), 2)
         self.assertEqual(result['coverage']['skipped_sessions'], 2)
 
-    def test_malformed_duplicate_cycle_or_missing_parent_fails_closed(self):
-        variants = [b'{broken}\n', json.dumps(dict(uuid='bad', parentUuid=[])).encode() + b'\n',
-                    json.dumps(self.rows[0]).encode() + b'\n',
+    def test_malformed_cycle_or_missing_parent_fails_closed(self):
+        variants = [b'{broken}\n', b'[]\n',
+                    json.dumps(dict(uuid='bad', parentUuid=[])).encode() + b'\n',
+                    json.dumps(dict(uuid='', parentUuid='answer')).encode() + b'\n',
+                    json.dumps(dict(type='assistant', message={'content': 'missing identity'})).encode() + b'\n',
                     json.dumps(dict(uuid='cycle', parentUuid='cycle')).encode() + b'\n',
                     json.dumps(dict(uuid='missing', parentUuid='absent')).encode() + b'\n']
+        token = self.token()
         for suffix in variants:
             with self.subTest(suffix=suffix):
                 self.write(suffix=suffix)
-                self.assertFalse(self.search()['results'])
-                self.assertFalse(self.search()['coverage']['complete'])
+                result = self.search()
+                self.assertFalse(result['results'])
+                self.assertFalse(result['coverage']['complete'])
+                self.assertEqual(result['coverage']['skipped_sessions'], 1)
+                self.assert_error(409, self.searcher.exchange, [self.agent], token)
         self.write(suffix=b'{"uuid":')
         self.assertEqual(len(self.search()['results']), 2)
+
+    def test_exact_duplicates_keep_last_unique_leaf_and_token_digest(self):
+        token = self.token()
+        # Parsed identity is independent of JSON whitespace and key order.
+        replay = dict(reversed(list(self.rows[0].items())))
+        duplicate = json.dumps(replay, separators=(',', ':')).encode() + b'\n'
+        answer_duplicate = json.dumps(self.rows[1]).encode() + b'\n'
+        self.write(rows=[self.rows[0], self.rows[0], self.rows[1]],
+                   suffix=answer_duplicate + duplicate)
+        result = self.search()
+        self.assertTrue(result['coverage']['complete'])
+        self.assertEqual([row['message_id'] for row in result['results']], ['prompt', 'answer'])
+        for match_token in (token, result['results'][1]['match_token']):
+            exchange = self.searcher.exchange([self.agent], match_token)
+            self.assertEqual([row['id'] for row in exchange['messages']], ['prompt', 'answer'])
+        # The parsed duplicate identity must not weaken raw-record token checks.
+        changed_first = json.dumps(self.rows[1], separators=(',', ':')).encode() + b'\n'
+        self.write(rows=[self.rows[0]], suffix=changed_first + answer_duplicate + duplicate)
+        self.assert_error(409, self.searcher.exchange, [self.agent], token)
+        # Appending an old branch's exact replay must not select that branch.
+        abandoned = self.add('abandoned', 'assistant', 'needle abandoned')
+        self.add('active', 'assistant', 'needle current', parentUuid='answer')
+        self.write(suffix=json.dumps(abandoned).encode() + b'\n')
+        self.assertEqual([row['message_id'] for row in self.search('needle')['results']], ['active'])
+        self.assertEqual(self.searcher.exchange([self.agent], token)['messages'][-1]['id'], 'active')
+
+    def test_request_blob_metadata_never_poison_or_enter_active_chain(self):
+        self.add('boundary', 'system', '', subtype='compact_boundary', parentUuid=None)
+        self.add('current-prompt', 'user', 'needle current prompt')
+        self.add('current-answer', 'assistant', 'needle current answer')
+        token = self.token('needle current answer')
+        blob = dict(type='api-request-blob', message={'content': 'private request payload secret',
+                                                   'headers': {'Authorization': 'private fixture token'}})
+        self.write(rows=self.rows[:-1] + [blob, self.rows[-1], blob])
+        result = self.search('needle')
+        self.assertTrue(result['coverage']['complete'])
+        self.assertEqual([row['message_id'] for row in result['results']], ['current-prompt', 'current-answer'])
+        self.assertFalse(self.search('private')['results'])
+        exchange = self.searcher.exchange([self.agent], token)
+        self.assertEqual([row['id'] for row in exchange['messages']], ['current-prompt', 'current-answer'])
+        self.assertNotIn('private', json.dumps(exchange))
+        for ambiguous in (dict(blob, type='unknown-record'), dict(blob, parentUuid='current-answer')):
+            with self.subTest(row=ambiguous):
+                self.write(suffix=json.dumps(ambiguous).encode() + b'\n')
+                self.assertFalse(self.search('needle')['coverage']['complete'])
+                self.assert_error(409, self.searcher.exchange, [self.agent], token)
+
+    def test_conflicting_duplicates_fail_closed_without_later_reset(self):
+        token = self.token()
+        original = self.rows[1]
+        variants = [dict(original, message={'content': 'different answer'}),
+                    dict(original, message={'content': '\x1b[31mA full synthetic answer\x1b[0m'}),
+                    dict(original, parentUuid=None), dict(original, type='user'),
+                    dict(original, isMeta=True), dict(original, isSidechain=True),
+                    dict(original, timestamp='2001-01-01T00:00:00Z')]
+        for conflict in variants:
+            with self.subTest(conflict=conflict):
+                self.write(suffix=json.dumps(conflict).encode() + b'\n')
+                result = self.search()
+                self.assertFalse(result['results'])
+                self.assertFalse(result['coverage']['complete'])
+                self.assert_error(409, self.searcher.exchange, [self.agent], token)
+
+    def test_explicit_compaction_root_discards_corrupt_history_and_old_tokens(self):
+        token = self.token()
+        corruptions = [b'{broken}\n', b'[]\n',
+                       json.dumps(dict(uuid='bad', parentUuid=[])).encode() + b'\n',
+                       json.dumps(dict(self.rows[1], message={'content': 'conflicting history'})).encode() + b'\n',
+                       json.dumps(dict(uuid='cycle', parentUuid='cycle')).encode() + b'\n',
+                       json.dumps(dict(uuid='missing', parentUuid='absent')).encode() + b'\n']
+        boundary = dict(uuid='boundary', type='system', subtype='compact_boundary', parentUuid=None)
+        summary = dict(uuid='summary', type='user', parentUuid='boundary', isCompactSummary=True,
+                       message={'content': 'excluded historical summary'})
+        prompt = dict(uuid='current-prompt', type='user', parentUuid='summary', message={'content': 'needle current prompt'})
+        answer = dict(uuid='current-answer', type='assistant', parentUuid='current-prompt', message={'content': 'needle current answer'})
+        current = b''.join(json.dumps(row).encode() + b'\n' for row in (boundary, summary, prompt, answer))
+        for corruption in corruptions:
+            with self.subTest(corruption=corruption):
+                self.write(suffix=corruption + current)
+                result = self.search('needle')
+                self.assertTrue(result['coverage']['complete'])
+                self.assertEqual([row['message_id'] for row in result['results']], ['current-prompt', 'current-answer'])
+                self.assertFalse(self.search('synthetic')['results'])
+                self.assertFalse(self.search('excluded')['results'])
+                exchange = self.searcher.exchange([self.agent], result['results'][1]['match_token'])
+                self.assertEqual([row['id'] for row in exchange['messages']], ['current-prompt', 'current-answer'])
+                self.assert_error(404, self.searcher.exchange, [self.agent], token)
+
+    def test_only_later_explicit_unique_compaction_root_can_clear_corruption(self):
+        boundary = dict(uuid='boundary', type='system', subtype='compact_boundary', parentUuid=None)
+        variants = [dict(boundary, parentUuid='answer'), dict(boundary, type='user'),
+                    dict(boundary, subtype='other'), dict(boundary, isSidechain=True),
+                    {key: value for key, value in boundary.items() if key != 'parentUuid'}]
+        for row in variants:
+            with self.subTest(row=row):
+                self.write(suffix=b'{broken}\n' + json.dumps(row).encode() + b'\n')
+                self.assertFalse(self.search()['coverage']['complete'])
+        self.rows.append(boundary)
+        self.add('current-prompt', 'user', 'needle current prompt')
+        self.add('current-answer', 'assistant', 'needle current answer')
+        token = self.token('needle current answer')
+        variants = [b'{broken}\n', json.dumps(boundary).encode() + b'\n',
+                    json.dumps(dict(boundary, parentUuid='answer')).encode() + b'\n']
+        for suffix in variants:
+            with self.subTest(suffix=suffix):
+                self.write(suffix=b'{broken}\n' + suffix)
+                self.assertFalse(self.search()['coverage']['complete'])
+                self.assert_error(409, self.searcher.exchange, [self.agent], token)
+
+    def test_compaction_reset_uuid_cannot_reuse_malformed_or_sidechain_identity(self):
+        boundary = dict(uuid='boundary', type='system', subtype='compact_boundary', parentUuid=None)
+        variants = [dict(boundary, parentUuid=[]), dict(boundary, isSidechain=True)]
+        for row in variants:
+            with self.subTest(row=row):
+                suffix = b'{broken}\n' + b''.join(json.dumps(item).encode() + b'\n' for item in (row, boundary))
+                self.write(suffix=suffix)
+                result = self.search()
+                self.assertFalse(result['results'])
+                self.assertFalse(result['coverage']['complete'])
+
+    def test_compaction_cannot_restore_old_nodes_or_hide_broken_active_ancestry(self):
+        old = self.rows[0]
+        self.add('boundary', 'system', '', subtype='compact_boundary', parentUuid=None)
+        for parent in ('prompt', 'absent', 'current'):
+            with self.subTest(parent=parent):
+                current = dict(uuid='current', type='assistant', parentUuid=parent, message={'content': 'needle'})
+                self.write(rows=self.rows + [old, current])
+                result = self.search('needle')
+                self.assertFalse(result['results'])
+                self.assertFalse(result['coverage']['complete'])
+        self.add('current', 'assistant', 'needle current')
+        token = self.token('needle')
+        self.write(suffix=json.dumps(old).encode() + b'\n')
+        self.assertFalse(self.search('synthetic')['results'])
+        self.assertEqual([row['message_id'] for row in self.search('needle')['results']], ['current'])
+        self.assertEqual([row['id'] for row in self.searcher.exchange([self.agent], token)['messages']], ['current'])
 
     def test_public_fields_exclude_paths_tools_and_internal_metadata(self):
         result = self.search()

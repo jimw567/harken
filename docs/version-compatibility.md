@@ -1,22 +1,33 @@
 # Version Compatibility
 
-This checkout is development **0.3.0**, a breaking API change. The desktop/native
-client, bundled web UI, and server must all be from the **0.3.x** release line
+This checkout is development **0.4.0**, a breaking API change. The desktop/native
+client, bundled web UI, and server must all be from the **0.4.x** release line
 and report protocol version 1. Patch differences within that line may be
-compatible, for example 0.3.0 and 0.3.1. A 0.2.x component is incompatible with
-0.3.x even though both may report protocol 1. Settings > About shows each
+compatible, for example 0.4.0 and 0.4.1. Components from older release lines are
+incompatible with 0.4.x even if they also report protocol 1. Settings > About shows each
 component's exact identity.
 
 The public **0.2.3** wheel and Windows installer remain old and unmodified. The
 existing [published release](https://github.com/jimw567/harken/releases/tag/v0.2.3)
-and download URLs still refer to 0.2.3, not development 0.3.0. No 0.3.0 release
+and download URLs still refer to 0.2.3, not development 0.4.0. No 0.4.0 release
 asset is implied. To use the development architecture, install/build from the
 current checkout and rebuild the native client; refreshing an old desktop UI
 alone cannot update its compiled bridge.
 
+## Required State and Always-Available Coordinated Sending
+
+Every server startup requires an explicit `--state-dir` pointing to private
+durable host-local storage outside HOME and temporary cleanup, owned by the
+server account with mode `0700`. There is no implicit state directory, separate
+sending switch, or read-only server mode. This startup/API change requires the
+0.4.x release line across UI/server/native components. Reuse the same state
+directory and journal across restarts; losing it loses durable duplicate
+protection. Session authorization, identity checks, client compatibility, and
+durable at-most-once dispatch safeguards remain mandatory.
+
 ## Breaking Queue Removal
 
-Development 0.3.0 forwards ordinary prompts and screenshot references once to the
+Development 0.4.0 forwards ordinary prompts and screenshot references once to the
 same CLI even while working/running. The native CLI owns input handling. The
 Harken scheduler/UI is gone: authenticated GET/POST `/api/queue` return HTTP
 410 Gone, and native `queue_action` is removed. There is no compatibility shim

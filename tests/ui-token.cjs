@@ -19,8 +19,8 @@ async function scenario(browser, base, mobile, missing) {
     if (failure === 'server') return route.fulfill({status:503,json:{error:'Synthetic server unavailable'}});
     if (failure === 'forbidden') return route.fulfill({status:403,json:{error:'Synthetic host forbidden'}});
     if (request.headers().authorization !== 'Bearer ' + current) return route.fulfill({status:401,json:{error:'Authentication required'}});
-    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.3.0',protocol_version:1}
-      : endpoint === '/api/threads' ? {send_enabled:true,queue_enabled:true,threads:[{id:thread,title:'Token fixture',project:'/fixture',cli:'claude',server:'fixture',status:'idle'}]}
+    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.4.0',protocol_version:1}
+      : endpoint === '/api/threads' ? {threads:[{id:thread,title:'Token fixture',project:'/fixture',cli:'claude',server:'fixture',status:'idle'}]}
       : endpoint === '/api/submission' ? {submission:null}
       : endpoint === '/api/dictation/providers' ? {providers:[]}
       : endpoint === '/api/models' ? {options:[]}
@@ -120,6 +120,7 @@ async function scenario(browser, base, mobile, missing) {
   await page.waitForFunction(() => document.getElementById('web-token').value === '');
   assert.equal(await input.inputValue(), '');
   await page.locator('#settings-trigger').click();
+  await page.locator('#settings-tab-connection').click();
   await input.fill(current);
   await page.locator('#web-token-connect').click();
   await page.waitForFunction(expected => sessionStorage.getItem('harken.token') === expected && document.getElementById('connection').textContent.startsWith('Connected'), current);

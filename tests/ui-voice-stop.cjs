@@ -20,8 +20,8 @@ async function scenario(browser,base,native,mobile) {
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[],cancel(){},addEventListener(){}}});
  });
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
-  if(p==='/api/threads')return{send_enabled:true,threads:[{id:thread,title:'Stop fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/threads')return{threads:[{id:thread,title:'Stop fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',local:true,configured:true,has_cost:false,model:'fixture'}]};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/models')return{options:[]};
@@ -29,7 +29,7 @@ async function scenario(browser,base,native,mobile) {
  }
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
    if(command==='connect')return{};
    if(command==='get_json')return read(args.path);
    if(command==='dictation_transcribe'){calls++;await new Promise(resolve=>releaseResponse=resolve);return{provider:'local',model:'fixture',text:'submit message'};}
@@ -50,9 +50,9 @@ async function scenario(browser,base,native,mobile) {
  await page.waitForFunction(()=>dictProviders.length>0&&statusReady.has(selected));
  await page.locator('#prompt').fill('Preserved draft');
  async function start(){
-  if(mobile)await page.locator('#mobile-tools-trigger').click();
+  if(mobile)await page.evaluate(section=>openSettings(section), 'voice');
   await page.locator('#handsfree').click();
-  if(mobile&&await page.locator('#mobile-tools-dialog').isVisible())await page.locator('#mobile-tools-close').click();
+  if(mobile&&await page.locator('#settings-dialog').isVisible())await page.locator('#settings-close').click();
  }
  async function stopped(){
   await page.waitForFunction(()=>!handsfree&&!dictStarting&&!dictRecorder&&!dictPending);
@@ -88,11 +88,11 @@ async function scenario(browser,base,native,mobile) {
  if(native)assert.equal(await page.locator('#dict-record').getAttribute('aria-label'),'Voice stopped; finishing cancellation');
  releaseResponse();releaseResponse=null;
  await stopped();assert.equal(await page.locator('#dict-results section').count(),0);
- // Explicit mode toggle off also works during capture (phone More menu included).
+ // Explicit mode toggle off also works during capture (phone Voice settings included).
  await start();await page.waitForFunction(()=>dictRecorder?.state==='recording');
- if(mobile)await page.locator('#mobile-tools-trigger').click();
+ if(mobile)await page.evaluate(section=>openSettings(section), 'voice');
  await page.locator('#handsfree').click();
- if(mobile&&await page.locator('#mobile-tools-dialog').isVisible())await page.locator('#mobile-tools-close').click();
+ if(mobile&&await page.locator('#settings-dialog').isVisible())await page.locator('#settings-close').click();
  await stopped();assert(await page.evaluate(()=>window.micStops>0));
  assert.equal(calls,1);assert.deepEqual(sends,[]);assert.deepEqual(errors,[]);
  await page.close();console.log('PASS: Stop ends hands-free during recording, permission startup, delayed transcription and mode toggle ('+(native?'native bridge':mobile?'mobile':'browser')+')');

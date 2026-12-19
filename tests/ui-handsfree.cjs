@@ -19,12 +19,12 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){window.spoken.push(u.text);window.utterance=u;}}});
  });
  await page.route('**/api/**',async route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
   if(req.method()==='POST'){
    if(url.pathname==='/api/dictation') data={provider:'local',model:'fixture',text:'VAD synthetic draft'};
    else {assert.equal(url.pathname,'/api/send');const body=req.postDataJSON();sends.push(body);data={submission:{state:'accepted',thread:body.thread,request_id:body.request_id}};}
   }
-  else if(url.pathname==='/api/threads')data={send_enabled:true,busy_send_enabled:true,threads:[{id:'fixture',title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
+  else if(url.pathname==='/api/threads')data={threads:[{id:'fixture',title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
   else if(url.pathname==='/api/dictation/providers')data={providers:[{id:'local',configured:true,local:true,has_cost:false,model:'fixture'}]};
   else if(url.pathname==='/api/submission')data={submission:null};
   else data={messages,notice:'Synthetic'};
@@ -34,7 +34,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  await page.locator('button.thread').filter({hasText:'Voice fixture'}).click();
  await page.waitForFunction(()=>document.querySelector('article'));
  await page.locator('#settings-trigger').click();
- await page.locator('#dictation summary').click();
+ await page.locator('#settings-tab-voice').click();
  await page.locator('#auto-read').check(); await page.locator('#settings-close').click(); await page.evaluate(()=>refresh());
  assert.deepEqual(await page.evaluate(()=>window.spoken),[]);
  messages.push({id:'new',role:'assistant',text:'New answer\n\n```js\nsecretCode()\n```'});

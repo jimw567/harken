@@ -149,6 +149,14 @@ fn route(path: &str) -> Result<(), String> {
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" {
         return Ok(());
     }
+    if let Some(query) = path.strip_prefix("/api/project-prs?") {
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        if fields.len() == 1 && fields[0].0 == "thread" && fields[0].1.len() == 64
+            && fields[0].1.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+            return Ok(());
+        }
+        return Err("Exact live thread required.".into());
+    }
     if let Some(query) = path.strip_prefix("/api/messages?") {
         let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
         let thread = fields.iter().filter(|(key, _)| key == "thread").collect::<Vec<_>>();
@@ -172,7 +180,7 @@ fn route(path: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("Unsupported read-only route.".into())
+    Err("Unsupported GET route.".into())
 }
 async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
@@ -255,10 +263,14 @@ async fn wait_ready(connection: &mut Connection) -> Result<(), String> {
             return Err("SSH exited. Verify hostname, key authentication and existing known_hosts using Windows OpenSSH first.".into());
         }
         match request(connection, "/api/health").await {
-            Ok(value) if value["status"] == "ok" && value["mode"] == "read-only" => {
+            Ok(value) if value["status"] == "ok" => {
                 if let Err(error) = validate_health(&value) {
                     connection.stop();
                     return Err(error);
+                }
+                if value["mode"] != "coordinated" {
+                    connection.stop();
+                    return Err("Harken server does not provide coordinated control. Install matching client/server previews.".into());
                 }
                 return Ok(());
             }
@@ -303,7 +315,7 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
-    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?"))
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?"))
         && error.starts_with("Harken server returned HTTP ")
 }
 #[tauri::command]
@@ -328,8 +340,8 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
     match request(connection, &path).await {
         Ok(value) => Ok(value),
         Err(error) => {
-            // Stale/expired matches, bounded scans and a busy search are normal
-            // application responses, not evidence that the SSH tunnel failed.
+            // Optional search/project views can fail while core session reads
+            // remain healthy. Application HTTP errors do not reset the tunnel.
             if optional_read_error(&path, &error) { return Err(error); }
             connection.stop();
             connection.retry_after = Instant::now() + Duration::from_secs(10);
@@ -695,14 +707,14 @@ mod tests {
     }
     #[test]
     fn preview_versions_require_same_major_minor_and_protocol() {
-        for version in ["0.3.0", "0.3.1", "0.3.99", "0.3.2-rc.1+build.4"] {
+        for version in ["0.4.0", "0.4.1", "0.4.99", "0.4.2-rc.1+build.4"] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_ok(), "{}", version);
         }
-        for version in ["0.2.3", "0.4.0", "1.3.1", "0.1.9", "0.3", "0.3.01", "v0.3.1", "0.3.1junk", "0.3.1\n", "0.3.1-01", "0.3.1+", "0.3.18446744073709551616", ""] {
+        for version in ["0.2.3", "0.3.0", "1.4.1", "0.1.9", "0.4", "0.4.01", "v0.4.1", "0.4.1junk", "0.4.1\n", "0.4.1-01", "0.4.1+", "0.4.18446744073709551616", ""] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_err(), "{}", version);
         }
         for protocol in [serde_json::json!(null), serde_json::json!("1"), serde_json::json!(true), serde_json::json!(2)] {
-            assert!(validate_health(&serde_json::json!({"server_version":"0.3.0", "protocol_version":protocol})).is_err());
+            assert!(validate_health(&serde_json::json!({"server_version":"0.4.0", "protocol_version":protocol})).is_err());
         }
         assert!(validate_health(&serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":1})).is_ok());
         for value in [serde_json::json!({}), serde_json::json!({"server_version":"0.1.0", "protocol_version":1}), serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":2})] {
@@ -738,10 +750,23 @@ mod tests {
         }
     }
     #[test]
-    fn expired_search_is_an_application_error() {
+    fn optional_view_errors_do_not_reset_tunnel() {
+        let path = format!("/api/project-prs?thread={}", "a".repeat(64));
+        assert!(optional_read_error(&path, "Harken server returned HTTP 404 while requesting /api/project-prs."));
+        assert!(optional_read_error(&path, "Harken server returned HTTP 503 while requesting /api/project-prs."));
+        assert!(!optional_read_error(&path, "Harken server rejected the token."));
+        assert!(!optional_read_error(&path, "Harken server unavailable."));
+        assert!(!optional_read_error("/api/threads", "Harken server returned HTTP 503 while requesting /api/threads."));
         assert!(optional_read_error("/api/search/exchange?token=expired", "Harken server returned HTTP 410 while requesting /api/search/exchange."));
         assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server rejected the token."));
-        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server unavailable."));
+    }
+    #[test]
+    fn project_pr_routes_are_exact() {
+        assert!(route(&format!("/api/project-prs?thread={}", "a".repeat(64))).is_ok());
+        for path in ["/api/project-prs", "/api/project-prs?thread=abc", "/api/project-prs?thread=../secret", "/api/project-prs?thread=a&path=x", "/api/project-prs?url=https://example.com"] {
+            assert!(route(path).is_err());
+        }
+        assert!(route(&format!("/api/project-prs?thread={}&thread={}", "a".repeat(64), "a".repeat(64))).is_err());
     }
     #[test]
     fn only_read_routes() {

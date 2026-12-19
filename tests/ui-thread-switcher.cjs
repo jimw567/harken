@@ -23,10 +23,11 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
     const errors=[]; page.on('pageerror',e=>errors.push(e.message));
     let live = [...fixtures];
     await page.route('**/api/**',route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
       assert.equal(route.request().method(),'GET');
       const url = new URL(route.request().url());
       if(url.pathname==='/api/threads') return route.fulfill({json:{threads:live}});
+      if(url.pathname==='/api/submission') return route.fulfill({json:{submission:null}});
       if(url.pathname==='/api/dictation/providers') return route.fulfill({json:{providers:[]}});
       assert.equal(url.pathname,'/api/messages');
       return route.fulfill({json:{messages:[{role:'assistant',text:url.searchParams.get('thread')}],notice:'Fixture'}});
@@ -82,9 +83,9 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
       await desktopPage.addInitScript(({fixtures,mac})=>{
         if(mac) Object.defineProperty(navigator,'platform',{value:'MacIntel'});
         window.__TAURI__={core:{invoke:async(command,args)=>{
-          if(command==='app_info') return {version:'0.3.0',protocol_version:1};
-        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.3.0',protocol_version:1};
-        if(command==='get_json') return args.path==='/api/threads'?{threads:fixtures}:{providers:[],messages:[]};
+          if(command==='app_info') return {version:'0.4.0',protocol_version:1};
+        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};
+        if(command==='get_json') return args.path==='/api/threads'?{threads:fixtures}:args.path.startsWith('/api/submission?')?{submission:null}:{providers:[],messages:[]};
           if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
         }}};
       },{fixtures,mac});

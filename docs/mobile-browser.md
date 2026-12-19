@@ -1,7 +1,7 @@
 # Remote browser access (desktop and mobile)
 
 Harken uses the same browser UI and bearer-token authentication on desktop and
-mobile. Current development 0.3.0 requires matching 0.3.x components; published
+mobile. Current development 0.4.0 requires matching 0.4.x components; published
 0.2.3 packages remain unchanged. See [compatibility](version-compatibility.md).
 Choose either path below; HTTPS is optional, not a replacement for SSH.
 The Harken backend stays on `127.0.0.1:4317` in both cases.
@@ -20,8 +20,14 @@ start a proxy, obtain certificates, change DNS/firewalls, or manage VPN access.
 Start the server on the session host:
 
 ```sh
-harken-server --discover
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 ```
+
+Replace the placeholder with a durable, private host-local directory outside
+HOME and temporary cleanup, owned by your account with mode `0700`. Every server
+startup requires explicit `--state-dir` and has coordinated sending available;
+there is no read-only server mode. Reuse the same directory across restarts to
+preserve sensitive delivery records and durable duplicate protection.
 
 On the computer where the browser runs, keep a local forward open:
 
@@ -74,14 +80,16 @@ certificate resources in this repository.
 ### Start Harken with the exact browser origin
 
 ```sh
-harken-server --discover --public-origin https://harken.example.com:8443
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR --public-origin https://harken.example.com:8443
 ```
 
 The backend still listens only on `127.0.0.1:4317`; `--public-origin` declares
 which HTTPS browser origin is trusted and used in the printed token URL. It
 does not enable TLS or start a network listener. The bearer token is still
-required for every API request. Sending remains disabled unless separately
-opted into with the existing `--enable-send` and `--state-dir` options.
+required for every API request. Coordinated sending is available on every
+server startup; HTTPS does not bypass session, identity, compatibility, or
+delivery checks. The same explicit private durable `--state-dir` is required
+for SSH and HTTPS access.
 
 Only an HTTPS origin is accepted: no trailing slash, path, query, fragment,
 userinfo, wildcard, percent escapes, or whitespace. Hosts are normalized to
@@ -171,14 +179,14 @@ the candidate against `/api/health` on the existing origin only, without URL
 tokens or redirects. A rejected token leaves the saved token untouched. A valid
 token replaces this tab's saved token and reloads the same tab, rechecking
 version compatibility. Saved drafts, selection, and pending request IDs remain;
-no prompt is retried. Development 0.3.0 has no Harken scheduler or queue UI;
+no prompt is retried. Development 0.4.0 has no Harken scheduler or queue UI;
 legacy queue/attachment items remain intact, paused and inert. Local screenshot previews and page-only
 conversation history are lost on reload. The native desktop client continues
 to use its existing SSH connection form.
 
 ## Sanitized browser screenshots
 
-These existing 0.2.3-era images have not been regenerated for development 0.3.0;
+These existing 0.2.3-era images have not been regenerated for development 0.4.0;
 any old queue labels/controls are not current behavior. They use synthetic
 conversation/settings fixtures in desktop or phone-width browser layouts. They contain no real session content or usable
 credentials. They illustrate the UI, not real iPhone Safari, microphone,

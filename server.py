@@ -1,4 +1,4 @@
-"""Harken server: read-only by default, optional coordinated live submission."""
+"""Harken server: authenticated, coordinated control of existing live CLI sessions."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -28,6 +28,9 @@ _dictation_spec.loader.exec_module(dictation)
 _attachment_spec = importlib.util.spec_from_file_location('harken_attachments', ROOT / 'attachments.py')
 attachments = importlib.util.module_from_spec(_attachment_spec)
 _attachment_spec.loader.exec_module(attachments)
+_connector_spec = importlib.util.spec_from_file_location('harken_connectors', ROOT / 'connectors.py')
+connectors = importlib.util.module_from_spec(_connector_spec)
+_connector_spec.loader.exec_module(connectors)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -500,7 +503,8 @@ class ConversationSearch:
                     raise SearchError(409, 'Transcript is not a regular file')
                 if info.st_size > SEARCH_FILE_BYTES or budget['bytes'] + info.st_size > SEARCH_MAX_BYTES:
                     raise SearchError(409, 'Search byte limit reached')
-                nodes, last, remaining, records = {}, None, info.st_size, 0
+                nodes, identities, last, problem = {}, {}, None, None
+                remaining, records = info.st_size, 0
                 while remaining:
                     self.check(budget)
                     if records >= SEARCH_FILE_RECORDS or budget['records'] >= SEARCH_MAX_RECORDS:
@@ -519,13 +523,46 @@ class ConversationSearch:
                     try:
                         row = json.loads(line)
                     except (ValueError, UnicodeError, RecursionError):
-                        raise SearchError(409, 'Transcript contains an unreadable record') from None
-                    if not isinstance(row, dict) or not row.get('uuid') or row.get('isSidechain'):
+                        problem = 'Transcript contains an unreadable record'
                         continue
+                    if not isinstance(row, dict):
+                        problem = 'Transcript contains an unreadable record'
+                        continue
+                    if not row.get('uuid'):
+                        if (row.get('type') == 'api-request-blob'
+                                and 'uuid' not in row and 'parentUuid' not in row):
+                            continue  # Request-log metadata, never a chain node.
+                        if ('uuid' in row or 'parentUuid' in row or 'message' in row
+                                or row.get('type') in ('user', 'assistant', 'system')):
+                            problem = 'Transcript record identity is ambiguous'
+                        continue  # Non-message metadata need not have a UUID.
                     uid, parent = row['uuid'], row.get('parentUuid')
-                    if (not isinstance(uid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', uid)
-                            or (parent is not None and not isinstance(parent, str)) or uid in nodes):
-                        raise SearchError(409, 'Transcript record identity is ambiguous')
+                    if not isinstance(uid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', uid):
+                        problem = 'Transcript record identity is ambiguous'
+                        continue
+                    # Compare every field, including raw message text and flags,
+                    # not just visible text. Keep the first raw-line digest for
+                    # token revalidation even if a replay has different spacing.
+                    try:
+                        identity = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+                    except (ValueError, RecursionError):
+                        problem = 'Transcript contains an unreadable record'
+                        continue
+                    if uid in identities:
+                        if identities[uid] != identity:
+                            problem = 'Transcript record identity is ambiguous'
+                        continue  # A replay cannot move the leaf to an ancestor.
+                    identities[uid] = identity
+                    if parent is not None and not isinstance(parent, str):
+                        problem = 'Transcript record identity is ambiguous'
+                        continue
+                    if row.get('isSidechain'):
+                        continue  # Never select a sidechain leaf or traverse it.
+                    if (row.get('type') == 'system' and row.get('subtype') == 'compact_boundary'
+                            and 'parentUuid' in row and parent is None):
+                        # Only an explicit new root proves all prior ambiguity
+                        # irrelevant. Do not allow later links into its history.
+                        nodes, last, problem = {}, None, None
                     stamp = row.get('timestamp')
                     if (not isinstance(stamp, str) or not re.fullmatch(
                             r'\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})?', stamp)):
@@ -539,6 +576,8 @@ class ConversationSearch:
                 if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
                         or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
                     raise SearchError(409, 'Transcript changed during search')
+            if problem:
+                raise SearchError(409, problem)
             chain, seen = [], set()
             while last is not None:
                 self.check(budget)
@@ -793,22 +832,33 @@ class SubmissionJournal:
             # Polls usually request only the newest send. Assign earlier receipts
             # first, even when their baselines differ, so repeated text cannot
             # consume an older request's record.
-            earlier = db.execute("SELECT * FROM requests WHERE session_key=? AND state='accepted' AND rowid<(SELECT rowid FROM requests WHERE request_id=?) ORDER BY rowid", (row['session_key'], row['request_id'])).fetchall()
+            earlier = db.execute("SELECT * FROM requests WHERE session_key=? AND observed_uuid IS NULL AND state IN ('accepted','discarded') AND rowid<(SELECT rowid FROM requests WHERE request_id=?) ORDER BY rowid", (row['session_key'], row['request_id'])).fetchall()
+            wanted = {json.loads(candidate['payload'])['text'].strip() for candidate in earlier if candidate['state'] == 'accepted'}
+            wanted.add(json.loads(row['payload'])['text'].strip())
             for candidate in earlier:
-                self.reconcile_one(db, candidate)
+                reserve = (candidate['state'] == 'discarded' and candidate['forwarded_at'] > 0
+                           and json.loads(candidate['payload'])['text'].strip() in wanted)
+                if candidate['state'] == 'accepted' or reserve:
+                    self.reconcile_one(db, candidate, reserve_expired=reserve)
         return self.reconcile_one(db, row)
 
-    def reconcile_one(self, db, row):
-        if not row or row['state'] not in ('accepted', 'submitted', 'unknown'):
+    def reconcile_one(self, db, row, *, reserve_expired=False):
+        if not row or (row['state'] not in ('accepted', 'submitted', 'unknown') and not reserve_expired):
             return row
-        if row['state'] == 'accepted':
-            # Expiry does not cancel native input. An older identical forward
-            # without a receipt can still own the next matching transcript turn,
-            # including when its baseline was unavailable or its notice expired.
-            unresolved = db.execute("SELECT payload FROM requests WHERE session_key=? AND observed_uuid IS NULL AND state!='rejected' AND rowid<(SELECT rowid FROM requests WHERE request_id=?)", (row['session_key'], row['request_id'])).fetchall()
+        acknowledged = row['state'] == 'accepted' or reserve_expired
+        reservations = []
+        if acknowledged:
+            # Expired acknowledged forwards still own their delayed records.
+            # Without an older baseline, reserve one matching record after this
+            # baseline rather than making every later identical send unprovable.
+            unresolved = db.execute("SELECT * FROM requests WHERE session_key=? AND observed_uuid IS NULL AND state!='rejected' AND rowid<(SELECT rowid FROM requests WHERE request_id=?) ORDER BY rowid", (row['session_key'], row['request_id'])).fetchall()
             text = json.loads(row['payload'])['text'].strip()
-            if any(json.loads(candidate['payload'])['text'].strip() == text for candidate in unresolved):
-                return row
+            for candidate in unresolved:
+                if json.loads(candidate['payload'])['text'].strip() != text:
+                    continue
+                if candidate['state'] != 'discarded' or candidate['forwarded_at'] <= 0:
+                    return row  # Unknown transport must never gain receipt evidence.
+                reservations.append(candidate)
         if not row['source']:
             return row  # First-turn transcript did not exist; timeout clears uncertainty.
         try:
@@ -830,7 +880,7 @@ class SubmissionJournal:
                     if item.get('sessionId', row['session_key']) != row['session_key']:
                         return row
                     if item.get('uuid') and db.execute('SELECT 1 FROM requests WHERE session_key=? AND observed_uuid=? AND request_id!=?', (row['session_key'], item['uuid'], row['request_id'])).fetchone():
-                        if row['state'] == 'accepted':
+                        if acknowledged:
                             continue
                         return row
                     content = (item.get('message') or {}).get('content')
@@ -853,16 +903,23 @@ class SubmissionJournal:
                     # Acknowledged forwards may trail other native buffered
                     # input. Unknown dispatches and commands keep first-turn-only
                     # matching; they must not gain stronger receipt evidence.
-                    if row['state'] == 'accepted' and content.lstrip().startswith(('<local-command-', '<system-reminder>', '<task-notification>')):
+                    if acknowledged and content.lstrip().startswith(('<local-command-', '<system-reminder>', '<task-notification>')):
                         continue
                     payload = json.loads(row['payload'])
                     matches = command_envelope(content, payload['text'], allowed_skills=self.allowed_skills)
                     if payload['text'] not in ENVELOPE_ONLY_COMMANDS:
                         matches = matches or content.strip() == payload['text'].strip()
                     if matches and item.get('uuid'):
-                        db.execute("UPDATE requests SET state='observed', detail='Exact user text observed; not proof of completion', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
+                        if reservations:
+                            owner = reservations.pop(0)
+                            db.execute("UPDATE requests SET observed_uuid=? WHERE request_id=? AND observed_uuid IS NULL", (item['uuid'], owner['request_id']))
+                            continue  # Reserve for expired input, never revive it.
+                        if reserve_expired:
+                            db.execute('UPDATE requests SET observed_uuid=? WHERE request_id=?', (item['uuid'], row['request_id']))
+                        else:
+                            db.execute("UPDATE requests SET state='observed', detail='Exact user text observed; not proof of completion', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
                         return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
-                    if row['state'] != 'accepted':
+                    if not acknowledged:
                         return row
         except OSError:
             pass
@@ -1200,7 +1257,9 @@ def save_qr_svg(url, module, destination):
             os.unlink(temporary)
 
 
-def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, public=None, qr=False, qr_file=None):
+def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False, qr_file=None, connectors_config=None):
+    if not state_dir:
+        raise ValueError('An explicit private state directory is required')
     if public is not None:
         public = public_origin(public)
     qr_module = None
@@ -1209,11 +1268,10 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
             import qrcode as qr_module
         except ImportError as exc:
             raise ValueError('--qr requires the optional harken-server[qr] extra') from exc
-    journal = SubmissionJournal(state_dir) if enable_send else None
+    project_prs = connectors.ProjectPRs(connectors_config)
+    journal = SubmissionJournal(state_dir)
     def live_agents():
-        agents = discover()
-        if journal:
-            agents = journal.bind_discovered(agents)
+        agents = journal.bind_discovered(discover())
         return [a for a in agents if discover_all or a['session'] in allowed or any(
             hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
             for sid in allowed)]
@@ -1276,7 +1334,7 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                     return self.reply(400, {'error': 'Invalid dictation payload (10 MiB audio; vocabulary 1000 bytes / 80 words)'})
                 except (dictation.Unavailable, OSError):
                     return self.reply(503, {'error': 'Transcription unavailable; check host configuration or provider status. No automatic retry.'})
-            if self.path == '/api/attachments' and journal:
+            if self.path == '/api/attachments':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
                     if not 0 < length <= attachments.MAX_BODY or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
@@ -1291,8 +1349,8 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                     return self.reply(503, {'error': 'Screenshot storage unavailable; nothing sent'})
             if self.path == '/api/queue':
                 return self.reply(410, {'error': 'Harken queue retired. Send directly to the CLI; legacy items are retained but never dispatched.'})
-            if self.path not in ('/api/send', '/api/reconcile', '/api/model', '/api/interrupt') or not journal:
-                return self.reply(403, {'error': 'Sending disabled'})
+            if self.path not in ('/api/send', '/api/reconcile', '/api/model', '/api/interrupt'):
+                return self.reply(404, {'error': 'Unknown endpoint'})
             try:
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 < length <= 200000 or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
@@ -1324,7 +1382,7 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                 if parsed.path == '/api/dictation/providers' and not parsed.query:
                     return self.reply(200, dictation.providers())
                 if parsed.path == '/api/health':
-                    return self.reply(200, {'status': 'ok', 'mode': 'read-only', 'server_version': '0.3.0', 'protocol_version': 1, 'capabilities': {'send_enabled': bool(journal), 'submission_mode': 'coordinated' if journal else 'disabled'}})
+                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1})
                 try:
                     agents = live_agents()
                     if parsed.path in ('/api/search', '/api/search/exchange'):
@@ -1345,8 +1403,24 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                             return self.reply(200, result)
                         except SearchError as exc:
                             return self.reply(exc.status, {'error': exc.detail})
+                    if parsed.path == '/api/project-prs':
+                        try:
+                            query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+                            if set(query) != {'thread'} or len(query['thread']) != 1 or not re.fullmatch(r'[a-f0-9]{64}', query['thread'][0]):
+                                raise ValueError()
+                        except ValueError:
+                            return self.reply(400, {'error': 'Exact thread required'})
+                        agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
+                        if not agent:
+                            return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        result = project_prs.read(agent.get('project'))
+                        # Do not return project data after the selected identity
+                        # vanished or changed while a snapshot was read.
+                        if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
+                            return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        return self.reply(200, result)
                     if parsed.path == '/api/threads':
-                        return self.reply(200, {'send_enabled': bool(journal), 'busy_send_enabled': bool(journal), 'interrupt_enabled': bool(journal), 'attachments_enabled': bool(journal) and attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills) if journal else [], 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in agents]})
+                        return self.reply(200, {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills), 'project_prs_enabled': project_prs.enabled, 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in agents]})
                     if parsed.path == '/api/models':
                         query = parse_qs(parsed.query)
                         if set(query) != {'thread'} or len(query['thread']) != 1:
@@ -1357,14 +1431,14 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                         return self.reply(200, model_catalog(agent))
                     if parsed.path == '/api/reconciliation':
                         query = parse_qs(parsed.query)
-                        if set(query) != {'thread'} or len(query['thread']) != 1 or not journal:
+                        if set(query) != {'thread'} or len(query['thread']) != 1:
                             raise ValueError('Exact thread required')
                         return self.reply(200, {'evidence': journal.reconciliation_evidence(query['thread'][0], agents)})
                     if parsed.path == '/api/submission':
                         key = parse_qs(parsed.query).get('thread', [''])[0]
                         if not any(a['id'] == key for a in agents):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
-                        return self.reply(200, {'send_enabled': bool(journal), 'submission': journal.status(key, next(a['session'] for a in agents if a['id'] == key)) if journal else None, 'context_clear': journal.context_clear_status(key) if journal else None})
+                        return self.reply(200, {'submission': journal.status(key, next(a['session'] for a in agents if a['id'] == key)), 'context_clear': journal.context_clear_status(key)})
                     if parsed.path == '/api/messages':
                         query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
                         if (set(query) - {'thread', 'revision'} or 'thread' not in query
@@ -1428,7 +1502,7 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
         print('Private QR image saved to: ' + str(qr_file), flush=True)
     elif qr_module:
         terminal_qr(private_url, qr_module)
-    print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + (' Coordinated sending enabled: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.' if journal else ' Sending is disabled.'), flush=True)
+    print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + ' Coordinated control: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1439,23 +1513,22 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', action='version', version='harken-server 0.3.0')
+    parser.add_argument('--version', action='version', version='harken-server 0.4.0')
     parser.add_argument('--port', type=int, default=4317)
     parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; Harken server remains on loopback')
     access = parser.add_mutually_exclusive_group(required=True)
     access.add_argument('--allow-session', action='append', default=[], help='Exact Claude session UUID; repeat to allow more')
     access.add_argument('--discover', action='store_true', help='Authorize discovery and selected-thread reading for this user\'s live Herdr Claude sessions')
-    parser.add_argument('--enable-send', action='store_true', help='Opt into coordinated live submission (not fully safe)')
-    parser.add_argument('--state-dir', help='Durable private directory outside HOME; required for sending; optional config.json sets allowed_skills')
+    parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for the submission journal; optional config.json sets allowed_skills')
+    parser.add_argument('--connectors-config', help='Private 0600 JSON with Harken inbox and project mappings; reads externally landed PR snapshots only')
     parser.add_argument('--qr', action='store_true', help='Print a private URL QR (localhost for SSH forwarding, or --public-origin; requires qr extra)')
     parser.add_argument('--qr-file', help='Save/replace a private QR SVG at an absolute path outside HOME, instead of terminal QR')
     args = parser.parse_args()
-    if args.enable_send and not args.state_dir:
-        parser.error('--enable-send requires --state-dir on durable storage outside HOME')
     if any(not re.fullmatch(r'[a-f0-9-]{36}', s) for s in args.allow_session):
         parser.error('Invalid session UUID')
     try:
-        serve(args.port, set(args.allow_session), args.discover, args.enable_send, args.state_dir, args.public_origin, args.qr, args.qr_file)
+        serve(args.port, set(args.allow_session), args.discover, state_dir=args.state_dir,
+              public=args.public_origin, qr=args.qr, qr_file=args.qr_file, connectors_config=args.connectors_config)
     except ValueError as exc:
         parser.error(str(exc))
 

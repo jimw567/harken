@@ -29,14 +29,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       };
     });
     await page.route('**/api/**',async route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
       const req=route.request(), url=new URL(req.url());let data;
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
         if(delayResponse) await new Promise(resolve=>releaseResponse=resolve);
         data={provider:p.provider,model:'fixture',context:p.context,text:p.context?'Hints transcript':'Raw transcript'};
       } else if(url.pathname==='/api/dictation/providers') data={providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
-      else if(url.pathname==='/api/threads') data={send_enabled:true,threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+      else if(url.pathname==='/api/threads') data={threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       else if(url.pathname==='/api/submission') data={submission:null};
       else data={messages:[],notice:'Synthetic'};
       await route.fulfill({json:data});
@@ -44,10 +44,10 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     const native = process.env.HARKEN_TEST_NATIVE === '1';
     if (native) {
       await page.route('**/api/**', route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}}); throw new Error('Native voice must not use frontend HTTP: ' + route.request().url()); });
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}}); throw new Error('Native voice must not use frontend HTTP: ' + route.request().url()); });
       await page.exposeFunction('nativeFixture', async (command, args) => {
-        if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
-        if (command === 'get_json' && args.path === '/api/health') return {server_version:'0.3.0',protocol_version:1};
+        if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+        if (command === 'get_json' && args.path === '/api/health') return {server_version:'0.4.0',protocol_version:1};
         if (command === 'connect' || command === 'disconnect') return null;
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
@@ -56,7 +56,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         }
         assert.equal(command, 'get_json');
         if (args.path === '/api/dictation/providers') return {providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'deepgram',model:'fixture',configured:true}]};
-        if (args.path === '/api/threads') return {send_enabled:true,threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+        if (args.path === '/api/threads') return {threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
         if (args.path.startsWith('/api/submission')) return {submission:null};
         return {messages:[],notice:'Synthetic',items:[]};
       });
@@ -75,7 +75,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     }
     await page.locator('button.thread').filter({hasText:'Dictation fixture'}).click();
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
-    await page.locator('#dictation').evaluate(el=>el.open=true);
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#settings-close').click();
     await page.locator('#dict-record').click();
     assert.equal(calls.length,0);
@@ -92,6 +92,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.locator('#dict-results').evaluate(e=>e.replaceChildren());
     calls.length=0;
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
+    await page.locator('#settings-tab-voice').click();
     assert(!(await page.locator('#dict-compare').isDisabled()));
     assert.equal(await page.locator('#dict-provider').inputValue(),'local');
     assert((await page.locator('#dict-compare').textContent()).includes('local runs'));
@@ -131,6 +132,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     assert.equal(calls.length,4);
     await page.evaluate(()=>{ selected='a'.repeat(64); });
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#dict-delete').click();
     await page.locator('#settings-close').click();
     await page.keyboard.press('Control+Shift+D');
@@ -142,7 +144,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.keyboard.press('Control+Shift+D');
     while(!releaseResponse) await new Promise(resolve=>setTimeout(resolve,10));
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
-    await page.locator('#dictation').evaluate(el=>el.open=true);
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#dict-delete').click();
     releaseResponse();
     await page.waitForTimeout(100);

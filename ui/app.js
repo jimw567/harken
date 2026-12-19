@@ -22,11 +22,11 @@ document.querySelector('.composer-actions').prepend(document.querySelector('.pic
 $('settings-trigger').innerHTML = controlIcon('settings');
 $('settings-trigger').setAttribute('aria-label', 'Settings'); $('settings-trigger').title = 'Settings';
 const settingsDialog = $('settings-dialog');
-const shortcutsButton = document.createElement('button'); shortcutsButton.id = 'show-shortcuts'; shortcutsButton.type = 'button'; shortcutsButton.textContent = 'Keyboard shortcuts';
-const shortcutsDialog = document.createElement('dialog'); shortcutsDialog.id = 'shortcuts-dialog'; shortcutsDialog.setAttribute('aria-labelledby', 'shortcuts-title');
-shortcutsDialog.innerHTML = '<div class="settings-header"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button type="button" id="shortcuts-close" aria-label="Close keyboard shortcuts" autofocus>Close</button></div><div class="settings-body"><p>Mod = Ctrl on Windows/Linux, Cmd on Mac.</p><table><thead><tr><th>Action</th><th>Shortcut</th></tr></thead><tbody id="shortcuts-list"></tbody></table><p>Chrome may reserve Mod+1..9 for browser tabs; use Alt+1..9. Mod+K is desktop-only. Ctrl+Tab switches recent threads in desktop; browsers reserve it for browser tabs. Use Alt+Q in either client. Hold Ctrl/Alt to cycle, Shift reverses, release to switch, Escape cancels.</p><h3>Hands-free voice commands</h3><p>Exact standalone utterances: "submit message", "discard", "stop listening". Voice commands require hands-free mode. Escape stops listening, not the coding agent.</p></div>';
-document.body.append(shortcutsDialog);
+const shortcutsSection = document.createElement('section'); shortcutsSection.id = 'keyboard-shortcuts';
+shortcutsSection.innerHTML = '<p>Mod = Ctrl on Windows/Linux, Cmd on Mac.</p><table><thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th></tr></thead><tbody id="shortcuts-list"></tbody></table><p>Chrome may reserve Mod+1..9 for browser tabs; use Alt+1..9. Mod+K is desktop-only. Ctrl+Tab switches recent threads in desktop; browsers reserve it for browser tabs. Use Alt+Q in either client. Hold Ctrl/Alt to cycle, Shift reverses, release to switch, Escape cancels.</p><h3>Hands-free voice commands</h3><p>Exact standalone utterances: "submit message", "discard", "stop listening". Voice commands require hands-free mode. Escape stops listening, not the coding agent.</p>';
 const shortcutRows = [
+  ['Open Settings', 'Mod+,'],
+  ['Toggle data connectors panel (desktop)', 'Mod+Alt+B'],
   ['Search active conversations', 'Mod+Shift+F'],
   ['Thread switcher', 'Mod+Shift+K'], ['Thread switcher (desktop)', 'Mod+K'],
   ['Thread switcher selection', 'Type a number or search, Up/Down, Enter'],
@@ -49,29 +49,36 @@ const shortcutRows = [
 for (const [action, keys] of shortcutRows) {
   const row = document.createElement('tr');
   for (const value of [action, keys]) { const cell = document.createElement('td'); cell.textContent = value; row.append(cell); }
-  shortcutsDialog.querySelector('tbody').append(row);
+  shortcutsSection.querySelector('tbody').append(row);
 }
-document.querySelector('.settings-body').prepend(shortcutsButton);
-shortcutsButton.onclick = () => shortcutsDialog.showModal();
-$('shortcuts-close').onclick = () => shortcutsDialog.close();
-shortcutsDialog.addEventListener('close', () => shortcutsButton.focus());
-shortcutsDialog.addEventListener('click', event => {
-  if (event.target !== shortcutsDialog) return;
-  const rect = shortcutsDialog.getBoundingClientRect();
-  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) shortcutsDialog.close();
-});
-let settingsReturnFocus = null;
-function openSettings() {
+let settingsSection = 'general';
+const settingsPanels = new Map();
+function selectSettingsSection(section) {
+  if (!settingsPanels.has(section)) section = 'general';
+  settingsSection = section;
+  for (const [key, panel] of settingsPanels) {
+    panel.hidden = key !== section;
+    const tab = $('settings-tab-' + key);
+    tab.setAttribute('aria-selected', String(key === section)); tab.tabIndex = key === section ? 0 : -1;
+  }
+  const heading = $('settings-section-title');
+  if (heading) heading.textContent = $('settings-tab-' + section)?.textContent || 'Settings';
+  const content = $('settings-content'); if (content) content.scrollTop = 0;
+}
+function openSettings(section = 'general') {
+  if (typeof section !== 'string') section = 'general';
+  selectSettingsSection(section);
   if (settingsDialog.open) return;
-  settingsReturnFocus = document.activeElement;
   settingsDialog.showModal();
+  $('settings-tab-' + settingsSection)?.focus({preventScroll:true});
   $('settings-trigger').setAttribute('aria-expanded', 'true');
 }
 $('settings-trigger').onclick = openSettings;
 $('settings-close').onclick = () => settingsDialog.close();
 settingsDialog.addEventListener('close', () => {
   $('settings-trigger').setAttribute('aria-expanded', 'false');
-  if (settingsReturnFocus?.isConnected) settingsReturnFocus.focus();
+  const prompt = $('prompt');
+  if (!prompt.disabled && !document.querySelector('dialog[open]')) prompt.focus({preventScroll:true});
 });
 settingsDialog.addEventListener('click', event => {
   if (event.target !== settingsDialog) return;
@@ -86,7 +93,7 @@ const invoke = (command, args) => {
 let desktopConnected = false, connectedTarget = '';
 let connectionGeneration = 0;
 // Release identity of these bundled UI assets; checked against package metadata in tests.
-const UI_VERSION = '0.3.0', PROTOCOL_VERSION = 1;
+const UI_VERSION = '0.4.0', PROTOCOL_VERSION = 1;
 $('release-label').textContent = `Beta v${UI_VERSION}`;
 // Strict SemVer, including valid optional prerelease/build identifiers. Compare
 // canonical decimal components as strings to avoid numeric precision loss.
@@ -167,7 +174,7 @@ if (!desktop) {
   settingsDialog.addEventListener('close', () => { $('web-token').value = ''; });
 }
 function openTokenSettings() {
-  openSettings();
+  openSettings('connection');
   $('web-token').focus();
 }
 function offerTokenUpdate() {
@@ -186,6 +193,7 @@ async function updateBrowserToken(event) {
   if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) {
     status.textContent = 'Wait for the current action to finish before updating the token. Nothing retried.'; return;
   }
+  closeProjectPrs();
   browserTokenUpdating = true; $('web-token-connect').disabled = true;
   stopHandsfree(); stopSpeech(false); composer();
   status.textContent = 'Checking token with the current server...';
@@ -208,7 +216,24 @@ async function updateBrowserToken(event) {
   }
 }
 let threads = [], selected = null, previous = '', busy = false;
+let projectPrsEnabled = false;
 try { selected = localStorage.getItem('harken.selectedThread') || null; } catch {}
+// Focus once after restoring a live selected thread, never on periodic polls.
+// Any interaction while loading cancels this convenience instead of stealing
+// focus back from a search field, Settings, or another control.
+let initialComposerFocus = Boolean(selected) && matchMedia('(min-width:651px) and (pointer:fine)').matches;
+for (const type of ['pointerdown', 'keydown', 'focusin']) {
+  document.addEventListener(type, () => { initialComposerFocus = false; }, {capture:true, once:true});
+}
+function focusRestoredComposer() {
+  if (!initialComposerFocus) return;
+  initialComposerFocus = false;
+  const prompt = $('prompt'), active = document.activeElement;
+  if (selected && !prompt.disabled && !document.querySelector('dialog[open]') && $('model-popup').hidden
+      && (!active || active === document.body || active === document.documentElement || active === prompt)) {
+    prompt.focus({preventScroll:true});
+  }
+}
 function displayText(text) {
   // Presentation only. Never use this to authorize sends or match receipts.
   // Scan once, dropping terminal sequences and unfinished streaming tails.
@@ -287,6 +312,20 @@ function displayTranscriptMessages(messages) {
   }
   return displayed;
 }
+function externalLink(link, href, onError = error => { $('notice').textContent = String(error.message || error); }) {
+  let parsed;
+  try { parsed = new URL(href); } catch {}
+  if (!/^https?:\/\//i.test(href) || !parsed || parsed.username || parsed.password) { link.removeAttribute('href'); return; }
+  link.href = parsed.href;
+  if (desktop) {
+    link.title = 'Open in your browser';
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      invoke('open_external', {url:parsed.href}).catch(onError);
+    });
+    link.addEventListener('auxclick', event => { event.preventDefault(); });
+  } else { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+}
 function renderMarkdown(source) {
   source = displayText(source);
   const renderer = new marked.Renderer();
@@ -302,18 +341,7 @@ function renderMarkdown(source) {
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) walker.currentNode.textContent = displayText(walker.currentNode.textContent);
   for (const link of fragment.querySelectorAll('a')) {
-    const href = link.getAttribute('href') || '';
-    let parsed;
-    try { parsed = new URL(href); } catch {}
-    if (!/^https?:\/\//i.test(href) || !parsed || parsed.username || parsed.password) link.removeAttribute('href');
-    else if (desktop) {
-      link.title = 'Open in your browser';
-      link.addEventListener('click', event => {
-        event.preventDefault();
-        invoke('open_external', {url:parsed.href}).catch(error => { $('notice').textContent = String(error.message || error); });
-      });
-      link.addEventListener('auxclick', event => { event.preventDefault(); });
-    } else { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+    externalLink(link, link.getAttribute('href') || '');
   }
   for (const pre of fragment.querySelectorAll('pre')) {
     const wrapper = document.createElement('div'); wrapper.className = 'code-block';
@@ -357,6 +385,7 @@ $('notice').setAttribute('role', 'status');
 function setConnectionStatus(text, state = 'disconnected') {
   $('connection').textContent = text;
   $('connection').dataset.state = state;
+  if (state !== 'connected') closeProjectPrs();
 }
 function showConnectionNotice(state, text) {
   $('notice').dataset.connection = state;
@@ -397,7 +426,7 @@ function updateActivity() {
   if (activityNode.parentElement !== $('messages')) $('messages').append(activityNode);
 }
 setInterval(updateActivity, 1000);
-let sendEnabled = false, busySendEnabled = false, sending = false;
+let connectionReady = false, sending = false;
 const drafts = new Map(), submissions = new Map(), statusReady = new Set();
 const screenshotDrafts = new Map();
 let attachmentsEnabled = false, uploadingScreenshot = false;
@@ -419,7 +448,7 @@ function renderScreenshot() {
   screenshotStrip.append(img, label, remove);
 }
 function addScreenshot(file) {
-  if (!selected || !attachmentsEnabled || sending || uploadingScreenshot) { $('notice').textContent = 'Screenshot upload unavailable. Enable sending and install Pillow on the Harken server.'; return; }
+  if (!selected || !attachmentsEnabled || sending || uploadingScreenshot) { $('notice').textContent = 'Screenshot upload unavailable. Check the connection and install Pillow on the Harken server.'; return; }
   if (!['image/png', 'image/jpeg'].includes(file.type) || !file.size || file.size > 5 * 1024 * 1024) { $('notice').textContent = 'Use one PNG/JPEG up to 5 MiB (16 megapixels maximum).'; return; }
   if (screenshotDrafts.has(selected)) { $('notice').textContent = 'One screenshot per prompt. Remove the existing image first.'; return; }
   screenshotDrafts.set(selected, {file, url:URL.createObjectURL(file), upload_id:crypto.randomUUID()}); composer();
@@ -449,6 +478,325 @@ async function prepareScreenshot(id, generation, text) {
   return [shot.attachment_id];
 }
 const scope = () => desktop ? connectedTarget : location.host;
+// Optional read-only snapshots have their own lifecycle, never the send/poll path.
+const projectPrsWide = matchMedia('(min-width:901px)');
+const projectPrsToggle = document.createElement('button');
+projectPrsToggle.id = 'project-prs-toggle'; projectPrsToggle.type = 'button'; projectPrsToggle.hidden = true;
+projectPrsToggle.setAttribute('aria-label', 'Toggle data connectors'); projectPrsToggle.title = 'Data connectors';
+projectPrsToggle.setAttribute('aria-controls', 'project-prs-panel'); projectPrsToggle.setAttribute('aria-expanded', 'false');
+projectPrsToggle.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>';
+$('settings-trigger').before(projectPrsToggle);
+const projectPrsDialog = document.createElement('dialog'); projectPrsDialog.id = 'project-prs-dialog'; projectPrsDialog.setAttribute('aria-labelledby', 'project-prs-title');
+projectPrsDialog.innerHTML = '<div class="settings-header"><div class="project-prs-heading"><h2 id="project-prs-title">Project PRs</h2><span id="project-prs-project"></span></div><button id="project-prs-close" type="button" aria-label="Close Project PRs" autofocus>Close</button></div><div class="project-prs-body"><div id="project-prs-summary"><span id="project-prs-count"></span><span id="project-prs-repo"></span><span id="project-prs-freshness"></span></div><p id="project-prs-status" role="status"></p><div id="project-prs-table-scroll" tabindex="0" role="region" aria-label="Project pull requests table"><table id="project-prs-table"><thead><tr><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Base</th><th scope="col">State</th><th scope="col">Review</th><th scope="col">My Review</th><th scope="col">CI</th><th scope="col">Created</th><th scope="col">Updated</th><th scope="col" class="project-pr-actions">Actions</th></tr></thead><tbody id="project-prs-items"></tbody></table></div><button id="project-prs-refresh" type="button">Refresh snapshot</button></div>';
+document.body.append(projectPrsDialog);
+const projectPrsDock = document.createElement('section'); projectPrsDock.id = 'project-prs-panel'; projectPrsDock.hidden = true;
+projectPrsDock.setAttribute('role','complementary'); projectPrsDock.setAttribute('aria-labelledby','project-prs-title');
+document.body.append(projectPrsDock);
+const projectPrsResize = document.createElement('div'); projectPrsResize.id = 'project-prs-resize'; projectPrsResize.tabIndex = 0; projectPrsResize.hidden = true;
+projectPrsResize.setAttribute('role','separator'); projectPrsResize.setAttribute('aria-orientation','vertical'); projectPrsResize.setAttribute('aria-label','Resize data connectors panel'); projectPrsResize.setAttribute('aria-controls','project-prs-panel');
+projectPrsResize.title = 'Drag to resize; Left/Right to adjust; Home to reset'; document.body.append(projectPrsResize);
+let preferredProjectPrsWidth = 560, projectPrsResizing = false;
+try {
+  const stored = localStorage.getItem('harken.projectPrsWidth'), width = stored === null ? NaN : Number(stored);
+  if (Number.isFinite(width) && width >= 320 && width <= 1600) preferredProjectPrsWidth = width;
+} catch {}
+function setProjectPrsWidth(value, persist = true) {
+  const sidebarWidth = document.querySelector('body > aside')?.getBoundingClientRect().width || 0;
+  const max = Math.max(320, Math.min(1600, innerWidth - sidebarWidth - 325));
+  const width = Math.round(Math.max(320, Math.min(max, Number.isFinite(value) ? value : 560)));
+  document.body.style.setProperty('--project-prs-width', width + 'px');
+  projectPrsResize.setAttribute('aria-valuemin','320'); projectPrsResize.setAttribute('aria-valuemax',String(Math.floor(max))); projectPrsResize.setAttribute('aria-valuenow',String(width));
+  if (persist) { preferredProjectPrsWidth = width; try { localStorage.setItem('harken.projectPrsWidth',String(width)); } catch {} }
+}
+function endProjectPrsResize() { projectPrsResizing = false; document.body.classList.remove('resizing-project-prs'); }
+projectPrsResize.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !projectPrsSideOpen) return;
+  projectPrsResizing = true; projectPrsResize.setPointerCapture(event.pointerId); document.body.classList.add('resizing-project-prs'); event.preventDefault();
+});
+projectPrsResize.addEventListener('pointermove', event => { if (projectPrsResizing) setProjectPrsWidth(innerWidth - event.clientX); });
+for (const event of ['pointerup','pointercancel','lostpointercapture']) projectPrsResize.addEventListener(event,endProjectPrsResize);
+projectPrsResize.addEventListener('dblclick', () => setProjectPrsWidth(560));
+projectPrsResize.addEventListener('keydown', event => {
+  if (!['ArrowLeft','ArrowRight','Home'].includes(event.key)) return;
+  event.preventDefault(); setProjectPrsWidth(event.key === 'Home' ? 560 : Number(projectPrsResize.getAttribute('aria-valuenow')) + (event.key === 'ArrowLeft' ? 20 : -20));
+});
+window.addEventListener('resize', () => setProjectPrsWidth(preferredProjectPrsWidth,false));
+let projectPrsSideOpen = false, projectPrsThread = null;
+function projectPrsIsOpen() { return projectPrsSideOpen || projectPrsDialog.open; }
+function resetProjectPrsData() {
+  clearProjectPrsRequest(); projectPrsThread = null;
+  $('project-prs-items').replaceChildren(); $('project-prs-refresh').disabled = false;
+  for (const id of ['count', 'repo', 'freshness', 'status']) {
+    $('project-prs-' + id).textContent = ''; $('project-prs-' + id).removeAttribute('title');
+  }
+}
+const projectPrsSettings = document.createElement('section');
+projectPrsSettings.setAttribute('aria-labelledby', 'project-prs-settings-title');
+projectPrsSettings.innerHTML = '<h3 id="project-prs-settings-title">Pull requests</h3><p>Read-only project snapshots supplied by your external tools.</p><p id="project-prs-config-status">Not configured on this server.</p><details class="settings-help"><summary>How connectors work</summary><p>Configure a private inbox and project mappings on the host. Your collector publishes the data. Harken only reads delivered snapshots; it never contacts GitHub or runs collectors.</p></details>';
+document.querySelector('.settings-body').append(projectPrsSettings);
+let projectPrsEpoch = 0, projectPrsRequest = null;
+function clearProjectPrsRequest() {
+  projectPrsEpoch++; projectPrsRequest?.abort(); projectPrsRequest = null;
+}
+function closeProjectPrs() {
+  projectPrsSideOpen = false; projectPrsResize.hidden = true; endProjectPrsResize();
+  document.body.classList.remove('project-prs-open');
+  projectPrsDock.hidden = true;
+  if (projectPrsDock.childElementCount) projectPrsDialog.append(...projectPrsDock.children);
+  if (projectPrsDialog.open) projectPrsDialog.close();
+  projectPrsToggle.setAttribute('aria-expanded', 'false');
+  $('project-prs-project').textContent = '';
+  resetProjectPrsData();
+  setSidebarWidth(preferredSidebarWidth,false);
+}
+function openProjectPrs() {
+  if (!projectPrsEnabled || !threads.some(thread => thread.id === selected)) return;
+  closePicker();
+  if (settingsDialog.open) settingsDialog.close();
+  const thread = threads.find(thread => thread.id === selected);
+  $('project-prs-project').textContent = thread.project?.split('/').filter(Boolean).at(-1) || thread.title || '';
+  $('project-prs-project').title = thread.project || '';
+  $('project-prs-close').textContent = projectPrsWide.matches ? 'Close' : 'Back';
+  if (projectPrsWide.matches) {
+    projectPrsSideOpen = true; document.body.classList.add('project-prs-open');
+    setSidebarWidth(preferredSidebarWidth,false);
+    projectPrsDock.append(...projectPrsDialog.children); projectPrsDock.hidden = false;
+    projectPrsResize.hidden = false; setProjectPrsWidth(preferredProjectPrsWidth,false);
+    projectPrsToggle.setAttribute('aria-controls','project-prs-panel'); projectPrsToggle.removeAttribute('aria-haspopup');
+  } else if (!projectPrsDialog.open) {
+    projectPrsToggle.setAttribute('aria-controls','project-prs-dialog'); projectPrsToggle.setAttribute('aria-haspopup','dialog');
+    projectPrsDialog.showModal();
+  }
+  projectPrsToggle.setAttribute('aria-expanded','true');
+  void loadProjectPrs();
+}
+function updateProjectPrsPresentation() {
+  projectPrsToggle.setAttribute('aria-label',projectPrsWide.matches ? 'Toggle data connectors' : 'Open project data');
+  projectPrsToggle.setAttribute('aria-controls',projectPrsWide.matches ? 'project-prs-panel' : 'project-prs-dialog');
+  if (projectPrsWide.matches) projectPrsToggle.removeAttribute('aria-haspopup'); else projectPrsToggle.setAttribute('aria-haspopup','dialog');
+}
+projectPrsWide.addEventListener('change', () => { closeProjectPrs(); updateProjectPrsPresentation(); });
+updateProjectPrsPresentation();
+function updateProjectPrsCapability(enabled) {
+  projectPrsEnabled = enabled === true;
+  projectPrsToggle.hidden = !projectPrsEnabled;
+  $('project-prs-config-status').textContent = projectPrsEnabled ? 'Available for mapped projects.' : 'Not configured on this server.';
+  if (!projectPrsEnabled) closeProjectPrs();
+}
+function projectPrUrl(value, repository, number) {
+  if (typeof repository !== 'string' || !/^[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return null;
+  const [host, owner, repo] = repository.split('/');
+  if (host.startsWith('.') || host.endsWith('.') || [owner, repo].includes('..')) return null;
+  if (!Number.isSafeInteger(number) || number < 1 || number > 9999999999 || typeof value !== 'string' || value.length > 2048 || /[^\x21-\x7e]/.test(value)) return null;
+  // Inspect the raw path, before URL normalization can hide dot segments or slashes.
+  const match = /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]{0,9})$/.exec(value);
+  if (!match || match.slice(1, 4).join('/').toLowerCase() !== repository.toLowerCase() || Number(match[4]) !== number) return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  return url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.search && !url.hash && url.hostname.toLowerCase() === host.toLowerCase() && url.pathname === '/' + match[2] + '/' + match[3] + '/pull/' + match[4] ? url.href : null;
+}
+function projectPrText(value, limit = 300) {
+  return typeof value === 'string' ? [...displayText(value).replace(/\s+/g, ' ').trim()].slice(0, limit).join('') : '';
+}
+function projectTitleLinkUrl(value) {
+  if (typeof value !== 'string' || !value.length || value.length > 2048
+      || /[^\x21-\x7e]|[\\<>"`]/.test(value)
+      || /%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|20|7f|5c)/i.test(value)) return null;
+  const match = /^https:\/\/([^/?#]+)/.exec(value);
+  if (!match || match[1].length > 253 || !match[1].split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part))) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port && url.hostname.toLowerCase() === match[1].toLowerCase() ? url.href : null;
+  } catch { return null; }
+}
+function projectTitleParts(title, links) {
+  if (links === undefined) return [title];
+  if (!Array.isArray(links) || links.length > 16) return [title];
+  const labels = new Set(), spans = [];
+  for (const link of links) {
+    const text = link?.text, url = projectTitleLinkUrl(link?.url);
+    if (typeof text !== 'string' || !text || [...text].length > 100 || projectPrText(text, 200) !== text || !title.includes(text) || labels.has(text) || !url) return [title];
+    labels.add(text);
+    for (let at = title.indexOf(text); at !== -1; at = title.indexOf(text, at + text.length)) spans.push({at, end:at + text.length, text, url});
+  }
+  spans.sort((a,b) => a.at - b.at);
+  if (spans.some((span,index) => index && span.at < spans[index-1].end)) return [title];
+  const parts = []; let cursor = 0;
+  for (const span of spans) { parts.push(title.slice(cursor, span.at), span); cursor = span.end; }
+  parts.push(title.slice(cursor)); return parts;
+}
+function renderProjectTitle(cell, title, links) {
+  cell.replaceChildren();
+  for (const part of projectTitleParts(title, links)) {
+    if (typeof part === 'string') { cell.append(document.createTextNode(part)); continue; }
+    const link = document.createElement('a'); link.textContent = part.text;
+    externalLink(link, part.url, () => { if (projectPrsIsOpen() && link.isConnected) $('project-prs-status').textContent = 'Could not open the title link.'; });
+    cell.append(link);
+  }
+}
+function projectPrActionPrompt(action, url) {
+  if (action === 'review') return 'Review ' + url + ' using the PR skill and a read-only subagent. Report findings here; do not post comments or modify code.';
+  if (action === 'rereview') return 'Re-review ' + url + ' using the PR skill and a read-only subagent. Verify my prior feedback and review only subsequent changes. Report here; do not post comments, resolve threads, or modify code.';
+  if (action === 'approve') return 'Use the PR skill to approve ' + url + '. First verify all of my actionable feedback is addressed. If any item remains unresolved or unverified, report the blockers without approving or messaging. Only after confirmed successful approval, use the available messaging skill to verify the live PR author and their messaging identity, then send them one short message linking the PR and saying it is approved. Never guess a recipient; if identity cannot be verified, report that approval succeeded but notification was not sent. Report whether approval and notification succeeded. Do not merge or automatically retry uncertain approval or message delivery.';
+  if (action === 'post') return 'Use the PR skill to post the latest unposted review findings from this CLI conversation for ' + url + ' as native inline comments on their specific diff lines. This click authorizes posting those findings and notifying the PR author, not a new review. First refresh the live PR head and complete discussion, revalidate the findings against the current code, and suppress duplicates from any reviewer. If findings are missing, stale, ambiguous, for another PR, or cannot be verified, report the blockers without posting or messaging. If no new actionable findings remain, report that without posting or messaging. Only after confirmed successful posting, use the available messaging skill to verify the live PR author and their messaging identity, then send them one short message linking the PR and asking them to take a look. Never guess a recipient; if identity cannot be verified, report that comments were posted but notification was not sent. Report exactly what was posted and whether notification succeeded. Do not modify code, approve, merge, resolve threads, or automatically retry uncertain posting or message delivery.';
+  return null;
+}
+function projectPrActionBlock(context) {
+  const thread = threads.find(item => item.id === selected);
+  if (!projectPrsIsOpen() || !projectPrsEnabled || projectPrsRequest || context.epoch !== projectPrsEpoch
+      || context.thread !== selected || context.generation !== connectionGeneration || context.endpoint !== scope()
+      || context.project !== thread?.project) return 'Project view changed. Refresh the snapshot before acting.';
+  if (!context.url) return 'A valid PR URL is required.';
+  if (context.state !== 'OPEN') return 'Actions require an open, non-draft PR snapshot.';
+  if (context.status !== 'ok' && context.status !== 'stale') return 'Refresh the unavailable snapshot before acting.';
+  return submissionBlockReason(projectPrActionPrompt('review',context.url)) || null;
+}
+const projectPrActivity = new Map(); // Per-browser convenience, never PR status.
+function projectPrActivityFor(endpoint, repository, snapshotId) {
+  if (typeof snapshotId !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotId)) return null;
+  const key = 'harken.prActivity.' + encodeURIComponent(endpoint) + '.' + encodeURIComponent(repository);
+  let entry = projectPrActivity.get(key);
+  if (!entry || entry.snapshot !== snapshotId) {
+    let stored;
+    try { stored = JSON.parse(localStorage.getItem(key)); } catch {}
+    const actions = {};
+    if (stored?.snapshot === snapshotId && stored.actions && typeof stored.actions === 'object') {
+      for (const [name, at] of Object.entries(stored.actions).slice(0, 400)) {
+        if (/^[1-9][0-9]{0,9}:(review|rereview|approve|post)$/.test(name) && Number.isFinite(at) && at > 0) actions[name] = at;
+      }
+    }
+    entry = {key, snapshot:snapshotId, actions}; projectPrActivity.set(key, entry);
+    try { localStorage.setItem(key, JSON.stringify({snapshot:snapshotId, actions})); } catch {}
+  }
+  return entry;
+}
+function markProjectPrAction(context, action) {
+  const entry = context.activity;
+  // A reply from an older export must not recolor the newly loaded snapshot.
+  if (!entry || projectPrActivity.get(entry.key) !== entry) return;
+  entry.actions[context.number + ':' + action] = Date.now();
+  try { localStorage.setItem(entry.key, JSON.stringify({snapshot:entry.snapshot, actions:entry.actions})); } catch {}
+  updateProjectPrActions();
+}
+function updateProjectPrActions() {
+  for (const button of document.querySelectorAll('[data-pr-action]')) {
+    const reason = projectPrActionBlock(button.prContext);
+    button.disabled = Boolean(reason);
+    const at = button.prContext.activity?.actions[button.prContext.number + ':' + button.dataset.prAction];
+    button.classList.toggle('pr-action-sent', Boolean(at));
+    button.setAttribute('aria-description', at ? 'Prompt sent to CLI; action completion not confirmed.' : '');
+    const sent = at ? ' - Sent at ' + new Date(at).toLocaleString() + ' (prompt forwarded; completion not confirmed)' : '';
+    button.title = (reason ? button.prLabel + ': ' + reason : button.prLabel + ' - ' + button.prPrompt) + sent;
+  }
+}
+async function submitProjectPrAction(button) {
+  const context = button.prContext, prompt = button.prPrompt;
+  const blocked = projectPrActionBlock(context);
+  if (blocked || !prompt || !button.isConnected) {
+    $('project-prs-status').textContent = blocked || 'Project view changed. Refresh the snapshot.'; return;
+  }
+  // The shared composer path sends fixed text without touching the draft/image.
+  // A row title, producer field, or arbitrary command never becomes a prompt.
+  const result = await submitPrompt({text:prompt, preserveDraft:true, guard:() => button.isConnected && !projectPrActionBlock(context)});
+  if (result && ['accepted','observed'].includes(result.state)) markProjectPrAction(context, button.dataset.prAction);
+}
+function renderProjectPrs(data) {
+  if (!data || !['ok', 'stale', 'unavailable', 'unmapped', 'disabled'].includes(data.status) || !Array.isArray(data.items)) throw new Error('Invalid snapshot');
+  const items = ['unmapped', 'disabled'].includes(data.status) ? [] : data.items.slice(0, 100);
+  const repo = projectPrText(data.repository, 300), updated = projectPrText(data.updated_at, 80);
+  const activity = ['ok','stale','unavailable'].includes(data.status) ? projectPrActivityFor(scope(), repo, data.snapshot_id) : null;
+  $('project-prs-count').textContent = items.length + (data.truncated === true || data.items.length > 100 ? '+' : '') + ' PRs';
+  $('project-prs-repo').textContent = repo || 'No repository'; $('project-prs-repo').title = repo;
+  const freshness = data.status === 'unavailable' ? 'Unavailable' : data.stale === true || data.status === 'stale' ? 'Stale' : updated ? 'Updated' : 'Unknown freshness';
+  const freshnessText = freshness + (updated ? ': ' + updated : '');
+  $('project-prs-freshness').textContent = freshnessText; $('project-prs-freshness').title = freshnessText;
+  $('project-prs-status').textContent = data.status === 'unmapped' ? 'No repository mapping for this project.' : data.status === 'disabled' ? 'Project PRs is disabled on this host.' : data.status === 'unavailable' ? 'Snapshot unavailable.' + (items.length ? ' Showing the last available snapshot.' : '') : !items.length ? 'No PRs in this snapshot.' : data.truncated === true || data.items.length > 100 ? 'Snapshot list is truncated.' : '';
+  const list = $('project-prs-items'); list.replaceChildren();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const row = document.createElement('tr');
+    const key = document.createElement('td'); key.className = 'project-pr-key'; key.dataset.label = 'PR';
+    const url = projectPrUrl(item.url, data.repository, item.number);
+    const link = document.createElement(url ? 'a' : 'span'); link.textContent = '#' + (Number.isSafeInteger(item.number) ? item.number : '?');
+    if (url) externalLink(link, url, () => { if (projectPrsIsOpen() && link.isConnected) $('project-prs-status').textContent = 'Could not open the PR link.'; });
+    else link.title = 'Link unavailable';
+    key.append(link);
+    if (item.p0 === true) { const p0 = document.createElement('span'); p0.className = 'project-pr-p0'; p0.textContent = 'P0'; key.append(p0); }
+    row.append(key);
+    const state = ['OPEN', 'DRAFT', 'MERGED', 'CLOSED'].includes(item.state) ? item.state : 'UNKNOWN';
+    const columns = [projectPrText(item.title,500) || 'Untitled PR',projectPrText(item.author,100) || '-',projectPrText(item.base,100) || '-',state,projectPrText(item.review,100) || '-',projectPrText(item.my_review,100) || '-',projectPrText(item.ci,40) || '-',projectPrText(item.created,80) || '-',projectPrText(item.updated,80) || '-'];
+    for (const [index,value] of columns.entries()) {
+      const cell = document.createElement('td'); cell.title = value;
+      const content = document.createElement('div'); content.className = 'project-pr-cell-content'; content.textContent = value;
+      cell.dataset.label = ['Title','Author','Base','State','Review','My Review','CI','Created','Updated'][index];
+      if (index === 0) { cell.className = 'project-pr-title'; renderProjectTitle(content, value, item.title_links); }
+      cell.append(content); row.append(cell);
+    }
+    const actions = document.createElement('td'); actions.className = 'project-pr-actions';
+    const context = {url, number:item.number, activity, state, status:data.status, thread:selected, project:threads.find(thread => thread.id === selected)?.project,
+      epoch:projectPrsEpoch, generation:connectionGeneration, endpoint:scope()};
+    const controls = document.createElement('div'); controls.className = 'project-pr-action-buttons';
+    for (const [action,label,fullLabel] of [['review','Rev','Review'],['rereview','ReRev','Re-review'],['approve','Appr','Approve and notify author'],['post','Post','Post inline comments and notify author']]) {
+      const button = document.createElement('button'); button.type = 'button'; button.dataset.prAction = action; button.textContent = label;
+      button.prLabel = fullLabel;
+      button.setAttribute('aria-label', fullLabel + ' for PR #' + (Number.isSafeInteger(item.number) ? item.number : '?'));
+      button.prContext = context; button.prPrompt = url ? projectPrActionPrompt(action,url) : null;
+      button.onclick = () => { void submitProjectPrAction(button); }; controls.append(button);
+    }
+    const menu = document.createElement('details'); menu.className = 'project-pr-action-menu';
+    const summary = document.createElement('summary'); summary.textContent = 'Actions'; summary.setAttribute('aria-label','Actions for PR #' + item.number);
+    const expand = document.createElement('button'); expand.type = 'button'; expand.className = 'project-pr-expand'; expand.textContent = 'Details';
+    expand.setAttribute('aria-expanded','false'); expand.setAttribute('aria-label','Details for PR #' + item.number);
+    expand.onclick = () => { const open = row.classList.toggle('project-pr-expanded'); expand.setAttribute('aria-expanded',String(open)); expand.textContent = open ? 'Less' : 'Details'; };
+    menu.append(summary); actions.append(expand,controls,menu); row.append(actions);
+    list.append(row);
+  }
+  placeProjectPrActionButtons(); updateProjectPrActions();
+}
+function placeProjectPrActionButtons() {
+  for (const cell of document.querySelectorAll('#project-prs-items .project-pr-actions')) {
+    const group = cell.querySelector('.project-pr-action-buttons'), menu = cell.querySelector('details');
+    if (matchMedia('(max-width:650px)').matches) menu.append(group);
+    else { menu.open = false; cell.prepend(group); }
+  }
+}
+window.addEventListener('resize',placeProjectPrActionButtons);
+async function loadProjectPrs() {
+  if (!projectPrsIsOpen() || !projectPrsEnabled || browserTokenUpdating || (desktop && !desktopConnected) || !threads.some(thread => thread.id === selected)) return;
+  clearProjectPrsRequest();
+  const epoch = projectPrsEpoch, id = selected, project = threads.find(thread => thread.id === selected)?.project,
+    generation = connectionGeneration, endpoint = scope(), request = new AbortController();
+  projectPrsRequest = request;
+  projectPrsThread = id;
+  const thread = threads.find(thread => thread.id === id);
+  $('project-prs-project').textContent = project?.split('/').filter(Boolean).at(-1) || thread?.title || '';
+  $('project-prs-project').title = project || '';
+  const current = () => projectPrsIsOpen() && projectPrsEnabled && !browserTokenUpdating && epoch === projectPrsEpoch && id === selected && generation === connectionGeneration && endpoint === scope() && project === threads.find(thread => thread.id === selected)?.project;
+  $('project-prs-refresh').disabled = true; $('project-prs-status').textContent = 'Reading snapshot...'; updateProjectPrActions();
+  try {
+    const data = await api('/api/project-prs?thread=' + encodeURIComponent(id), request.signal);
+    if (current()) renderProjectPrs(data);
+  } catch {
+    if (current()) {
+      $('project-prs-items').replaceChildren();
+      $('project-prs-count').textContent = ''; $('project-prs-repo').textContent = ''; $('project-prs-freshness').textContent = 'Unavailable';
+      $('project-prs-status').textContent = 'Snapshot unavailable. Try refreshing later.';
+    }
+  } finally { if (current()) { projectPrsRequest = null; $('project-prs-refresh').disabled = false; updateProjectPrActions(); } }
+}
+projectPrsToggle.onclick = () => { if (projectPrsIsOpen()) closeProjectPrs(); else openProjectPrs(); };
+$('project-prs-refresh').onclick = () => { void loadProjectPrs(); };
+$('project-prs-close').onclick = closeProjectPrs;
+projectPrsDialog.addEventListener('cancel', event => { event.preventDefault(); closeProjectPrs(); });
+projectPrsDialog.addEventListener('close', () => {
+  if (projectPrsDialog.open) return;
+  closeProjectPrs(); if (!document.querySelector('dialog[open]') && !projectPrsToggle.hidden) projectPrsToggle.focus({preventScroll:true});
+});
+projectPrsDialog.addEventListener('click', event => {
+  if (event.target !== projectPrsDialog) return;
+  const rect = projectPrsDialog.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeProjectPrs();
+});
 const storageKey = (kind, id) => 'harken.' + kind + '.' + scope() + '.' + id;
 function saved(kind, id, fallback = null) {
   try { return JSON.parse(sessionStorage.getItem(storageKey(kind, id))) ?? fallback; } catch { return fallback; }
@@ -688,14 +1036,14 @@ function validSkillInvocation(text) {
   const [name, ...arguments_] = text.split(' '), args = arguments_.join(' ');
   return text === text.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(text) && ![...text].some(c => [0x2028, 0x2029].includes(c.codePointAt(0))) && allowedSkills.has(name) && (!arguments_.length || Boolean(args && args === args.trim()));
 }
-let interruptEnabled = false, interruptBusy = false;
+let interruptBusy = false;
 const interrupts = new Map();
 function stopAgentMode() {
-  return interruptEnabled && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && !$('prompt').value.trim() && !screenshotDrafts.has(selected);
+  return connectionReady && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && !$('prompt').value.trim() && !screenshotDrafts.has(selected);
 }
 function canInterrupt() {
   const recent = interrupts.get(scope() + ':' + selected) || saved('interrupt', selected);
-  return interruptEnabled && sendEnabled && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
+  return connectionReady && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
     && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && (!recent || Date.now() - recent.startedAt >= 5000);
 }
 async function stopAgent() {
@@ -728,7 +1076,7 @@ async function stopAgent() {
   }
 }
 function directSendReady(thread) {
-  return thread && (['idle', 'done'].includes(thread.status) || (busySendEnabled && ['working', 'running'].includes(thread.status)));
+  return thread && ['idle', 'done', 'working', 'running'].includes(thread.status);
 }
 let sizedDraft = null, sizedWidth = null, sizedFont = null, sizedViewport = null;
 function sizeDraft() {
@@ -811,12 +1159,27 @@ async function resolveReceipt(decision, event) {
 }
 $('receipt-received').onclick = event => resolveReceipt('received', event);
 $('receipt-close-unresolved').onclick = event => resolveReceipt('close-unresolved', event);
+function submissionBlockReason(text = $('prompt').value) {
+  const thread = threads.find(item => item.id === selected);
+  const record = submissions.get(selected) || saved('submission', selected);
+  if (!thread) return 'Select a thread.';
+  if (!connectionReady) return 'Reconnect to the Harken server.';
+  if (!compatibilityChecked || compatibilityError) return compatibilityError || 'Verify matching Harken versions first.';
+  if (desktop && !desktopConnected) return 'Reconnect to the Harken server.';
+  if (browserTokenUpdating) return 'Updating the connection token. Nothing retried.';
+  if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) return 'Another action is in progress.';
+  if (['unknown','submitted'].includes(record?.state)) return 'Earlier send is unconfirmed. Check the terminal; do not resend.';
+  if (['acknowledged','closed-unresolved'].includes(record?.state) && text === record.text) return 'This send was already resolved. Nothing resent.';
+  if (!directSendReady(thread)) return 'Wait for a supported CLI session state.';
+  if (!statusReady.has(selected)) return 'Waiting for session verification.';
+  return null;
+}
 function composer() {
   const thread = threads.find(t => t.id === selected);
   const record = submissions.get(selected) || saved('submission', selected);
   if (selected) rememberSentPrompt(selected, record);
   const pending = record && ['unknown', 'submitted'].includes(record.state);
-  const available = sendEnabled && directSendReady(thread) && !pending && !(['acknowledged', 'closed-unresolved'].includes(record?.state) && $('prompt').value === record?.text) && !switchingModel && !sending && !interruptBusy && !browserTokenUpdating && statusReady.has(selected) && (!desktop || desktopConnected);
+  const available = !submissionBlockReason();
   // Drafting is local and must not depend on agent readiness or send consent.
   $('prompt').disabled = !thread;
   $('prompt').placeholder = '';
@@ -824,17 +1187,17 @@ function composer() {
   const stopMode = stopAgentMode();
   $('send-button').dataset.action = stopMode ? 'stop' : 'send';
   $('send-button').disabled = stopMode ? !canInterrupt() : !available || uploadingScreenshot || (!$('prompt').value.trim() && !screenshotDrafts.has(selected));
-  const more = $('mobile-tools-trigger'), stopMenu = $('stop-agent');
-  if (more && stopMenu) {
-    const working = interruptEnabled && ['working','running'].includes(thread?.status);
-    more.classList.toggle('agent-actions', working && !stopMode);
+  const stopMenu = $('stop-agent');
+  projectPrsToggle.disabled = !thread || browserTokenUpdating || (desktop && !desktopConnected);
+  if (stopMenu) {
+    const working = connectionReady && ['working','running'].includes(thread?.status);
     stopMenu.hidden = !working; stopMenu.disabled = !canInterrupt();
   }
   renderScreenshot();
-  $('send-warning').textContent = sendEnabled ? 'Coordinated LIVE mode: NOT fully safe. Herdr has no atomic expected-identity or empty-draft check. Commands: /cost, /context; /clear clears context; /compact compresses context and may take time. Neither requires extra confirmation or deletes saved history. No terminal approvals or automatic resend.' : 'Sending and model changes are disabled. No new agent or copied conversation.';
+  $('send-warning').textContent = 'Coordinated control: Herdr has no atomic expected-identity or empty-draft check. Avoid concurrent terminal input. No terminal approvals or automatic resend.';
   $('send-warning').hidden = true;
   const reason = !thread ? 'Select a thread.'
-    : !sendEnabled ? 'Start the Harken server with --enable-send. If it restarted, update the token in Settings > Connection.'
+    : !connectionReady ? 'Reconnect to the Harken server. If it restarted, update the token in Settings > Connection.'
     : desktop && !desktopConnected ? 'Reconnect to the Harken server.'
     : browserTokenUpdating ? 'Updating connection token. No messages will be resent.'
     : sending ? 'Submitting your message... Do not resend.'
@@ -863,6 +1226,7 @@ function composer() {
   // The transient message lives in the timeline and survives conversation redraws.
   if (outgoing.parentElement !== $('messages')) $('messages').append(outgoing);
   renderSentPrompts();
+  updateProjectPrActions();
   renderSendRejections();
   updateActivity();
   if (followConversation) {
@@ -942,14 +1306,17 @@ function promptRejection(text) {
   const prior = submissions.get(selected) || saved('submission', selected);
   return prior?.state === 'accepted' ? 'Commands and personal skills must wait for the earlier prompt receipt to be observed or its delivery notification to expire. Nothing retried.' : null;
 }
-async function submitPrompt() {
-  if (stopAgentMode()) return; // Enter/voice never doubles as agent Stop.
-  if ($('send-button').disabled) { explainBlockedSend(); return; }
-  const id = selected, generation = connectionGeneration, originalText = $('prompt').value;
+async function submitPrompt(options = null) {
+  const action = options?.preserveDraft === true && typeof options.text === 'string';
+  if (!action && stopAgentMode()) return; // Enter/voice never doubles as agent Stop.
+  const actionBlocked = action && (submissionBlockReason(options.text) || (options.guard && !options.guard()));
+  if (actionBlocked) return;
+  if (!action && $('send-button').disabled) { explainBlockedSend(); return; }
+  const id = selected, generation = connectionGeneration, originalText = action ? options.text : $('prompt').value;
   const rejection = promptRejection(originalText);
   if (rejection) { showSendRejection(rejection); return; }
   let attachmentIds = [];
-  if (screenshotDrafts.has(id)) {
+  if (!action && screenshotDrafts.has(id)) {
     uploadingScreenshot = true; composer();
     try { attachmentIds = await prepareScreenshot(id, generation, originalText); }
     catch (error) { showSendRejection(error.message || 'Screenshot upload failed; nothing sent.', id); return; }
@@ -957,18 +1324,20 @@ async function submitPrompt() {
   }
   // Uploads await I/O. Recheck current readiness without replaying anything if
   // the thread, draft, capability, receipt or another mutation changed meanwhile.
-  if (selected !== id || generation !== connectionGeneration || $('prompt').value !== originalText || $('send-button').disabled) {
+  if (selected !== id || generation !== connectionGeneration || (action
+      ? submissionBlockReason(originalText) || (options.guard && !options.guard())
+      : $('prompt').value !== originalText || $('send-button').disabled)) {
     showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
   }
   const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
   const request = {thread: id, request_id: crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {})};
   if (attachmentIds.length) { URL.revokeObjectURL(screenshotDrafts.get(id).url); screenshotDrafts.delete(id); }
-  if (voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
+  if (!action && voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
   rememberPrompt(id, text);
-  const intent = {state:'unknown', text, startedAt:Date.now(), request_id:request.request_id, detail:'Sending; outcome not yet known. Do not resend.'};
+  const intent = {state:'unknown', text, preserveDraft:action, startedAt:Date.now(), request_id:request.request_id, detail:'Sending; outcome not yet known. Do not resend.'};
   submissions.set(id, intent); save('submission', id, intent);
   rememberSentPrompt(id, intent);
-  drafts.set(id, ''); save('draft', id, ''); $('prompt').value = '';
+  if (!action) { drafts.set(id, ''); save('draft', id, ''); $('prompt').value = ''; }
   followConversation = true;
   sending = true; composer();
   $('messages').scrollTop = $('messages').scrollHeight;
@@ -981,10 +1350,12 @@ async function submitPrompt() {
       if (!response.ok) throw new Error(data.error || 'Delivery unknown');
     }
     if (generation !== connectionGeneration) return;
-    const record = {...data.submission, text, startedAt:intent.startedAt};
+    if (data.submission?.request_id !== request.request_id || data.submission?.thread !== id) throw new Error('Invalid submission response');
+    const record = {...data.submission, text, preserveDraft:action, startedAt:intent.startedAt};
     submissions.set(id, record); save('submission', id, record);
     rememberSentPrompt(id, record);
     voiceDelivery(id, record);
+    return record;
   } catch {
     // Never replay a POST, even after connection recovery or a refresh.
   } finally {
@@ -1013,7 +1384,7 @@ async function selectModel(model) {
     showSendRejection('Model changes require an idle session. Wait until the session is idle, or change the model in the original CLI.', id); return;
   }
   const pending = submissions.get(id) || saved('submission', id);
-  if (switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !sendEnabled || !thread || !statusReady.has(id) || ['unknown','submitted','accepted'].includes(pending?.state)) {
+  if (switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !connectionReady || !thread || !statusReady.has(id) || ['unknown','submitted','accepted'].includes(pending?.state)) {
     showSendRejection('Model change unavailable while another action or delivery verification is pending. Nothing sent.', id); return;
   }
   const request = {thread:id, model, request_id:crypto.randomUUID()};
@@ -1099,7 +1470,7 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
     const matches = entries.filter(entry => [entry.model, entry.label, entry.description, providerNames[provider]].filter(Boolean).join(' ').toLowerCase().includes(query));
     for (const entry of matches) {
       const choice = document.createElement('button'); choice.type = 'button'; choice.className = 'model-option model-choice';
-      choice.disabled = switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !sendEnabled || !statusReady.has(thread.id) || ['unknown','submitted'].includes((submissions.get(thread.id) || saved('submission', thread.id))?.state);
+      choice.disabled = switchingModel || sending || uploadingScreenshot || interruptBusy || browserTokenUpdating || !connectionReady || !statusReady.has(thread.id) || ['unknown','submitted'].includes((submissions.get(thread.id) || saved('submission', thread.id))?.state);
       choice.title = !['idle','done'].includes(thread.status) ? 'Model changes require an idle session.' : 'Change the attached session model.';
       const name = document.createElement('strong'); name.textContent = entry.label || entry.model;
       const description = document.createElement('small'); description.textContent = entry.description || entry.model;
@@ -1113,12 +1484,12 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
     return;
   }
   if (catalog && provider === active) {
-    $('picker-status').textContent = (catalog.notice || 'Configured CLI model choices.') + (sendEnabled ? ' Select a model while the session is idle.' : ' Enable sending to change models.');
+    $('picker-status').textContent = (catalog.notice || 'Configured CLI model choices.') + ' Select a model while the session is idle.';
     return;
   }
   $('picker-status').textContent = thread
     ? 'Provider locked to this running session. ' + (thread.model_notice || 'Model switching is not supported by this adapter.')
-    : 'Select an existing thread. Providers cannot be changed in this read-only preview.';
+    : 'Select an existing thread. Providers are fixed by the attached CLI session.';
 }
 function closePicker(restoreFocus = false) {
   $('model-popup').hidden = true; $('model-trigger').setAttribute('aria-expanded', 'false');
@@ -1358,6 +1729,9 @@ function visitThread(id) {
 }
 function selectThread(id) {
   if (!threads.some(thread => thread.id === id)) return false;
+  if (selected !== id) {
+    if (projectPrsSideOpen) resetProjectPrsData(); else closeProjectPrs();
+  }
   setMobileSidebar(false, mobileSidebar.matches);
   stopHandsfree(); stopSpeech(false);
   if (selected && selected !== id) visitThread(selected);
@@ -1365,6 +1739,7 @@ function selectThread(id) {
   restoreDraft(); inspectedProvider = null; closePicker();
   try { localStorage.setItem('harken.selectedThread', selected); } catch {}
   previous = ''; $('messages').replaceChildren(); navigation(); void refresh();
+  if (projectPrsSideOpen) void loadProjectPrs();
   $('prompt').focus({preventScroll:true});
   return true;
 }
@@ -1413,7 +1788,11 @@ function finishRecentThreads(commit) {
 }
 $('recent-close').onclick = () => finishRecentThreads(false);
 recentDialog.addEventListener('cancel', event => { event.preventDefault(); finishRecentThreads(false); });
-recentDialog.addEventListener('close', () => { recentCycle = null; });
+recentDialog.addEventListener('close', () => {
+  // A queued close event from the previous cycle must not cancel a newly
+  // reopened MRU chooser during rapid modifier/chord navigation.
+  if (!recentDialog.open) recentCycle = null;
+});
 window.addEventListener('blur', () => finishRecentThreads(false));
 document.addEventListener('visibilitychange', () => { if (document.hidden) finishRecentThreads(false); });
 window.addEventListener('keydown', event => {
@@ -1517,14 +1896,39 @@ window.addEventListener('keydown', event => {
 }, true);
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const modPressed = event => isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+$('settings-trigger').title = 'Settings (' + (isMac ? 'Cmd' : 'Ctrl') + '+,)';
+projectPrsToggle.title = 'Data connectors (' + (isMac ? 'Cmd+Option' : 'Ctrl+Alt') + '+B)';
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
+  if (modPressed(event) && event.altKey && !event.shiftKey && (event.code === 'KeyB' || event.key.toLowerCase() === 'b')) {
+    if (!projectPrsWide.matches || !projectPrsEnabled || document.querySelector('dialog[open]') || !$('model-popup').hidden) return;
+    event.preventDefault();
+    if (!event.repeat) {
+      if (projectPrsSideOpen) { closeProjectPrs(); if (!$('prompt').disabled) $('prompt').focus({preventScroll:true}); }
+      else openProjectPrs();
+    }
+    return;
+  }
+  if (modPressed(event) && !event.altKey && !event.shiftKey && event.key === ',') {
+    // Do not steal a shortcut from another modal or reset the active section.
+    if ([...document.querySelectorAll('dialog[open]')].some(dialog => dialog !== settingsDialog)) return;
+    event.preventDefault();
+    if (!event.repeat && !settingsDialog.open) { closePicker(); openSettings(); }
+    return;
+  }
   if (modPressed(event) && !event.altKey && event.key.toLowerCase() === 'k' && (event.shiftKey || desktop)) {
     if (document.querySelector('dialog[open]')) return;
     event.preventDefault(); if (!event.repeat) openThreadSwitcher(); return;
   }
   if (modPressed(event) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') {
-    event.preventDefault(); if (!event.repeat) $('model-trigger').click(); return;
+    const modal = [...document.querySelectorAll('dialog[open]')].at(-1);
+    if (modal && (modal !== settingsDialog || !settingsDialog.contains($('model-trigger')))) return;
+    event.preventDefault();
+    if (!event.repeat) {
+      if (settingsDialog.contains($('model-trigger'))) openSettings('session');
+      $('model-trigger').click();
+    }
+    return;
   }
   if (!$('model-popup').hidden && modPressed(event) && event.shiftKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
     event.preventDefault();
@@ -1614,12 +2018,13 @@ sidebar.after(resizeHandle);
 let preferredSidebarWidth = 260;
 try { preferredSidebarWidth = Number(localStorage.getItem('harken.sidebarWidth')) || 260; } catch {}
 function setSidebarWidth(value, persist = true) {
-  const max = Math.max(145, Math.min(560, innerWidth - 320));
+  const max = Math.max(145, Math.min(560, innerWidth - (projectPrsSideOpen ? 645 : 320)));
   const width = Math.round(Math.max(145, Math.min(max, value)));
   sidebar.style.width = width + 'px';
   resizeHandle.setAttribute('aria-valuemin', '145'); resizeHandle.setAttribute('aria-valuemax', String(max));
   resizeHandle.setAttribute('aria-valuenow', String(width));
   if (persist) { preferredSidebarWidth = width; try { localStorage.setItem('harken.sidebarWidth', String(width)); } catch {} }
+  if (projectPrsSideOpen) setProjectPrsWidth(preferredProjectPrsWidth,false);
 }
 setSidebarWidth(preferredSidebarWidth, false);
 let resizing = false;
@@ -1886,16 +2291,16 @@ async function refresh() {
     const listing = await api('/api/threads');
     const previousThreads = new Map(threads.map(t => [t.id, t]));
     threads = listing.threads.map(t => ({...t, model: previousThreads.get(t.id)?.model || t.model, model_notice: previousThreads.get(t.id)?.model_notice || t.model_notice}));
-    sendEnabled = listing.send_enabled === true;
+    connectionReady = true;
+    updateProjectPrsCapability(listing.project_prs_enabled);
     updateAllowedSkills(listing.allowed_skills);
-    busySendEnabled = listing.busy_send_enabled === true;
-    interruptEnabled = listing.interrupt_enabled === true;
     attachmentsEnabled = listing.attachments_enabled === true;
     composer();
     navigation();
     const id = selected;
     const thread = threads.find(t => t.id === id);
     if (id && !thread) {
+      closeProjectPrs();
       $('messages').replaceChildren(); previous = '';
       delete $('notice').dataset.connection;
       $('notice').textContent = 'Session ended or identity changed (possibly after /clear). Explicitly select a discovered session again. Previous delivery may remain unknown; Harken will not resend or rebind.';
@@ -1904,8 +2309,12 @@ async function refresh() {
       $('title').textContent = 'Select a thread'; $('project').textContent = 'WORKSPACE';
       navigation(); composer();
     } else if (thread) {
+      if (projectPrsIsOpen() && (projectPrsThread !== id || previousThreads.get(id)?.project !== thread.project)) {
+        if (projectPrsSideOpen) { resetProjectPrsData(); void loadProjectPrs(); }
+        else closeProjectPrs();
+      }
       $('title').textContent = thread.title; $('project').textContent = thread.project;
-      if (sendEnabled) {
+      {
         const beforeStatus = submissions.get(id);
         const result = await api('/api/submission?thread=' + encodeURIComponent(id));
         if (id !== selected) return;
@@ -1915,10 +2324,10 @@ async function refresh() {
         const statusCurrent = submissions.get(id) === beforeStatus && !sending && !(local?.state === 'unknown' && Date.now() - local.startedAt < 30000 && result.submission && result.submission.request_id !== local.request_id);
         if (statusCurrent && result.submission) {
           const sameRequest = result.submission.request_id === local?.request_id;
-          const record = {...result.submission, text:sameRequest ? local?.text : undefined, startedAt:sameRequest ? local?.startedAt : undefined};
+          const record = {...result.submission, text:sameRequest ? local?.text : undefined, preserveDraft:sameRequest && local?.preserveDraft === true, startedAt:sameRequest ? local?.startedAt : undefined};
           submissions.set(id, record); save('submission', id, record);
           voiceDelivery(id, record);
-          if (['observed', 'context-clear-requested', 'context-changed', 'context-cleared'].includes(record.state) && local?.request_id === record.request_id && local?.text !== undefined && (drafts.get(id) ?? saved('draft', id, '')) === local.text) {
+          if (!local?.preserveDraft && ['observed', 'context-clear-requested', 'context-changed', 'context-cleared'].includes(record.state) && local?.request_id === record.request_id && local?.text !== undefined && (drafts.get(id) ?? saved('draft', id, '')) === local.text) {
             drafts.set(id, ''); save('draft', id, ''); $('prompt').value = '';
           }
         } else if (statusCurrent && !result.submission && local && ['unknown', 'submitted'].includes(local.state) && (!local.startedAt || Date.now() - local.startedAt >= 30000)) {
@@ -2028,9 +2437,10 @@ async function refresh() {
     }
     if ($('notice').dataset.connection) { $('notice').textContent = ''; delete $('notice').dataset.connection; }
     setConnectionStatus('Connected', 'connected');
+    focusRestoredComposer();
   } catch (error) {
     if (handsfree) stopHandsfree();
-    sendEnabled = false; busySendEnabled = false; interruptEnabled = false; attachmentsEnabled = false;
+    connectionReady = false; attachmentsEnabled = false;
     updateAllowedSkills([]);
     statusReady.clear(); composer();
     if (desktop && !desktopConnected) return;
@@ -2073,17 +2483,18 @@ $('search').addEventListener('input', navigation);
 window.addEventListener('focus', refresh);
 function clearConnectionView() {
   messageSnapshot = null;
+  updateProjectPrsCapability(false);
   if (conversationSearch.open) conversationSearch.close();
   resetConversationSearch();
   finishRecentThreads(false);
   compatibilityChecked = false; compatibilityError = '';
-  updateAllowedSkills([]); interruptEnabled = false;
+  updateAllowedSkills([]);
   $('about-server').textContent = 'Server: not connected';
   $('about-compatibility').textContent = '';
   stopHandsfree(); stopSpeech(false); dictProviders = []; $('dict-provider').replaceChildren();
   for (const shot of screenshotDrafts.values()) URL.revokeObjectURL(shot.url);
   screenshotDrafts.clear(); attachmentsEnabled = false;
-  threads = []; selected = null; previous = ''; sendEnabled = false; busySendEnabled = false; statusReady.clear(); submissions.clear(); drafts.clear(); $('prompt').value = ''; composer();
+  threads = []; selected = null; previous = ''; connectionReady = false; statusReady.clear(); submissions.clear(); drafts.clear(); $('prompt').value = ''; composer();
   navigation(); $('messages').replaceChildren();
   $('title').textContent = 'Select a thread'; $('project').textContent = 'WORKSPACE';
 }
@@ -2119,13 +2530,12 @@ if (desktop) {
   });
 }
 // Dictation is browser-first: native webview microphone/transport support is not claimed.
-const dictationPanel = document.createElement('details');
+const dictationPanel = document.createElement('div');
 dictationPanel.id = 'dictation';
-dictationPanel.innerHTML = `<summary>Voice settings and results</summary><div class="dictation-controls"><select id="dict-provider" aria-label="Dictation provider"></select><button id="dict-delete" type="button">Delete audio/results</button></div><label>Vocabulary hints (one term or phrase per line; 80 words / 1000 bytes)<textarea id="dict-vocab" maxlength="1000" rows="2"></textarea></label><label><input id="dict-context" type="checkbox"> Include vocabulary hints for single transcription</label><p id="dict-consent-label"></p><p id="dict-privacy"></p><div class="dictation-controls"><button id="dict-transcribe" type="button">Transcribe (1 paid call)</button><button id="dict-compare" type="button">Compare hints off/on (2 paid calls)</button></div><p id="dict-status" role="status">Dictate with Ctrl/Cmd+Shift+D. Stop transcribes into your draft; never auto-Send.</p><div id="dict-results"></div><small>No automatic sending, session context, correction rewriting, or learning. Adaptive vocabulary is future work. Hands-free sending is a separate explicit opt-in below.</small>`;
+dictationPanel.innerHTML = `<div class="dictation-controls"><select id="dict-provider" aria-label="Dictation provider"></select><button id="dict-delete" type="button">Delete audio/results</button></div><label>Vocabulary hints (one term or phrase per line; 80 words / 1000 bytes)<textarea id="dict-vocab" maxlength="1000" rows="2"></textarea></label><label><input id="dict-context" type="checkbox"> Include vocabulary hints for single transcription</label><p id="dict-consent-label"></p><p id="dict-privacy"></p><div class="dictation-controls"><button id="dict-transcribe" type="button">Transcribe (1 paid call)</button><button id="dict-compare" type="button">Compare hints off/on (2 paid calls)</button></div><p id="dict-status" role="status">Dictate with Ctrl/Cmd+Shift+D. Stop transcribes into your draft; never auto-Send.</p><div id="dict-results"></div><small>No automatic sending, session context, correction rewriting, or learning. Adaptive vocabulary is future work. Hands-free sending is a separate explicit opt-in below.</small>`;
 $('voice-settings').append(dictationPanel);
 function openVoiceSettings() {
-  dictationPanel.open = true;
-  openSettings();
+  openSettings('voice');
 }
 const dictMic = document.createElement('button');
 dictMic.id = 'dict-record'; dictMic.type = 'button';
@@ -2628,32 +3038,52 @@ function voiceTranscript(text, epoch, target) {
 window.addEventListener('keydown', event => { if (event.key === 'Escape' && handsfree) { event.preventDefault(); stopHandsfree(); } }, true);
 window.addEventListener('pagehide', () => { stopHandsfree(); stopSpeech(false); });
 dictState();
-const mobileToolsButton = document.createElement('button');
-mobileToolsButton.id = 'mobile-tools-trigger'; mobileToolsButton.type = 'button';
-mobileToolsButton.setAttribute('aria-label', 'More composer actions'); mobileToolsButton.title = 'More composer actions';
-mobileToolsButton.setAttribute('aria-haspopup', 'dialog');
-mobileToolsButton.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
-$('prompt').before(mobileToolsButton);
-const mobileTools = document.createElement('dialog'); mobileTools.id = 'mobile-tools-dialog';
-mobileTools.setAttribute('aria-label', 'Composer actions');
-mobileTools.innerHTML = '<div class="settings-header"><h2>Composer actions</h2><button type="button" id="mobile-tools-close" aria-label="Close composer actions">Close</button></div><div id="mobile-tools-body"><button id="stop-agent" type="button" hidden>Stop agent</button></div>';
-document.body.append(mobileTools);
-$('stop-agent').onclick = () => { mobileTools.close(); void stopAgent(); };
-const mobileActionControls = [document.querySelector('.picker-anchor'), $('attach-screenshot'), $('handsfree')];
-const mobileActionHomes = mobileActionControls.map(node => { const marker=document.createComment('composer action home'); node.before(marker); return marker; });
-const compactComposer = matchMedia('(max-width:650px)');
-function placeMobileActions() {
-  mobileActionControls.forEach((node,index) => {
-    if (compactComposer.matches) $('mobile-tools-body').append(node);
-    else mobileActionHomes[index].after(node);
+// T3-inspired settings workspace; move existing controls rather than cloning.
+function initializeSettingsWorkspace() {
+  const body = settingsDialog.querySelector('.settings-body');
+  const general = body.querySelector('[aria-labelledby="input-title"]');
+  const appearance = body.querySelector('.appearance-settings');
+  const voice = $('voice-settings');
+  const connection = $('web-token-form')?.closest('section') || document.createElement('section');
+  if (desktop) connection.innerHTML = '<h3>SSH connection</h3><p>Use the connection controls in the thread sidebar. Harken connects to your existing server; it does not start one.</p>';
+  const session = document.createElement('section'); session.id = 'session-settings';
+  session.innerHTML = '<h3>Session controls</h3><p>Use the same coding session. Your draft stays in the composer.</p><div id="session-mobile-actions"></div><button id="stop-agent" type="button" hidden>Stop agent</button>';
+  const connectorsPanel = document.createElement('section'); connectorsPanel.append(projectPrsSettings);
+  session.append(skillSettings);
+  const layout = document.createElement('div'); layout.className = 'settings-layout';
+  const nav = document.createElement('nav'); nav.id = 'settings-nav'; nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', 'Settings sections');
+  const content = document.createElement('div'); content.id = 'settings-content';
+  const sectionHeading = document.createElement('h3'); sectionHeading.id = 'settings-section-title'; content.append(sectionHeading);
+  const sections = [['general','General',general],['appearance','Appearance',appearance],['voice','Voice',voice],['session','Session',session],['connection','Connection',connection],['connectors','Data connectors',connectorsPanel],['shortcuts','Shortcuts',shortcutsSection],['about','About',about]];
+  for (const [id, title, controls] of sections) {
+    const tab = document.createElement('button'); tab.id = 'settings-tab-' + id; tab.type = 'button'; tab.textContent = title;
+    tab.setAttribute('role','tab'); tab.setAttribute('aria-controls','settings-panel-' + id); tab.onclick = () => { closePicker(); selectSettingsSection(id); };
+    const panel = document.createElement('div'); panel.id = 'settings-panel-' + id; panel.setAttribute('role','tabpanel'); panel.setAttribute('aria-labelledby',tab.id); panel.append(controls);
+    nav.append(tab); content.append(panel); settingsPanels.set(id, panel);
+  }
+  layout.append(nav, content); body.replaceChildren(layout);
+  nav.addEventListener('keydown', event => {
+    if (!['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    const tabs = [...nav.querySelectorAll('button')], index = tabs.indexOf(document.activeElement); if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (['ArrowDown','ArrowRight'].includes(event.key) ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].click(); tabs[next].focus();
   });
-  if (!compactComposer.matches && mobileTools.open && !interruptEnabled) mobileTools.close();
+  $('stop-agent').onclick = () => { settingsDialog.close(); void stopAgent(); };
+  const controls = [document.querySelector('.picker-anchor'), $('attach-screenshot'), $('handsfree')];
+  const homes = controls.map(node => { const marker = document.createComment('composer action home'); node.before(marker); return marker; });
+  const compact = matchMedia('(max-width:650px)');
+  function placeActions() {
+    closePicker();
+    controls.forEach((node, index) => {
+      if (compact.matches) (node.id === 'handsfree' ? voice : $('session-mobile-actions')).append(node);
+      else homes[index].after(node);
+    });
+  }
+  placeActions(); compact.addEventListener('change', placeActions);
+  $('attach-screenshot').addEventListener('click', () => { if (settingsDialog.open) settingsDialog.close(); });
+  settingsDialog.addEventListener('close', () => closePicker());
+  selectSettingsSection('general');
 }
-placeMobileActions(); compactComposer.addEventListener('change',placeMobileActions);
-mobileToolsButton.onclick = () => { mobileTools.showModal(); mobileToolsButton.setAttribute('aria-expanded','true'); };
-$('mobile-tools-close').onclick = () => mobileTools.close();
-mobileTools.addEventListener('close', () => { closePicker(); mobileToolsButton.setAttribute('aria-expanded','false'); mobileToolsButton.focus({preventScroll:true}); });
-mobileTools.addEventListener('click', event => { if(event.target===mobileTools){const rect=mobileTools.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)mobileTools.close();} });
-$('attach-screenshot').addEventListener('click', () => { if(mobileTools.open)mobileTools.close(); });
-$('handsfree').addEventListener('click', () => { if(mobileTools.open)mobileTools.close(); });
+initializeSettingsWorkspace();
 restoreDraft(); refresh(); setInterval(refresh, 3000);

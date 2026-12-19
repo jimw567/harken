@@ -65,16 +65,30 @@ Search is bounded to avoid unbounded I/O/memory:
 - One search/exchange operation runs at a time; another receives a busy response.
 
 A session that cannot be fully scanned within the limits is skipped rather than
-searched as an arbitrary prefix with an unknown active branch. Missing,
-malformed, ambiguous, changing, oversized, or incomplete-chain transcripts are
-reported through **Search incomplete** coverage. Never interpret no hits as
-proof a keyword is absent when coverage is incomplete. Search does not fall back
-to archived sessions to fill missing results.
+searched as an arbitrary prefix with an unknown active branch. Exact duplicate
+UUID records are tolerated only when every parsed field agrees, including message
+content, parent, and visibility flags. A duplicate does not select an older branch
+or replace the first record's raw-byte digest used to revalidate match tokens.
+
+Unreadable or ambiguous historical records can be discarded only by a later,
+unique system `compact_boundary` record with an explicit `parentUuid: null`.
+That boundary starts a new searchable chain; no earlier messages are restored,
+even if replayed or referenced later. A duplicate boundary is not a new reset.
+Corruption after the latest boundary, conflicting UUID records without a later
+reset, missing active ancestors, and cycles still fail closed. Search never
+invents missing context or returns a partial chain as complete.
+
+Missing, malformed, ambiguous, changing, oversized, or incomplete-chain transcripts
+that cannot be safely resolved are reported through **Search incomplete** coverage.
+Never interpret no hits as proof a keyword is absent when coverage is incomplete.
+Search does not fall back to archived sessions to fill missing results.
 
 ## Deployment
 
-Restart the updated server and refresh the browser UI. Read-only servers support
-search; `--enable-send` is not required. Browser requests use the existing bearer
+Restart the updated server with its required explicit private durable
+`--state-dir` outside HOME and refresh the browser UI. Coordinated sending is
+available on every server startup; search itself never submits input. There is
+no separate read-only server mode. Browser requests use the existing bearer
 and Host policy. Native clients need the updated allowlisted search GET routes
 and a rebuilt desktop package. Query strings are omitted from native HTTP error
 messages, and server access logging remains disabled.

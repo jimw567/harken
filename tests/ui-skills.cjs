@@ -11,8 +11,8 @@ async function scenario(browser, base, native) {
   let policy, status = 'idle', unavailable = false, receipt = null;
   function read(endpoint) {
     if (unavailable && endpoint === '/api/threads') throw Error('Synthetic disconnect');
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
-    if (endpoint === '/api/threads') return {send_enabled:true,busy_send_enabled:true,attachments_enabled:true,allowed_skills:policy,threads:[{id:thread,title:'Skills fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (endpoint === '/api/threads') return {attachments_enabled:true,allowed_skills:policy,threads:[{id:thread,title:'Skills fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
     if (endpoint.startsWith('/api/submission?')) return {submission:receipt};
     if (endpoint === '/api/dictation/providers') return {providers:[]};
     if (endpoint.startsWith('/api/models?')) return {options:[]};
@@ -28,7 +28,7 @@ async function scenario(browser, base, native) {
   page.on('pageerror', e => errors.push(e.message));
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return read(args.path);
       assert.equal(command, 'send_prompt');
@@ -66,6 +66,7 @@ async function scenario(browser, base, native) {
   policy = ['/pr','/plugin:review'];
   await page.waitForFunction(() => allowedSkills.has('/pr'));
   await page.locator('#settings-trigger').click();
+  await page.locator('#settings-tab-session').click();
   assert.match(await page.locator('#skills-policy').textContent(), /Enabled by server: \/plugin:review, \/pr/);
   assert.match(await page.locator('[aria-labelledby=skills-title]').textContent(), /config.json/);
   await page.locator('#settings-close').click();
@@ -98,10 +99,10 @@ async function scenario(browser, base, native) {
   policy = ['/pr'];
   await page.waitForFunction(() => allowedSkills.has('/pr'));
   unavailable = true;
-  await page.waitForFunction(() => allowedSkills.size === 0 && !sendEnabled);
+  await page.waitForFunction(() => allowedSkills.size === 0 && !connectionReady);
   assert.equal(await input.inputValue(), command);
   unavailable = false;
-  await page.waitForFunction(() => allowedSkills.has('/pr') && sendEnabled);
+  await page.waitForFunction(() => allowedSkills.has('/pr') && connectionReady);
   // Custom skills with screenshots reject before any upload or send.
   await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
   await input.press('Enter');
