@@ -2308,8 +2308,12 @@ async function startNativeDictation() {
         $('dict-status').textContent = dictProvider()?.native ? 'Recorded on this Mac. Transcribing on-device...' : 'Recorded on this Mac. Sending to the Harken server...';
         dictState();
         void dictTranscribe(false, true);
-      } catch (error) { $('dict-status').textContent = String(error.message || error || 'Recording failed.'); }
-      finally { dictStopping = false; dictState(); }
+      } catch (error) {
+        const message = String(error.message || error || 'Recording failed.');
+        if (handsfree && revision === dictDeleted) { stopHandsfree(); voiceState('Hands-free stopped'); voiceResult('Hands-free OFF: ' + message); }
+        $('dict-status').textContent = message;
+      }
+      finally { dictStopping = false; dictState(); flushDeferredResume(); }
     };
     const recorder = {state: 'recording', stop() { if (recorder.state === 'recording') { recorder.state = 'inactive'; void finish(); } }};
     dictRecorder = recorder;
@@ -2334,8 +2338,12 @@ async function startNativeDictation() {
     }, 50);
   } catch (error) {
     dictRecorder = null; stopInputMeter();
-    $('dict-status').textContent = String(error.message || error || 'Microphone unavailable.');
-  } finally { dictStarting = false; dictState(); }
+    const message = String(error.message || error || 'Microphone unavailable.');
+    // Hands-free with no recorder would sit "listening" and miss everything: end it (and release the warm microphone)
+    // when this session's own startup failed, and say why. A start the user already cancelled is not a failure.
+    if (handsfree && revision === dictDeleted) { stopHandsfree(); voiceState('Hands-free stopped'); voiceResult('Hands-free OFF: ' + message); }
+    $('dict-status').textContent = message;
+  } finally { dictStarting = false; dictState(); flushDeferredResume(); }
 }
 async function startDictation() {
   if (dictPending || dictStarting || dictStopping) return;
@@ -2955,10 +2963,19 @@ function stopHandsfree() {
   if ($('voice-state')) voiceState('Stopped');
   dictState();
 }
+// A restart that arrives while a capture is still starting or being finalized would be dropped, and nothing else
+// schedules another one. Remember it and run it once that finishes (resumeHandsfree re-checks everything).
+let deferredResume = null;
+function flushDeferredResume() {
+  if (deferredResume === null) return;
+  const epoch = deferredResume; deferredResume = null;
+  setTimeout(() => resumeHandsfree(epoch), 0);
+}
 function resumeHandsfree(epoch) {
   if (!handsfree || epoch !== voiceEpoch || speaking || selected !== voiceThread) return;
   if (!handsfreeProvider(dictProvider()) || !dictProvider()?.configured) { stopHandsfree(); return; }
-  if (dictPending || dictStarting || dictStopping || dictRecorder) return;
+  if (dictStarting || dictStopping) { deferredResume = epoch; return; }
+  if (dictPending || dictRecorder) return;
   voiceState('Listening'); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0;
   void startDictation();
 }

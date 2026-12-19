@@ -323,17 +323,26 @@ mod imp {
         }
     }
 
-    /// The input to use: the user's choice if it still exists, otherwise the system default input.
-    fn pick_device(selected: &Option<String>) -> Option<cpal::Device> {
-        let host = cpal::default_host();
-        if let Some(wanted) = selected {
-            if let Some(found) = host.input_devices().ok().and_then(|mut all| all.find(|d| d.name().ok().as_deref() == Some(wanted.as_str()))) { return Some(found); }
+    /// Pick from `named` (name, device) pairs. An explicit choice is honoured or refused: if that microphone is not
+    /// there, the answer is an error, never a different device, because silently recording from another input (the
+    /// built-in microphone, say) captures things the user did not choose. Only "System default" uses the default.
+    fn choose_device<T>(selected: &Option<String>, named: impl IntoIterator<Item = (Option<String>, T)>, default: impl FnOnce() -> Option<T>) -> Result<T, String> {
+        match selected {
+            Some(wanted) => named.into_iter().find(|(name, _)| name.as_deref() == Some(wanted.as_str())).map(|(_, device)| device)
+                .ok_or_else(|| "The selected microphone is not available. Reconnect it, or choose System default in Voice settings.".to_string()),
+            None => default().ok_or_else(|| "No microphone found.".to_string()),
         }
-        host.default_input_device()
+    }
+
+    /// The input to use: the user's choice, or the system default input when none was chosen.
+    fn pick_device(selected: &Option<String>) -> Result<cpal::Device, String> {
+        let host = cpal::default_host();
+        let all = if selected.is_some() { host.input_devices().map(|d| d.collect::<Vec<_>>()).unwrap_or_default() } else { Vec::new() };
+        choose_device(selected, all.into_iter().map(|d| (d.name().ok(), d)), || host.default_input_device())
     }
 
     fn open_stream(samples: &Arc<Mutex<Vec<f32>>>, capturing: &Capturing, selected: &Option<String>) -> Result<Open, String> {
-        let device = pick_device(selected).ok_or("No microphone found.")?;
+        let device = pick_device(selected)?;
         let name = device.name().unwrap_or_default();
         let config = device.default_input_config().map_err(|_| "Cannot read microphone settings.".to_string())?;
         let rate = config.sample_rate().0;
@@ -557,6 +566,19 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_chosen_microphone_is_never_replaced_by_another() {
+            let devices = || vec![(Some("Built-in".to_string()), 1), (Some("Headset".to_string()), 2)];
+            // Present: used.
+            assert_eq!(choose_device(&Some("Headset".into()), devices(), || Some(1)), Ok(2));
+            // Disconnected: an error, not the default (built-in) microphone.
+            let gone = choose_device(&Some("Gone".into()), devices(), || Some(1));
+            assert!(gone.unwrap_err().contains("not available"));
+            // Only "System default" (no choice) uses the default input.
+            assert_eq!(choose_device(&None, Vec::<(Option<String>, i32)>::new(), || Some(1)), Ok(1));
+            assert!(choose_device(&None, Vec::<(Option<String>, i32)>::new(), || None).is_err());
+        }
 
         #[test]
         fn a_start_nobody_is_waiting_for_stops_capturing() {

@@ -1,0 +1,88 @@
+'use strict';
+// Desktop-app hands-free with the native recorder: (1) a failed microphone start ends hands-free instead of leaving it
+// "listening" with no recorder; (2) a read-back that interrupts a recording does not lose the restart when the native
+// discard is slower than the playback-resume delay. Synthetic bridge only: no microphone, speech or provider is used.
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), os = require('node:os');
+const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
+(async () => {
+  const server = http.createServer((req,res) => {
+    const name = req.url === '/' ? 'index.html' : req.url.slice(1);
+    if (!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name)) return res.writeHead(404).end();
+    res.setHeader('Content-Type',name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html');
+    res.end(fs.readFileSync(path.join(root,name)));
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(),'harken-native-hf-'));
+  const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
+  try {
+    const context = await browser.newContext(), errors = [], calls = [], other = [];
+    let failStart = false, discardDelay = 0;
+    const count = name => calls.filter(c => c === name).length;
+    const fixture = url => {
+      const endpoint = new URL(url, 'http://x').pathname;
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
+      if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'HF fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+      if (endpoint === '/api/submission') return {submission:null};
+      if (endpoint === '/api/models') return {options:[]};
+      if (endpoint === '/api/dictation/providers') return {providers:[]};
+      if (endpoint === '/api/messages') return {messages:[]};
+      throw Error('Unexpected fixture path ' + endpoint);
+    };
+    await context.exposeFunction('fixtureInvoke', async (command,args) => {
+      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'connect') return {};
+      if (command === 'get_json') return fixture(args.path);
+      if (command === 'native_voices') return {voices:[]};
+      if (command === 'native_stt_status') return {available:true,recorder:true,model:'fixture'};
+      if (command === 'native_stt_devices') return {default:'Fixture mic',devices:[]};
+      if (command === 'native_stt_prepare' || command === 'native_stt_level') return command === 'native_stt_level' ? 0 : null;
+      if (command === 'native_stt_keep_warm') { calls.push(command + (args.on ? ':on' : ':off')); return null; }
+      if (command === 'native_stt_start') { calls.push(command); if (failStart) throw Error('Microphone did not start.'); return null; }
+      if (command === 'native_stt_discard') { calls.push(command); if (discardDelay) await new Promise(resolve => setTimeout(resolve, discardDelay)); return null; }
+      if (command === 'native_stt_stop') { calls.push(command); return {seconds:0.1,wall_seconds:0.1,peak:0,input_rate:48000,device:'Fixture mic'}; }
+      other.push(command); throw Error('Unexpected native command ' + command);
+    });
+    await context.addInitScript(() => {
+      window.__TAURI__ = {core:{invoke:(command,args) => window.fixtureInvoke(command,args)}};
+      window.SpeechSynthesisUtterance = class {constructor(text) {this.text = text;}};
+      Object.defineProperty(window,'speechSynthesis',{value:{getVoices:() => [{localService:true,lang:'en-US',voiceURI:'web-basic',name:'Web Basic'}],cancel(){},speak(u){setTimeout(() => u.onend && u.onend(),20);},addEventListener(){}}});
+    });
+    await context.route('**/api/**', async route => {
+      const request = route.request();
+      if (request.method() !== 'GET') {other.push(request.url()); return route.fulfill({status:400,json:{error:'Unexpected mutation'}});}
+      await route.fulfill({json:fixture(request.url())});
+    });
+    const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
+    await page.goto('http://127.0.0.1:' + server.address().port + '/#token=fixture');
+    await page.locator('#ssh-target').fill('fixture.example'); await page.locator('#server-token').fill('fixture');
+    await page.locator('#connect-button').click();
+    await page.locator('button.thread').filter({hasText:'HF fixture'}).click();
+    await page.waitForFunction(() => nativeRecorder === true && dictProviders.some(p => p.native && p.configured));
+    await page.evaluate(() => { if (document.getElementById('settings-dialog')?.open) document.getElementById('settings-close').click(); });
+    // 1. A microphone that fails to start must end hands-free, release the warm microphone and say why.
+    failStart = true;
+    await page.locator('#handsfree').click();
+    await page.waitForFunction(() => handsfree === false && dictStarting === false);
+    assert.equal(await page.locator('#handsfree').getAttribute('aria-pressed'), 'false');
+    assert(calls.includes('native_stt_keep_warm:off'), 'the warm microphone was not released');
+    assert.match(await page.locator('#dict-status').textContent(), /did not start/);
+    assert.match(await page.evaluate(() => document.getElementById('voice-feedback')?.textContent || voiceFeedback.textContent), /Hands-free OFF: Microphone did not start/);
+    // 2. A read-back that interrupts a recording must not lose the hands-free restart when native discard is slow.
+    failStart = false; calls.length = 0;
+    await page.locator('#handsfree').click();
+    await page.waitForFunction(() => Boolean(dictRecorder));
+    assert.equal(count('native_stt_start'), 1);
+    discardDelay = 900;
+    await page.evaluate(() => { speakText('Reply read-back.'); });
+    await page.waitForFunction(() => dictStopping === true);
+    await page.waitForTimeout(500); // playback finished and its 300 ms resume already ran while finalization was still busy
+    assert.equal(count('native_stt_start'), 1, 'restarted while the old capture was still being finalized');
+    await page.waitForFunction(() => Boolean(dictRecorder) && !dictStopping, null, {timeout: 8000});
+    assert.equal(count('native_stt_start'), 2, 'the hands-free restart was lost');
+    assert.equal(await page.evaluate(() => handsfree), true);
+    assert.deepEqual(other, []); assert.deepEqual(errors, []);
+    console.log('PASS: native hands-free stops on a failed microphone start and keeps its restart after an interrupted recording');
+  } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}
+})().catch(error => {console.error(error);process.exitCode=1;});
