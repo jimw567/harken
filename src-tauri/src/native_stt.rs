@@ -159,9 +159,17 @@ mod imp {
             let (reply, wait) = mpsc::channel();
             worker(&mut inner).tx.send(Cmd::Start(reply)).map_err(|_| "Microphone worker stopped.")?;
             // Returns only once audio is really flowing, so the UI never shows "recording" early.
-            let (rate, device) = wait
-                .recv_timeout(Duration::from_secs(20))
-                .map_err(|_| "Microphone did not start. Check Sound input and microphone permission.".to_string())??;
+            let reply = match wait.recv_timeout(Duration::from_secs(20)) {
+                Ok(reply) => reply,
+                Err(_) => {
+                    // The worker may still finish this Start after we give up. Queue a Stop behind it (commands run in
+                    // order) so a late success cannot leave an orphaned capture that nothing owns.
+                    let (stop_reply, _) = mpsc::channel();
+                    let _ = worker(&mut inner).tx.send(Cmd::Stop(stop_reply));
+                    return Err("Microphone did not start. Check Sound input and microphone permission.".to_string());
+                }
+            };
+            let (rate, device) = reply?;
             inner.recording = Some((rate, Instant::now()));
             inner.active = Some(device);
             Ok(())
@@ -399,6 +407,14 @@ mod imp {
         Ok(())
     }
 
+    /// Hand a Start result to its caller. If the caller already gave up, a successful start must not keep capturing:
+    /// clear the flag and report that nobody received it.
+    fn deliver_start(reply: &mpsc::Sender<Result<(u32, String), String>>, result: Result<(u32, String), String>, capturing: &Capturing) -> bool {
+        let delivered = reply.send(result).is_ok();
+        if !delivered { capturing.store(false, Ordering::SeqCst); }
+        delivered
+    }
+
     fn worker_loop(rx: mpsc::Receiver<Cmd>, samples: Arc<Mutex<Vec<f32>>>, capturing: Capturing) {
         let mut current: Option<Open> = None;
         let mut selected: Option<String> = None;
@@ -455,7 +471,11 @@ mod imp {
                     // A stream that stalled or went silent is dead (device unplugged, headset reconnected under the
                     // same name): drop it so the next Start opens a fresh one instead of failing until restart.
                     if result.is_err() { capturing.store(false, Ordering::SeqCst); current = None; playing = false; }
-                    let _ = reply.send(result);
+                    // Nobody is waiting for this Start any more (it timed out): stop capturing rather than record unowned.
+                    if !deliver_start(&reply, result, &capturing) && !warm {
+                        if let Some(open) = current.as_ref() { let _ = open.stream.pause(); }
+                        playing = false;
+                    }
                 }
                 Cmd::Stop(reply) => {
                     capturing.store(false, Ordering::SeqCst);
@@ -537,6 +557,21 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_start_nobody_is_waiting_for_stops_capturing() {
+            let capturing: Capturing = Arc::new(AtomicBool::new(true));
+            let (reply, wait) = mpsc::channel();
+            drop(wait); // the caller timed out and went away
+            assert!(!deliver_start(&reply, Ok((48_000, "mic".into())), &capturing));
+            assert!(!capturing.load(Ordering::SeqCst), "an unowned capture must be switched off");
+            // A caller that is still waiting gets the result and capture stays on.
+            let capturing: Capturing = Arc::new(AtomicBool::new(true));
+            let (reply, wait) = mpsc::channel();
+            assert!(deliver_start(&reply, Ok((48_000, "mic".into())), &capturing));
+            assert_eq!(wait.recv().unwrap().unwrap().0, 48_000);
+            assert!(capturing.load(Ordering::SeqCst));
+        }
 
         #[test]
         fn resample_keeps_duration_and_level() {

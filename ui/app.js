@@ -1830,7 +1830,7 @@ captureAudio.addEventListener('play', () => {
   if (handsfree) stopHandsfree(); else { dictDeleted++; dictStop(); }
   stopSpeech(false);
 });
-let dictClip = null, dictRecorder = null, dictStream = null, dictPending = false, dictTimer = null, dictStarting = false, dictDeleted = 0, dictCancelled = false;
+let dictClip = null, dictRecorder = null, dictStream = null, dictPending = false, dictTimer = null, dictStarting = false, dictStopping = false, dictDeleted = 0, dictCancelled = false;
 let dictProviders = [];
 // Hands-free listens continuously, so it is limited to local providers plus any provider the server explicitly
 // marks as allowed for it (the configured voice gateway). OpenAI and Deepgram stay manual-only.
@@ -1862,15 +1862,15 @@ function dictState() {
   // hands-free loop is between recordings. Never disable the only visible Stop.
   $('dict-record').disabled = false;
   const recording = Boolean(dictRecorder);
-  const cancellable = handsfree || dictStarting || dictPending;
-  const label = dictCancelled && (dictStarting || dictPending) ? 'Voice stopped; finishing cancellation' : handsfree ? 'Stop hands-free' : dictStarting ? 'Cancel microphone startup' : dictPending ? 'Cancel transcription' : recording ? 'Stop recording and transcribe' : 'Start dictation';
+  const cancellable = handsfree || dictStarting || dictStopping || dictPending;
+  const label = dictCancelled && (dictStarting || dictStopping || dictPending) ? 'Voice stopped; finishing cancellation' : handsfree ? 'Stop hands-free' : dictStarting ? 'Cancel microphone startup' : dictStopping || dictPending ? 'Cancel transcription' : recording ? 'Stop recording and transcribe' : 'Start dictation';
   dictMic.setAttribute('aria-label', label);
   dictMic.title = label + ' (Ctrl/Cmd+Shift+D)' + (recording ? '; Escape discards' : '');
-  dictMic.setAttribute('aria-busy', String(dictStarting || dictPending));
+  dictMic.setAttribute('aria-busy', String(dictStarting || dictStopping || dictPending));
   dictMic.classList.toggle('recording', recording);
   dictMic.innerHTML = cancellable || recording ? '<span class="dict-stop" aria-hidden="true"></span>' : dictMicGlyph;
   for (const id of ['dict-transcribe', 'dict-compare']) $(id).disabled = dictPending || !dictClip || Boolean(dictRecorder) || !$('dict-provider').value || !clipMatchesProvider();
-  $('dict-provider').disabled = dictPending || dictStarting || Boolean(dictRecorder);
+  $('dict-provider').disabled = dictPending || dictStarting || dictStopping || Boolean(dictRecorder);
   $('dict-delete').disabled = false;
 }
 // Hands-free pause detection, fed one microphone level (RMS, 0..1) every ~50 ms by either recorder.
@@ -1915,7 +1915,7 @@ $('dict-delete').onclick = () => {
 };
 $('dict-record').onclick = () => {
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
-  if (dictPending || dictStarting) {
+  if (dictPending || dictStarting || dictStopping) {
     dictCancelled = true;
     dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null; dictState();
     $('dict-status').textContent = 'Voice capture/transcription canceled. Draft preserved.'; return;
@@ -1937,6 +1937,9 @@ async function startNativeDictation() {
     const started = Date.now();
     const finish = async () => {
       stopInputMeter(); clearInterval(dictTimer); dictRecorder = null;
+      // Stay busy until the Rust recorder has handed over this clip: a second Start in this window would discard or
+      // overwrite it, and this continuation could then transcribe the new (or deleted) capture.
+      dictStopping = true; dictState();
       try {
         if (revision !== dictDeleted) { await invoke('native_stt_discard'); return; }
         const info = await invoke('native_stt_stop');
@@ -1949,7 +1952,7 @@ async function startNativeDictation() {
         dictState();
         void dictTranscribe(false, true);
       } catch (error) { $('dict-status').textContent = String(error.message || error || 'Recording failed.'); }
-      finally { dictState(); }
+      finally { dictStopping = false; dictState(); }
     };
     const recorder = {state: 'recording', stop() { if (recorder.state === 'recording') { recorder.state = 'inactive'; void finish(); } }};
     dictRecorder = recorder;
@@ -1978,7 +1981,7 @@ async function startNativeDictation() {
   } finally { dictStarting = false; dictState(); }
 }
 async function startDictation() {
-  if (dictPending || dictStarting) return;
+  if (dictPending || dictStarting || dictStopping) return;
   if (dictRecorder) { dictStop(); return; }
   if (!dictProvider()?.configured) {
     openVoiceSettings();
@@ -2058,7 +2061,7 @@ async function startDictation() {
 // Settings may close without ending capture. Escape discards, never transcribes.
 window.addEventListener('keydown', event => {
   if (event.isComposing) return;
-  if (event.key === 'Escape' && (dictStarting || dictRecorder || dictPending)) {
+  if (event.key === 'Escape' && (dictStarting || dictStopping || dictRecorder || dictPending)) {
     event.preventDefault(); event.stopImmediatePropagation(); $('dict-delete').click();
     $('dict-status').textContent = 'Recording discarded. Nothing transcribed or sent.'; return;
   }
@@ -2336,18 +2339,21 @@ function speakNative(text, choice, onComplete) {
   const epoch = voiceEpoch, speech = ++speechEpoch, thread = selected;
   if (handsfree) { dictDeleted++; dictAbort?.abort(); dictStop(); }
   speaking = true; voiceState('Speaking');
-  invoke('native_speak', {voice: choice.name, text}).then(() => {
+  const failed = reason => {
     if (speech !== speechEpoch) return;
+    speaking = false; $('speech-stop').hidden = true;
+    voiceResult('System voice failed (' + String(reason).slice(0, 80) + '). Trying this device\'s basic voice.');
+    // Continue with a basic voice if there is one; otherwise keep hands-free listening instead of stranding it.
+    if (!speakLocal(text, onComplete, false) && handsfree && selected === thread && epoch === voiceEpoch) setTimeout(() => resumeHandsfree(epoch), 300);
+  };
+  invoke('native_speak', {voice: choice.name, text}).then(result => {
+    if (speech !== speechEpoch) return;
+    // The bridge resolves with {ok:false} when the system speech tool exits with an error; an intentional stop is not a failure.
+    if (result && result.ok === false && !result.stopped) { failed('speech tool error'); return; }
     speaking = false; $('speech-stop').hidden = true;
     onComplete?.(); automaticSpeech = null;
     if (selected === thread) setTimeout(() => resumeHandsfree(epoch), 300);
-  }).catch(error => {
-    if (speech !== speechEpoch) return;
-    speaking = false; $('speech-stop').hidden = true;
-    voiceResult('System voice failed (' + String(error?.message || error).slice(0, 80) + '). Trying this device\'s basic voice.');
-    // Continue with a basic voice if there is one; otherwise keep hands-free listening instead of stranding it.
-    if (!speakLocal(text, onComplete, false) && handsfree && selected === thread && epoch === voiceEpoch) setTimeout(() => resumeHandsfree(epoch), 300);
-  });
+  }, error => failed(error?.message || error));
   return true;
 }
 function speakLocal(text, onComplete = null, allowNative = true) {
@@ -2596,7 +2602,7 @@ function stopHandsfree() {
 function resumeHandsfree(epoch) {
   if (!handsfree || epoch !== voiceEpoch || speaking || selected !== voiceThread) return;
   if (!handsfreeProvider(dictProvider()) || !dictProvider()?.configured) { stopHandsfree(); return; }
-  if (dictPending || dictStarting || dictRecorder) return;
+  if (dictPending || dictStarting || dictStopping || dictRecorder) return;
   voiceState('Listening'); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0;
   void startDictation();
 }
@@ -2604,7 +2610,7 @@ $('handsfree').onclick = () => {
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
   // The macOS app listens with its native recorder; browsers need secure capture plus WebAudio for levels.
   const canCapture = nativeRecorder || (window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
-  if (!canCapture || !selected || !dictProvider()?.configured || !handsfreeProvider(dictProvider()) || dictPending || dictStarting || dictRecorder) {
+  if (!canCapture || !selected || !dictProvider()?.configured || !handsfreeProvider(dictProvider()) || dictPending || dictStarting || dictStopping || dictRecorder) {
     voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   handsfree = true; voiceThread = selected; voiceEpoch++;

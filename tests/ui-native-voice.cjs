@@ -17,7 +17,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
     const context = await browser.newContext(), errors = [], speakCalls = [], other = [];
-    let stops = 0, release = null, hold = false, fail = false;
+    let stops = 0, release = null, hold = false, fail = false, badExit = false;
     const voices = [{name:'Albert',lang:'en-US'},{name:'Samantha',lang:'en-US'},{name:'Nathan (Enhanced)',lang:'en-US'},{name:'Bad News',lang:'en-US'},{name:'Ava (Premium)',lang:'en-US'}];
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
@@ -38,6 +38,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
       if (command === 'native_speak') {
         speakCalls.push(args);
         if (fail) throw Error('say failed');
+        if (badExit) return {stopped:false,ok:false};
         if (hold) return new Promise(resolve => {release = () => resolve({stopped:true,ok:true});});
         return {stopped:false,ok:true};
       }
@@ -92,6 +93,12 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     await page.evaluate(() => speakText('Fallback text.'));
     await page.waitForFunction(() => window.webSpoken.length === 1);
     assert.deepEqual(await page.evaluate(() => window.webSpoken), ['Fallback text.']);
+    // The speech tool exiting with an error resolves normally with ok:false; that is a failure, not completed playback.
+    fail = false; badExit = true;
+    await page.evaluate(() => speakText('Exit failure text.'));
+    await page.waitForFunction(() => window.webSpoken.length === 2);
+    assert.equal((await page.evaluate(() => window.webSpoken))[1], 'Exit failure text.');
+    badExit = false;
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native system voices are listed, ranked, spoken, sampled, stopped and fall back (desktop bridge)');
   } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}
