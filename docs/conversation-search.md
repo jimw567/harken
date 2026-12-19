@@ -32,6 +32,10 @@ Click a result to open its prompt and associated visible responses inside a
 ID, active-chain membership, file identity, and matched-record digest. A result
 from an ended, changed, or no-longer-authorized session is refused. Signed match
 tokens expire after ten minutes and on server restart; search again if needed.
+Invalid/expired match tokens return HTTP 410, not an authentication/Host failure,
+so opening an old result does not disconnect the desktop tunnel. Public results
+and tokens do not expose raw CLI session IDs; a per-process keyed binding keeps
+session-change checks server-side.
 
 This view does not switch the active thread, overwrite your draft, reinsert old
 messages into retained history, add prompt-recall entries, or trigger read-back.

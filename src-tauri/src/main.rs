@@ -149,7 +149,19 @@ fn route(path: &str) -> Result<(), String> {
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" {
         return Ok(());
     }
-    if let Some(query) = path.strip_prefix("/api/messages?").or_else(|| path.strip_prefix("/api/submission?")).or_else(|| path.strip_prefix("/api/reconciliation?")).or_else(|| path.strip_prefix("/api/models?")) {
+    if let Some(query) = path.strip_prefix("/api/messages?") {
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        let thread = fields.iter().filter(|(key, _)| key == "thread").collect::<Vec<_>>();
+        let revision = fields.iter().filter(|(key, _)| key == "revision").collect::<Vec<_>>();
+        if thread.len() == 1 && !thread[0].1.is_empty() && thread[0].1.len() <= 512
+            && !thread[0].1.chars().any(char::is_control)
+            && revision.len() <= 1 && fields.len() == 1 + revision.len()
+            && revision.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())) {
+            return Ok(());
+        }
+        return Err("Exact thread and optional revision required.".into());
+    }
+    if let Some(query) = path.strip_prefix("/api/submission?").or_else(|| path.strip_prefix("/api/reconciliation?")).or_else(|| path.strip_prefix("/api/models?")) {
         let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
         if fields.len() == 1
             && fields[0].0 == "thread"
@@ -290,6 +302,10 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     *state.0.lock().await = None;
     Ok(())
 }
+fn optional_read_error(path: &str, error: &str) -> bool {
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?"))
+        && error.starts_with("Harken server returned HTTP ")
+}
 #[tauri::command]
 async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     route(&path)?;
@@ -314,9 +330,7 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
         Err(error) => {
             // Stale/expired matches, bounded scans and a busy search are normal
             // application responses, not evidence that the SSH tunnel failed.
-            if path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") {
-                if error.starts_with("Harken server returned HTTP ") { return Err(error); }
-            }
+            if optional_read_error(&path, &error) { return Err(error); }
             connection.stop();
             connection.retry_after = Instant::now() + Duration::from_secs(10);
             if error == "Harken server rejected the token." || error.starts_with("SSH exited.") {
@@ -724,9 +738,18 @@ mod tests {
         }
     }
     #[test]
+    fn expired_search_is_an_application_error() {
+        assert!(optional_read_error("/api/search/exchange?token=expired", "Harken server returned HTTP 410 while requesting /api/search/exchange."));
+        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server rejected the token."));
+        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server unavailable."));
+    }
+    #[test]
     fn only_read_routes() {
         assert!(route("/api/threads").is_ok());
         assert!(route("/api/messages?thread=abc%2Fdef").is_ok());
+        assert!(route(&format!("/api/messages?thread=abc&revision={}", "a".repeat(64))).is_ok());
+        assert!(route("/api/messages?thread=abc&revision=bad").is_err());
+        assert!(route(&format!("/api/messages?thread=abc&revision={}&revision={}", "a".repeat(64), "b".repeat(64))).is_err());
         for path in [
             "http://evil/api/threads",
             "/api/send",

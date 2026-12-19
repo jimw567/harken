@@ -27,16 +27,17 @@ Herdr 0.8.0 supports the working/running path: it writes text immediately using
 bracketed paste and schedules Enter 300 ms later. This does not intentionally
 interrupt work or clear a terminal draft, but the terminal draft/input race
 remains. Avoid concurrent terminal typing, pane changes, and other controllers.
-Harken spaces inline prompt transport by 500 ms under its submission lock to
-reduce rapid text/Enter collisions. It does not guarantee lossless delivery.
+Harken spaces inline prompt transport by 500 ms, releasing its locks during the
+wait and rechecking before dispatch, to reduce rapid text/Enter collisions.
+It does not guarantee lossless delivery.
 That is transport spacing, not a future-turn scheduler or native queue acknowledgment.
 
 The internal journal state `accepted` means transport
 acknowledgment only. It does not mean natively enqueued, observed, or executed.
-Ordinary receipt matching still requires exact text in the first eligible user
-transcript record after the saved pre-dispatch offset; Harken never skips to a
-later candidate to manufacture a match. Several inputs buffered before a
-transcript update can therefore remain unobserved. Unconfirmed notifications
+Acknowledged ordinary receipts use distinct exact-text transcript records after
+the saved offsets, assigned in journal order while skipping mismatches and
+already claimed UUIDs. Commands and unknown transport outcomes still require
+first-eligible-user evidence. Combined input may stay unobserved. Unconfirmed notifications
 expire after 30 seconds without replay or a claim of failure/success.
 
 Each ordinary prompt sent from the current browser tab also has its own local

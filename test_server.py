@@ -80,6 +80,47 @@ class TranscriptTests(unittest.TestCase):
             server.recent(path)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_compaction_bookkeeping_is_hidden_without_breaking_active_chain(self):
+        rows = [self.row('old', None, 'user', 'Before compaction'),
+                dict(self.row('boundary', None, 'system', ''), subtype='compact_boundary'),
+                dict(self.row('summary', 'boundary', 'user', 'Internal summary'), isCompactSummary=True),
+                dict(self.row('command', 'summary', 'user',
+                              '<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>'),
+                     timestamp=datetime.now(timezone.utc).isoformat()),
+                self.row('stdout', 'command', 'user',
+                         '\x1b[2m <local-command-stdout>Compacted; hook output</local-command-stdout>\x1b[22m'),
+                self.row('caveat', 'stdout', 'user',
+                         '<local-command-caveat>Internal command context</local-command-caveat>'),
+                self.row('prompt', 'caveat', 'user', 'Next question'),
+                self.row('answer', 'prompt', 'assistant', [{'type': 'text', 'text': 'Next answer'}])]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'session.jsonl'
+            original = b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+            path.write_bytes(original)
+            result = server.recent(path)
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual([message['id'] for message in result['messages']], ['command', 'prompt', 'answer'])
+        self.assertEqual(result['messages'][0]['text'], '/compact')
+        self.assertEqual(result['messages'][0]['kind'], 'command')
+        self.assertEqual(result['activity']['id'], 'answer')
+
+    def test_internal_compaction_filters_handle_text_blocks_and_preserve_literal_examples(self):
+        for role in ('user', 'assistant'):
+            with self.subTest(role=role):
+                rows = [self.row('prompt', None, 'user', 'Question'),
+                        self.row('answer', 'prompt', 'assistant', [{'type': 'text', 'text': 'Answer'}]),
+                        dict(self.row('summary', 'answer', role, [{'type': 'text', 'text': 'Internal summary'}]),
+                             isCompactSummary=True),
+                        self.row('stdout', 'summary', 'user', [{'type': 'text', 'text':
+                                 ' \n<local-command-stdout>Internal output</local-command-stdout>'}])]
+                result = self.parse(rows, limit=2)
+                self.assertEqual([message['id'] for message in result['messages']], ['prompt', 'answer'])
+                self.assertEqual(result['activity']['id'], 'answer')
+        text = 'Example: <local-command-stdout>literal text</local-command-stdout>'
+        self.assertEqual(self.parse([self.row('example', None, 'user', text)])['messages'][0]['text'], text)
+        self.assertEqual(self.parse([self.row('ordinary', None, 'user', 'Internal summary')])['messages'][0]['text'],
+                         'Internal summary')
+
     def test_model_from_latest_active_assistant(self):
         a = self.row('a', None, 'assistant', 'first'); a['message']['model'] = 'model-one'
         b = self.row('b', 'a', 'assistant', 'other branch'); b['message']['model'] = 'wrong-model'

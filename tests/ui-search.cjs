@@ -7,14 +7,14 @@ async function scenario(browser,base,native,mobile){
  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:900}}),errors=[],mutations=[],requests=[];
  let incomplete=false,stale=false,delayed=false,release=null;
  const fixtures=[{id:a,title:'Alpha fixture',project:'/workspace/alpha',server:'fixture',cli:'claude',status:'idle'},{id:b,title:'Beta fixture',project:'/workspace/beta',server:'fixture',cli:'claude',status:'done'}];
- const result={thread:b,session:'current-session',message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
+ const result={thread:b,message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;requests.push(p);
   if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
   if(p==='/api/threads')return{threads:fixtures};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
-  if(p==='/api/messages')return{messages:[{id:'current',role:'user',text:'Current retained prompt'}]};
+  if(p==='/api/messages')return parsed.searchParams.has('revision')?{unchanged:true,revision:'a'.repeat(64)}:{revision:'a'.repeat(64),messages:[{id:'current',role:'user',text:'Current retained prompt'}]};
   if(p==='/api/search'){
    if(delayed)await new Promise(resolve=>release=resolve);
    const query=parsed.searchParams.get('q'),offset=Number(parsed.searchParams.get('offset'));
@@ -22,8 +22,8 @@ async function scenario(browser,base,native,mobile){
   }
   if(p==='/api/search/exchange'){
    assert.equal(parsed.searchParams.get('token'),'signed-fixture');
-   if(stale){const error=new Error('Stale session');error.status=409;throw error;}
-   return{thread:b,session:'current-session',match_id:'old-answer',bounded:false,messages:[{id:'old-prompt',role:'user',timestamp:'2000-01-01T00:00:00Z',text:'Please fix keyboard focus.'},{id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',text:'The \x1b[32mkeyboard focus\x1b[0m fix is <img src=x onerror=alert(1)> plain text.\r\n\tcode\x00'}]};
+   if(stale){const error=new Error(native?'Harken server returned HTTP 410 while requesting /api/search/exchange.':'Expired match token');error.status=410;throw error;}
+   return{thread:b,match_id:'old-answer',bounded:false,messages:[{id:'old-prompt',role:'user',timestamp:'2000-01-01T00:00:00Z',text:'Please fix keyboard focus.'},{id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',text:'The \x1b[32mkeyboard focus\x1b[0m fix is <img src=x onerror=alert(1)> plain text.\r\n\tcode\x00'}]};
   }
   throw Error('Unexpected route '+p);
  }
@@ -38,6 +38,8 @@ async function scenario(browser,base,native,mobile){
  if(mobile)await page.locator('#sidebar-toggle').click();
  await page.locator('button.thread').first().click();await page.waitForFunction(()=>!busy&&document.querySelector('#messages article'));
  await page.locator('#prompt').fill('Unsent draft');
+ await page.evaluate(async()=>{await refresh();});
+ assert.equal(await page.locator('#messages article').count(),1,'Unchanged polling keeps the selected transcript');
  const historyBefore=await page.evaluate(()=>JSON.stringify([...visibleHistory]));
  const initial=await page.evaluate(()=>selected);
  assert.equal(await page.locator('#conversation-search-trigger svg circle').count(),1,'Only conversation search uses a magnifier');
@@ -74,7 +76,7 @@ async function scenario(browser,base,native,mobile){
  assert.equal(await page.locator('#search-exchange-messages').textContent(),'');
  stale=true;await page.locator('.conversation-result').click();await page.waitForFunction(()=>!conversationSearchAbort);
  assert.equal(await page.locator('#search-exchange').isVisible(),false);
- assert.match(await page.locator('#conversation-search-status').textContent(),native?/unavailable|canceled/i:/session changed/);
+ assert.match(await page.locator('#conversation-search-status').textContent(),/unavailable|search again/i);
  stale=false;incomplete=true;
  await page.locator('#conversation-query').press('Enter');await page.waitForFunction(()=>!conversationSearchAbort);
  assert.match(await page.locator('#conversation-search-status').textContent(),/Search incomplete:.*scan limit/);

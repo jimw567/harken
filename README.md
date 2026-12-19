@@ -115,14 +115,15 @@ CLI even while working/running. The native CLI decides when to process them.
 Harken has no prompt scheduler, queue controls, or native queue inspection,
 cancellation, reordering, or confirmation. Herdr 0.8.0 writes bracketed-paste text
 immediately and schedules Enter 300 ms later, without intentional interruption
-or draft clearing. Harken's 500 ms inline transport spacing under lock reduces
+or draft clearing. Harken's 500 ms inline transport spacing reduces
 rapid text/Enter collisions; it is not lossless delivery or a future-turn scheduler. Terminal
 draft/input races remain: avoid concurrent typing and other controllers.
 
 The durable journal records request IDs before dispatch. `accepted`, shown as
 **Sent to CLI**, means transport acknowledgment, not natively enqueued, observed,
-or executed. Exact first-user transcript evidence remains required for ordinary
-receipt; several inputs buffered before a transcript update can stay unobserved.
+or executed. Ordinary acknowledged receipt uses distinct exact-text transcript
+records assigned in journal order; commands and unknown transport outcomes keep
+first-user-only evidence. Combined or differently recorded inputs can stay unobserved.
 Unconfirmed notifications expire after 30 seconds without replay; expiry is not
 proof of failure or success. An unknown acknowledgment blocks fresh sends for up
 to that window. Duplicate UUIDs never replay, even after restart. Stop requests

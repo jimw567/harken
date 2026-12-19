@@ -65,8 +65,8 @@ No background or iOS reliability guarantee: permissions, audio policies, tab sus
 speech engines can prevent listening/readback. Use headphones to reduce echo.
 Stopping cancels pending capture/transcription continuations, not CLI input.
 `accepted` / **Sent to CLI** is transport acknowledgment, not native enqueue,
-observation, or execution. Exact first-user transcript matching is unchanged;
-several buffered inputs can remain unobserved. Unconfirmed notifications expire
+observation, or execution. Acknowledged ordinary receipts use distinct exact-text
+records in journal order; combined input can remain unobserved. Unconfirmed notifications expire
 after 30 seconds without replay, and unknown acknowledgment blocks fresh sends
 for up to that window. Duplicate UUIDs never replay, even after restart. Harken
 cannot inspect, cancel, reorder, or confirm the native CLI queue. Already forwarded

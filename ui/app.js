@@ -842,7 +842,7 @@ function composer() {
     : !directSendReady(thread) ? 'Waiting for the session to become idle (currently ' + thread.status + ').'
     : !statusReady.has(selected) ? 'Waiting for submission-status verification. Check the connection notice above.'
     : !$('prompt').value.trim() ? 'Type a message.' : 'Ready to send.';
-  $('send-button').title = stopMode ? 'Stop agent: send one Escape. Work already done is not undone; CLI-managed pending input is not canceled.' : reason;
+  $('send-button').title = stopMode ? 'Stop agent: send one Escape. Work already done is not undone; pending input remains under CLI control.' : reason;
   $('send-button').innerHTML = stopMode ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : controlIcon('send');
   $('send-button').setAttribute('aria-busy', String(sending || interruptBusy));
   $('delivery-status').dataset.state = sending ? 'sending' : record?.state === 'accepted' ? 'accepted' : pending ? record.state : !available && $('prompt').value.trim() ? 'blocked' : 'ready';
@@ -1272,7 +1272,7 @@ async function loadSearchExchange(result, query) {
   try {
     const data = await api('/api/search/exchange?token='+encodeURIComponent(result.match_token),controller.signal);
     if (epoch !== conversationSearchEpoch || generation !== connectionGeneration || endpoint !== scope() || !conversationSearch.open) return;
-    if (data.thread !== result.thread || data.session !== result.session || data.match_id !== result.message_id || !Array.isArray(data.messages)) throw new Error('Invalid exchange');
+    if (data.thread !== result.thread || data.match_id !== result.message_id || !Array.isArray(data.messages)) throw new Error('Invalid exchange');
     $('search-exchange-title').textContent = searchThreadLabel(result.thread);
     $('search-exchange-notice').textContent = 'Temporary search view only. Not restored to thread history and not read aloud.' + (data.bounded ? ' This exchange is truncated by the read limit.' : '');
     const view = $('search-exchange-messages');
@@ -1638,6 +1638,7 @@ resizeHandle.addEventListener('keydown', event => {
 window.addEventListener('resize', () => setSidebarWidth(preferredSidebarWidth, false));
 // Order is local to a connected endpoint; retain absent IDs for returning sessions.
 const visibleHistory = new Map();
+let messageSnapshot = null; // One selected-thread response, memory only.
 const HISTORY_MIN_PROMPTS = 20, HISTORY_AGE_MS = 24 * 60 * 60 * 1000;
 function retainRecentExchanges(messages, now = Date.now()) {
   const ordinaryPrompt = message => message.role === 'user' && message.kind !== 'command';
@@ -1944,8 +1945,14 @@ async function refresh() {
         statusReady.add(id);
         composer();
       }
-      const data = await api('/api/messages?thread=' + encodeURIComponent(id));
-      if (id !== selected) return;
+      const snapshotKey = scope() + ':' + connectionGeneration + ':' + id;
+      const cached = messageSnapshot?.key === snapshotKey ? messageSnapshot.data : null;
+      const response = await api('/api/messages?thread=' + encodeURIComponent(id)
+        + (cached?.revision ? '&revision=' + encodeURIComponent(cached.revision) : ''));
+      if (id !== selected || snapshotKey !== scope() + ':' + connectionGeneration + ':' + selected) return;
+      const data = response.unchanged === true ? cached : response;
+      if (!data) throw new Error('Conversation snapshot unavailable');
+      messageSnapshot = {key:snapshotKey, data};
       if (data.activity && typeof data.activity.id === 'string' && typeof data.activity.text === 'string') {
         const prior = latestActivities.get(id);
         if (prior?.id !== data.activity.id) {
@@ -2065,6 +2072,7 @@ $('cli-filter').addEventListener('change', () => {
 $('search').addEventListener('input', navigation);
 window.addEventListener('focus', refresh);
 function clearConnectionView() {
+  messageSnapshot = null;
   if (conversationSearch.open) conversationSearch.close();
   resetConversationSearch();
   finishRecentThreads(false);

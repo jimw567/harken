@@ -33,11 +33,11 @@ input, pane changes, and other controllers during submission.
 ## Acknowledgment, Evidence, and Persistence
 
 `accepted`, shown as **Sent to CLI**, means transport acknowledgment only, not
-native enqueue, transcript observation, execution, or completion. Ordinary receipt
-matching still requires exact text in the first eligible user transcript record
-after the saved pre-dispatch offset. Harken does not skip to later records or
-accept substring matches. Several messages buffered before a transcript update
-may therefore remain unobserved.
+native enqueue, transcript observation, execution, or completion. Acknowledged
+ordinary receipts require distinct exact-text records after the saved offsets,
+assigned to older requests first; mismatches and already claimed UUIDs are skipped.
+Commands and unknown outcomes still use first-eligible-user-only evidence.
+Substrings never count; combined or differently recorded input may stay unobserved.
 
 Unknown acknowledgment blocks fresh sends for up to 30 seconds. Unconfirmed
 notifications expire after 30 seconds without replay; expiry releases the pending

@@ -1,6 +1,7 @@
 """Harken server: read-only by default, optional coordinated live submission."""
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import ipaddress
@@ -318,6 +319,8 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             break
     activity = None
     for row in chain:
+        if row.get('isCompactSummary'):
+            continue
         content = (row.get('message') or {}).get('content', [])
         if row.get('type') == 'assistant' and isinstance(content, list):
             tools = [b for b in content if isinstance(b, dict) and b.get('type') == 'tool_use']
@@ -333,7 +336,7 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                 break
     messages = []
     for row in reversed(chain):
-        if row.get('type') not in ('user', 'assistant') or row.get('isMeta'):
+        if row.get('type') not in ('user', 'assistant') or row.get('isMeta') or row.get('isCompactSummary'):
             continue
         content = (row.get('message') or {}).get('content', [])
         if isinstance(content, str):
@@ -351,7 +354,8 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                              'text': name + (' ' + arguments.strip() if arguments.strip() else ''),
                              'timestamp': row.get('timestamp')})
             continue
-        if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>')):
+        if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>',
+                                                        '<local-command-stdout>', '<local-command-caveat>')):
             messages.append({'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
                              'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None})
     if limit is not None:
@@ -458,7 +462,7 @@ class ConversationSearch:
 
     @staticmethod
     def visible(row):
-        if row.get('type') not in ('user', 'assistant') or row.get('isMeta'):
+        if row.get('type') not in ('user', 'assistant') or row.get('isMeta') or row.get('isCompactSummary'):
             return None
         message = row.get('message')
         content = message.get('content') if isinstance(message, dict) else None
@@ -553,8 +557,11 @@ class ConversationSearch:
         except (OSError, ValueError, UnicodeError):
             raise SearchError(404, 'Current transcript unavailable or ambiguous') from None
 
+    def session_binding(self, agent):
+        return hmac.new(self.secret, ('search-session:' + agent['session']).encode(), hashlib.sha256).hexdigest()
+
     def sign(self, agent, node, identity, position):
-        payload = {'v': 1, 'thread': agent['id'], 'session': agent['session'], 'message': node['id'],
+        payload = {'v': 2, 'thread': agent['id'], 'binding': self.session_binding(agent), 'message': node['id'],
                    'digest': node['digest'], 'file': identity, 'at': position, 'issued': int(time.time())}
         encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode()).rstrip(b'=').decode()
         return encoded + '.' + hmac.new(self.secret, encoded.encode(), hashlib.sha256).hexdigest()
@@ -568,11 +575,11 @@ class ConversationSearch:
                 raise ValueError()
             payload = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
             now = time.time()
-            if payload['v'] != 1 or not 0 <= now - payload['issued'] < SEARCH_TOKEN_SECONDS:
+            if payload['v'] != 2 or not 0 <= now - payload['issued'] < SEARCH_TOKEN_SECONDS:
                 raise ValueError()
             return payload
         except (ValueError, KeyError, TypeError, UnicodeError):
-            raise SearchError(403, 'Invalid or expired search match token') from None
+            raise SearchError(410, 'Invalid or expired search match token; search again') from None
 
     @staticmethod
     def excerpt(text, position, size=320):
@@ -594,7 +601,7 @@ class ConversationSearch:
                     if match:
                         if offset <= hits + len(pending) < offset + limit:
                             pending.append({**{k: node[k] for k in ('role', 'timestamp')},
-                                            'thread': agent['id'], 'session': agent['session'],
+                                            'thread': agent['id'],
                                             'message_id': node['id'], 'excerpt': self.excerpt(node['text'], match.start()),
                                             'match_token': self.sign(agent, node, identity, match.start())})
                         else:
@@ -619,7 +626,8 @@ class ConversationSearch:
 
     def exchange(self, agents, token):
         payload = self.verify(token)
-        agent = next((a for a in agents if (a['id'], a['session']) == (payload['thread'], payload['session'])), None)
+        agent = next((a for a in agents if a['id'] == payload['thread']
+                      and self.session_binding(a) == payload['binding']), None)
         if agent is None:
             raise SearchError(404, 'Session ended, changed, or not allowed')
         chain, identity = self.read_chain(agent, self.budget())
@@ -643,7 +651,7 @@ class ConversationSearch:
             if not any(node['id'] == payload['message'] for node in selected):
                 selected[-1] = chain[found]
             nodes = selected
-        result = {'thread': agent['id'], 'session': agent['session'], 'match_id': payload['message'],
+        result = {'thread': agent['id'], 'match_id': payload['message'],
                   'messages': [{k: node[k] for k in ('id', 'role', 'timestamp')} | {'text': ''} for node in nodes],
                   'bounded': bounded}
         remaining = SEARCH_EXCHANGE_BYTES - len(json.dumps(result).encode())
@@ -781,16 +789,28 @@ class SubmissionJournal:
         return result
 
     def reconcile(self, db, row):
+        if row and row['state'] == 'accepted':
+            # Polls usually request only the newest send. Assign earlier receipts
+            # first, even when their baselines differ, so repeated text cannot
+            # consume an older request's record.
+            earlier = db.execute("SELECT * FROM requests WHERE session_key=? AND state='accepted' AND rowid<(SELECT rowid FROM requests WHERE request_id=?) ORDER BY rowid", (row['session_key'], row['request_id'])).fetchall()
+            for candidate in earlier:
+                self.reconcile_one(db, candidate)
+        return self.reconcile_one(db, row)
+
+    def reconcile_one(self, db, row):
         if not row or row['state'] not in ('accepted', 'submitted', 'unknown'):
             return row
+        if row['state'] == 'accepted':
+            # Expiry does not cancel native input. An older identical forward
+            # without a receipt can still own the next matching transcript turn,
+            # including when its baseline was unavailable or its notice expired.
+            unresolved = db.execute("SELECT payload FROM requests WHERE session_key=? AND observed_uuid IS NULL AND state!='rejected' AND rowid<(SELECT rowid FROM requests WHERE request_id=?)", (row['session_key'], row['request_id'])).fetchall()
+            text = json.loads(row['payload'])['text'].strip()
+            if any(json.loads(candidate['payload'])['text'].strip() == text for candidate in unresolved):
+                return row
         if not row['source']:
             return row  # First-turn transcript did not exist; timeout clears uncertainty.
-        if row['state'] == 'accepted' and db.execute("SELECT 1 FROM requests WHERE request_id!=? AND session_key=? AND source=? AND dev=? AND inode=? AND offset>=? AND rowid<(SELECT rowid FROM requests WHERE request_id=?) LIMIT 1", (row['request_id'], row['session_key'], row['source'], row['dev'], row['inode'], row['offset'], row['request_id'])).fetchone():
-            # Several direct forwards can share a baseline before Claude writes
-            # any user turn. The first exact text might belong to the earlier
-            # request (especially repeated prompts). Never claim its receipt for
-            # this later request; transport acknowledgement is sufficient to send.
-            return row
         try:
             with open(row['source'], 'rb') as stream:
                 info = os.fstat(stream.fileno())
@@ -805,8 +825,14 @@ class SubmissionJournal:
                         item = json.loads(line)
                     except (ValueError, UnicodeDecodeError):
                         continue
-                    if not isinstance(item, dict) or item.get('type') != 'user' or item.get('isSidechain'):
+                    if not isinstance(item, dict) or item.get('type') != 'user' or item.get('isSidechain') or item.get('isCompactSummary'):
                         continue
+                    if item.get('sessionId', row['session_key']) != row['session_key']:
+                        return row
+                    if item.get('uuid') and db.execute('SELECT 1 FROM requests WHERE session_key=? AND observed_uuid=? AND request_id!=?', (row['session_key'], item['uuid'], row['request_id'])).fetchone():
+                        if row['state'] == 'accepted':
+                            continue
+                        return row
                     content = (item.get('message') or {}).get('content')
                     if item.get('isMeta'):
                         name = rename_argument(json.loads(row['payload'])['text'])
@@ -824,7 +850,11 @@ class SubmissionJournal:
                     pasted = re.fullmatch(r'\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\n([\s\S]*)\n</pasted_content id="\1">\s*', content)
                     if pasted:
                         content = pasted.group(2)
-                    # Match the FIRST ordinary user turn; never skip interleaving.
+                    # Acknowledged forwards may trail other native buffered
+                    # input. Unknown dispatches and commands keep first-turn-only
+                    # matching; they must not gain stronger receipt evidence.
+                    if row['state'] == 'accepted' and content.lstrip().startswith(('<local-command-', '<system-reminder>', '<task-notification>')):
+                        continue
                     payload = json.loads(row['payload'])
                     matches = command_envelope(content, payload['text'], allowed_skills=self.allowed_skills)
                     if payload['text'] not in ENVELOPE_ONLY_COMMANDS:
@@ -832,7 +862,8 @@ class SubmissionJournal:
                     if matches and item.get('uuid'):
                         db.execute("UPDATE requests SET state='observed', detail='Exact user text observed; not proof of completion', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
                         return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
-                    return row
+                    if row['state'] != 'accepted':
+                        return row
         except OSError:
             pass
         return row
@@ -936,9 +967,8 @@ class SubmissionJournal:
         model = payload['model']
         if not agent or not isinstance(model, str) or not MODEL_ID.fullmatch(model) or model not in {r['model'] for r in model_catalog(agent)['options']}:
             raise ValueError('Configured model and live identity required')
-        with self.lock:
-            return self.send({'request_id': payload['request_id'], 'thread': payload['thread'],
-                              'text': '/model ' + model}, agents, _model_selection=True)
+        return self.send({'request_id': payload['request_id'], 'thread': payload['thread'],
+                          'text': '/model ' + model}, agents, _model_selection=True)
 
     def interrupt(self, payload, agents):
         """Pin a single Escape intent; never replay or claim native queue control."""
@@ -984,11 +1014,25 @@ class SubmissionJournal:
                     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                         pass
                     else:
-                        result.update(state='requested', detail='Interrupt requested (one Escape). CLI pending messages are not canceled; work already done is not undone.')
+                        result.update(state='requested', detail='Interrupt requested (one Escape). Pending input remains under CLI control; work already done is not undone.')
                         db.execute('UPDATE interrupts SET state=?,detail=? WHERE request_id=?', (result['state'], result['detail'], rid))
                 db.commit()
             db.commit()
             return {'interrupt': result}
+
+    @contextmanager
+    def paced_dispatch(self, session_key):
+        # Release both locks before pacing. Recheck under BEGIN IMMEDIATE so
+        # another client cannot consume the gap while this sender sleeps.
+        while True:
+            with self.lock, self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                prior = db.execute('SELECT MAX(forwarded_at) FROM requests WHERE session_key=?', (session_key,)).fetchone()[0] or 0
+                delay = min(0.5, max(0, prior + 0.5 - time.time()))
+                if not delay:
+                    yield db
+                    return
+            time.sleep(delay)
 
     def send(self, payload, agents, *, _model_selection=False):
         if not isinstance(payload, dict):
@@ -1015,8 +1059,8 @@ class SubmissionJournal:
         allowed_states = ('idle', 'done', 'working', 'running') if ordinary else ('idle', 'done')
         encoded = json.dumps(payload, sort_keys=True)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
-        with self.lock, self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        agent = next((a for a in agents if a['id'] == thread), None)
+        with self.paced_dispatch(agent['session'] if agent else '') as db:
             existing = db.execute('SELECT * FROM requests WHERE request_id=?', (rid,)).fetchone()
             if existing:
                 if existing['digest'] != digest:
@@ -1039,14 +1083,8 @@ class SubmissionJournal:
             elif agent and sum(a['session'] == session_key for a in agents) != 1:
                 detail = 'Claude session has multiple live bindings'
             elif agent and agent['status'] in allowed_states:
-                # Herdr schedules Enter 300ms after accepting text. Serialize
-                # submissions across clients and leave a margin after the last
-                # acknowledged forwarding so rapid sends do not combine before
-                # Enter. This is inline transport pacing, not a future-turn queue.
-                prior_forward = db.execute('SELECT MAX(forwarded_at) FROM requests WHERE session_key=?', (session_key,)).fetchone()[0] or 0
-                delay = min(0.5, max(0, prior_forward + 0.5 - time.time()))
-                if delay:
-                    time.sleep(delay)
+                # Herdr schedules Enter 300ms after accepting text. The pacing
+                # context waits without holding the interrupt/journal locks.
                 # Requery exact pane AFTER pacing and before durable intent.
                 # Herdr still provides no atomic identity/empty-draft guard.
                 current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
@@ -1298,8 +1336,10 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                             try:
                                 result = (conversation_search.exchange(agents, parameters) if is_exchange
                                           else conversation_search.search(agents, *parameters))
-                                if is_exchange and not any((a['id'], a['session']) == (result['thread'], result['session']) for a in live_agents()):
-                                    raise SearchError(404, 'Session ended, changed, or not allowed')
+                                if is_exchange:
+                                    binding = conversation_search.verify(parameters)['binding']
+                                    if not any(a['id'] == result['thread'] and conversation_search.session_binding(a) == binding for a in live_agents()):
+                                        raise SearchError(404, 'Session ended, changed, or not allowed')
                             finally:
                                 conversation_search.slot.release()
                             return self.reply(200, result)
@@ -1326,7 +1366,12 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                         return self.reply(200, {'send_enabled': bool(journal), 'submission': journal.status(key, next(a['session'] for a in agents if a['id'] == key)) if journal else None, 'context_clear': journal.context_clear_status(key) if journal else None})
                     if parsed.path == '/api/messages':
-                        key = parse_qs(parsed.query).get('thread', [''])[0]
+                        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+                        if (set(query) - {'thread', 'revision'} or 'thread' not in query
+                                or any(len(values) != 1 for values in query.values())
+                                or ('revision' in query and not re.fullmatch(r'[a-f0-9]{64}', query['revision'][0]))):
+                            return self.reply(400, {'error': 'Exact thread and optional revision required'})
+                        key = query['thread'][0]
                         agent = next((a for a in agents if a['id'] == key), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
@@ -1335,7 +1380,17 @@ def serve(port, allowed, discover_all=False, enable_send=False, state_dir=None, 
                             return self.reply(200, {'messages': [], 'model': None, 'model_source': None, 'activity': None, 'bounded': False, 'notice': '', 'transcript_pending': True})
                         if len(paths) != 1:
                             return self.reply(409, {'error': 'Transcript ambiguous'})
-                        return self.reply(200, recent(paths[0]))
+                        info = paths[0].stat()
+                        stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size,
+                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60))
+                        revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
+                        if query.get('revision') == [revision]:
+                            return self.reply(200, {'unchanged': True, 'revision': revision})
+                        result = recent(paths[0])
+                        after = paths[0].stat()
+                        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                            result['revision'] = revision
+                        return self.reply(200, result)
                     return self.reply(404, {'error': 'Unknown endpoint'})
                 except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
                     return self.reply(503, {'error': 'Session data temporarily unavailable'})

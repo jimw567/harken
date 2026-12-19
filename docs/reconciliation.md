@@ -8,18 +8,22 @@ execution, or completion. Harken cannot inspect or confirm the native queue.
 
 ## Conservative Transcript Evidence
 
-For ordinary prompts, observation still requires exact text in the first
-eligible user transcript record after the saved pre-dispatch offset. Substrings,
-assistant activity, working/idle changes, and later matching turns are not a
-substitute. Harken does not search later records to manufacture receipt evidence.
-Commands have their own exact-envelope rules; see [Commands](commands.md).
+Observation requires exact text after the saved pre-dispatch offset. For
+acknowledged ordinary forwards (`accepted`), reconcile older requests first,
+skip transcript UUIDs already claimed by another request in the same session,
+and scan past unrelated input. This supports buffered prompts with shared or
+different baselines without reusing an earlier receipt. An older identical send
+without a receipt remains ambiguous even after its notification expires; expiry
+cannot donate that send's later transcript record to a newer request. Commands and unknown
+transport outcomes still require the first eligible user record; they cannot
+skip interleaved input. Commands also have exact-envelope rules; see
+[Commands](commands.md).
 
-Multiple inputs may be buffered by the CLI before a transcript update. They can
-be combined or recorded differently. For shared-baseline buffered forwards, an
-earlier receipt is never reused: even matching text can remain `accepted` rather
-than observed under this deliberately conservative matcher. **Observed** means only
-matching saved transcript evidence, never proof the work completed. Identity and
-transcript replacement/truncation checks still fail closed.
+Multiple inputs may be buffered, combined, or recorded differently by the CLI.
+Substrings, assistant activity, and working/idle changes never prove receipt.
+**Observed** means matching saved transcript evidence only, not native queue
+acceptance, execution, completion, or proof of origin. Identity and transcript
+replacement/truncation checks still fail closed.
 
 ## Thirty-Second Notification Policy
 
@@ -47,9 +51,13 @@ without retry and does not promise to cancel anything already buffered by the CL
 
 This remains coordinated control, not atomic safe concurrent control. Herdr
 0.8.0 writes bracketed-paste text immediately and schedules Enter 300 ms later;
-500 ms inline transport spacing under Harken's lock reduces rapid text/Enter
-collisions, but does not guarantee lossless delivery or serialize terminal typing
-and other controllers.
+500 ms inline transport spacing reduces rapid text/Enter collisions. The pacing
+wait releases Harken's journal/interrupt locks, then rechecks under the dispatch
+lock; an in-flight Herdr call itself remains serialized. This does not guarantee
+lossless delivery or serialize terminal typing and other controllers.
 No intentional draft clearing or interrupt is part of ordinary submission.
-Avoid concurrent terminal input and pane changes. This documentation update did
-not run tests, inspect live session transcripts, or reconcile any live request.
+Pending input after Stop remains under CLI control. If the native CLI restores
+queued input into its composer, Herdr can insert the next send into that draft;
+Harken cannot inspect or safely clear it. Check the original terminal after an
+interrupt before sending related input. Avoid concurrent terminal input and pane
+changes.

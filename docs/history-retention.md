@@ -37,6 +37,14 @@ fallback, plus groups active in the last day. It does not scan an unlimited
 transcript to satisfy the floor. Older already-viewed messages may still be in
 the client until they expire under this policy.
 
+Polling sends an optional opaque `revision` for the selected thread. When the
+same authorized transcript is unchanged, the server returns a small
+`unchanged` response without re-reading or re-sending the retained messages.
+The browser/native UI reuses only its in-memory selected-thread snapshot. File
+changes, server restart, thread/session changes, and a one-minute retention
+refresh invalidate the revision. Authentication is checked on every poll; no
+conversation or revision is placed in the HTTP cache or persistent storage.
+
 Recent retained history remains in the current page across a Harken `/clear`.
 Refreshing/reconnecting starts a fresh view of the current active transcript;
 this feature does not make old contexts survive a page reload. A server upgrade

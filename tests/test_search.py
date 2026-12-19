@@ -211,12 +211,17 @@ class SearchTests(unittest.TestCase):
     def test_public_fields_exclude_paths_tools_and_internal_metadata(self):
         result = self.search()
         self.assertEqual(set(result), {'results', 'next_offset', 'coverage'})
-        self.assertEqual(set(result['results'][0]), {'thread', 'session', 'message_id', 'role', 'timestamp', 'excerpt', 'match_token'})
+        self.assertEqual(set(result['results'][0]), {'thread', 'message_id', 'role', 'timestamp', 'excerpt', 'match_token'})
         token = result['results'][0]['match_token']
         self.assertRegex(token, r'^[A-Za-z0-9._=-]+$')
         self.assertLessEqual(len(token), 4096)
         payload = self.searcher.verify(token)
         self.assertNotIn(str(self.root), json.dumps(payload))
+        self.assertNotIn(self.agent['session'], json.dumps(payload))
+        self.assertNotIn(self.agent['session'], json.dumps(result))
+        exchange = self.searcher.exchange([self.agent], token)
+        self.assertNotIn('session', exchange)
+        self.assertNotIn(self.agent['session'], json.dumps(exchange))
         self.assertEqual(set(result['coverage']), {'complete', 'scanned_sessions', 'total_sessions', 'skipped_sessions', 'detail'})
         self.assertEqual(self.path.read_bytes(), b''.join(json.dumps(row).encode() + b'\n' for row in self.rows))
         self.assertEqual(list(self.root.iterdir()), [self.path])
@@ -284,14 +289,14 @@ class SearchTests(unittest.TestCase):
     def test_token_tampering_expiry_future_restart_and_wrong_thread(self):
         token = self.token()
         for changed in ('bad', token[:-1] + ('0' if token[-1] != '0' else '1'), token.replace('.', 'x.', 1)):
-            self.assert_error(403, self.searcher.exchange, [self.agent], changed)
+            self.assert_error(410, self.searcher.exchange, [self.agent], changed)
         with patch.object(server.time, 'time', return_value=1000):
             token = self.token()
         for now in (999, 1600, 999999):
             with patch.object(server.time, 'time', return_value=now):
-                self.assert_error(403, self.searcher.exchange, [self.agent], token)
+                self.assert_error(410, self.searcher.exchange, [self.agent], token)
         token = self.token()
-        self.assert_error(403, server.ConversationSearch(b'new-process-secret').exchange, [self.agent], token)
+        self.assert_error(410, server.ConversationSearch(b'new-process-secret').exchange, [self.agent], token)
         self.assert_error(404, self.searcher.exchange, [dict(self.agent, id='b' * 64)], token)
 
     def test_token_stale_sid_ended_and_file_replaced_or_record_modified(self):
@@ -326,9 +331,36 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(status, 200)
             token = result['results'][0]['match_token']
             self.assertEqual(self.request(handler, '/api/search/exchange?' + urlencode({'token': token}))[0], 200)
-            self.assertEqual(self.request(handler, '/api/search/exchange?token=bad')[0], 403)
+            self.assertEqual(self.request(handler, '/api/search/exchange?token=bad')[0], 410)
+            with patch.object(server.time, 'time', return_value=server.time.time() + 601):
+                self.assertEqual(self.request(handler, '/api/search/exchange?' + urlencode({'token': token}))[0], 410)
+            self.assertEqual(self.request(handler, '/api/threads')[0], 200)
             self.assertEqual(self.request(handler, '/api/search?q=synthetic&limit=0')[0], 400)
             self.assertEqual(self.request(handler, '/api/search/exchange?token=x&path=hidden')[0], 400)
+
+    def test_message_poll_revision_avoids_unchanged_payload_and_revalidates_auth(self):
+        handler = self.handler()
+        with patch.object(server, 'discover', return_value=[self.agent]), patch.object(server.Path, 'glob', side_effect=lambda *args: iter([self.path])), patch.object(server.time, 'time', return_value=1200):
+            status, initial = self.request(handler, '/api/messages?thread=' + self.agent['id'])
+            self.assertEqual(status, 200)
+            revision = initial['revision']
+            url = '/api/messages?thread=' + self.agent['id'] + '&revision=' + revision
+            with patch.object(server, 'recent', side_effect=AssertionError('Unchanged transcript must not be parsed')):
+                status, unchanged = self.request(handler, url)
+            self.assertEqual((status, unchanged), (200, {'unchanged': True, 'revision': revision}))
+            self.assertLess(len(json.dumps(unchanged).encode()), 128)
+            self.assertEqual(self.request(handler, url, authorization='wrong')[0], 401)
+            self.assertEqual(self.request(handler, url, host='evil.invalid')[0], 403)
+            self.assertEqual(self.request(handler, url + '&revision=' + revision)[0], 400)
+            self.add('new-answer', 'assistant', 'New reply')
+            changed = self.request(handler, url)[1]
+            self.assertNotEqual(changed['revision'], revision)
+            self.assertEqual(changed['messages'][-1]['id'], 'new-answer')
+            with patch.object(server.time, 'time', return_value=1260):
+                refreshed = self.request(handler, '/api/messages?thread=' + self.agent['id'] + '&revision=' + changed['revision'])[1]
+                self.assertNotEqual(refreshed['revision'], changed['revision'])
+            with patch.object(server, 'discover', return_value=[]):
+                self.assertEqual(self.request(handler, url)[0], 404)
 
     def test_handler_only_authorized_live_current_sid_no_archive_scan(self):
         ended = dict(self.agent, id='e' * 64, session='22222222-2222-4222-8222-222222222222')
@@ -353,10 +385,11 @@ class SearchTests(unittest.TestCase):
         handler = self.handler()
         with patch.object(server, 'discover', return_value=[self.agent]):
             token = self.request(handler, '/api/search?q=synthetic')[1]['results'][0]['match_token']
-        with patch.object(server, 'discover', side_effect=[[self.agent], []]):
-            status, result = self.request(handler, '/api/search/exchange?' + urlencode({'token': token}))
-        self.assertEqual(status, 404)
-        self.assertNotIn('messages', result)
+        for current in ([], [dict(self.agent, session='replacement-session')]):
+            with self.subTest(current=current), patch.object(server, 'discover', side_effect=[[self.agent], current]):
+                status, result = self.request(handler, '/api/search/exchange?' + urlencode({'token': token}))
+            self.assertEqual(status, 404)
+            self.assertNotIn('messages', result)
 
     def test_handler_serializes_search_and_exchange_with_429(self):
         handler = self.handler()

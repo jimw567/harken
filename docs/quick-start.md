@@ -65,8 +65,8 @@ other controllers concurrently: Herdr's immediate bracketed paste
 and delayed Enter retain a terminal draft race despite inline transport spacing.
 
 `accepted` / **Sent to CLI** is transport acknowledgment, not native enqueue,
-observation, or execution. Exact first-user transcript matching can leave several
-buffered inputs unobserved. Unknown acknowledgment blocks fresh sends for up to
+observation, or execution. Acknowledged ordinary receipts use distinct exact-text
+records in journal order; combined input may remain unobserved. Unknown acknowledgment blocks fresh sends for up to
 30 seconds; unconfirmed notifications expire without replay or proof of failure
 or success. Duplicate UUIDs never dispatch again, even after restart. Inspect the
 terminal before deciding to repeat related work.
