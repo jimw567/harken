@@ -64,11 +64,11 @@ class SearchTests(unittest.TestCase):
                 pass
             def server_close(self):
                 pass
-        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='fixture-auth'), patch('sys.stdout', io.StringIO()):
+        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
             server.serve(4317, allowed or set(), discover_all=discover_all, state_dir=self.root / 'state')
         return captured['handler']
 
-    def request(self, handler, path, authorization='Bearer fixture-auth', host='localhost:4317'):
+    def request(self, handler, path, authorization='Bearer ' + 'f' * 43, host='localhost:4317'):
         request = object.__new__(handler)
         request.path = path
         request.headers = Message()

@@ -49,9 +49,32 @@ Every startup requires explicit `--state-dir`, including browsing/search-only
 use; there is no silent directory choice, read-only server mode, or automatic
 service startup. Coordinated sending is always available, subject to session,
 identity, compatibility, and delivery checks. Keep the same state directory
-across restarts: losing the journal loses durable duplicate protection. The
-printed private token URL serves the bundled UI; the matching Windows client
-connects through SSH as before.
+across restarts: losing the journal loses durable duplicate protection.
+
+Default startup prints only the base URL, without a credential. For initial
+pairing, explicitly add `--show-token` to print a private fragment-token URL for
+the bundled UI; the matching Windows client uses only the token after `#token=`
+and connects through SSH as before. `--qr` and `--qr-file` are also explicit
+credential-bearing pairing outputs. Protect the token, URL, and QR like a
+password; see [remote browser setup](mobile-browser.md).
+
+An absent state-dir `auth-token` is created with a high-entropy random
+43-character base64url token from `secrets.token_urlsafe(32)`, owned by the server
+account with mode `0600`. Normal startup reuses it. Running clients retain their
+credential and can reconnect after routine restarts with the same state directory.
+The first startup of this implementation does not retain the old ephemeral
+token; it creates a persistent one, requiring one-time pairing after upgrading.
+Explicit startup with `--rotate-token` invalidates the old token when the new
+server starts, so all clients must pair with the new token. Add `--show-token` or
+a QR option for explicit pairing output. A state-directory lock prevents
+concurrent servers using the same directory; a failed listener bind does not
+rotate the token.
+
+Browser tokens remain in tab-session `sessionStorage`, so tab/browser closure may
+require pairing again. Native desktop tokens remain in memory only; no token
+`localStorage` or OS vault is added. A user-managed password manager or private QR
+is an optional way to retain pairing details. There is no new unauthenticated
+API; Host/Origin guards and private-network HTTPS requirements are unchanged.
 
 ## Build
 

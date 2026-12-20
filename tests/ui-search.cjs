@@ -6,12 +6,13 @@ const root=path.resolve(__dirname,'../ui'),a='a'.repeat(64),b='b'.repeat(64);
 async function scenario(browser,base,native,mobile){
  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:900}}),errors=[],mutations=[],requests=[];
  let incomplete=false,stale=false,delayed=false,release=null;
- const fixtures=[{id:a,title:'Alpha fixture',project:'/workspace/alpha',server:'fixture',cli:'claude',status:'idle'},{id:b,title:'Beta fixture',project:'/workspace/beta',server:'fixture',cli:'claude',status:'done'}];
+ const fixtures=[{id:a,number:1,title:'Alpha fixture',project:'/workspace/alpha',server:'fixture',cli:'claude',status:'idle'},{id:b,number:2,title:'Beta fixture',project:'/workspace/beta',server:'fixture',cli:'claude',status:'done'}];
+ let orderRevision='1'.repeat(32);
  const result={thread:b,message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;requests.push(p);
   if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
-  if(p==='/api/threads')return{threads:fixtures};
+  if(p==='/api/threads')return{order_revision:orderRevision,threads:fixtures};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
@@ -52,6 +53,11 @@ async function scenario(browser,base,native,mobile){
  await page.locator('.conversation-result').waitFor();
  assert.match(await page.locator('#conversation-search-status').textContent(),/2 authorized/);
  assert.match(await page.locator('.conversation-result strong').textContent(),/2\. Beta fixture/);
+ // A different client reorders the server list: fresh headings use its new number.
+ fixtures[0].number=2;fixtures[1].number=1;orderRevision='2'.repeat(32);
+ await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
+ await page.locator('#conversation-query').press('Enter');await page.waitForFunction(()=>!conversationSearchAbort);
+ assert.match(await page.locator('.conversation-result strong').textContent(),/1\. Beta fixture/);
  assert.equal(await page.locator('.conversation-result mark').textContent(),'keyboard focus');
  assert.equal(await page.locator('#conversation-results img').count(),0);
  assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(await page.locator('#conversation-results').textContent()),false);

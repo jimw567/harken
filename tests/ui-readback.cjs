@@ -21,9 +21,9 @@ async function scenario(browser, base, native) {
   await context.addInitScript(() => {
     // Reproduce the stale preference left by earlier builds/another tab.
     localStorage.setItem('harken.autoRead', 'true');
-    window.spoken = []; window.cancellations = 0;
+    window.spoken = []; window.cancellations = 0; window.resumes = 0; window.voiceAvailable = true; window.throwSpeech = false; window.stallSpeech = false;
     window.SpeechSynthesisUtterance = class {constructor(text) {this.text=text;}};
-    Object.defineProperty(window,'speechSynthesis',{value:{getVoices:() => [{localService:true,lang:'en-US'}],cancel(){window.cancellations++;},speak(value){window.spoken.push(value.text);window.utterance=value;},addEventListener(){}}});
+    Object.defineProperty(window,'speechSynthesis',{value:{getVoices:() => window.voiceAvailable ? [{localService:true,lang:'en-US'}] : [{localService:false,lang:'en-US'}],cancel(){window.cancellations++;},resume(){window.resumes++;},speak(value){if(window.throwSpeech)throw Error('Synthetic audio blocked');window.spoken.push(value.text);window.utterance=value;if(!window.stallSpeech)value.onstart?.();},addEventListener(){}}});
     Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async () => ({getTracks:() => [{stop(){}}]})});
     window.MediaRecorder = class {static isTypeSupported(){return true;} start(){this.state='recording';} stop(){this.state='inactive';this.ondataavailable({data:new Blob(['fixture'])});setTimeout(() => this.onstop(),0);}};
     window.AudioContext = class {constructor(){this.state='running';}createAnalyser(){return {fftSize:256,getByteTimeDomainData(array){array.fill(128);}};}createMediaStreamSource(){return {connect(){}};}resume(){return Promise.resolve();}close(){return Promise.resolve();}};
@@ -50,7 +50,7 @@ async function scenario(browser, base, native) {
       await page.locator('#connect-button').click();
     }
     await page.locator('button.thread').filter({hasText:'Readback fixture'}).click();
-    await page.waitForFunction(() => Boolean(readSnapshots.get(selected)) && dictProviders.length > 0);
+    await page.waitForFunction(() => Boolean(readSnapshots.get(selected)) && dictProviders.length > 0 && !busy);
     return page;
   }
   async function refresh(page) {
@@ -81,7 +81,7 @@ async function scenario(browser, base, native) {
   messages.push({id:'after-manual',role:'assistant',text:'Still silent after manual read'}); await refresh(page);
   assert.equal(await page.evaluate(() => window.spoken.length), 1);
   // Explicit auto-read establishes a baseline, then speaks new responses only.
-  await changeReadback(page,true); await refresh(page);
+  await changeReadback(page,true); // No intervening poll before the first reply.
   assert.equal(await page.evaluate(() => window.spoken.length), 1);
   messages.push({id:'enabled',role:'assistant',text:'Explicitly enabled response'}); await refresh(page);
   assert.equal(await page.evaluate(() => window.spoken.at(-1)), 'Explicitly enabled response');
@@ -99,12 +99,11 @@ async function scenario(browser, base, native) {
   assert.equal(await other.locator('#auto-read').isChecked(), false);
   messages.push({id:'other-tab',role:'assistant',text:'Only the explicitly armed tab speaks'});
   await refresh(other); assert.deepEqual(await other.evaluate(() => window.spoken), []);
-  await other.close(); await changeReadback(page,false);
+  await other.close(); await changeReadback(page,false);await refresh(page);
   // Hands-free still defaults to readback, but the grant ends with hands-free.
   await page.locator('#handsfree').click();
   await page.waitForFunction(() => handsfree && dictRecorder?.state === 'recording');
   assert.equal(await page.locator('#auto-read').isChecked(), true);
-  await refresh(page);
   messages.push({id:'handsfree',role:'assistant',text:'Hands-free response'}); await refresh(page);
   assert.equal(await page.evaluate(() => window.spoken.at(-1)), 'Hands-free response');
   await page.evaluate(() => {window.lateHandsfreeEnd=window.utterance.onend;});
@@ -115,6 +114,46 @@ async function scenario(browser, base, native) {
   await page.evaluate(() => window.lateHandsfreeEnd());
   messages.push({id:'after-handsfree',role:'assistant',text:'Silent after leaving hands-free'}); await refresh(page);
   assert.notEqual(await page.evaluate(() => window.spoken.at(-1)), 'Silent after leaving hands-free');
+  // No local voice must be visible to the user, not only hidden in Settings.
+  await page.evaluate(()=>window.voiceAvailable=false);
+  await page.locator('article.assistant .read-aloud').first().click();
+  assert.match(await page.locator('#voice-feedback').textContent(),/No local read-aloud voice.*device/);
+  assert.equal(await page.locator('#voice-feedback').isVisible(),true);
+  assert.equal(await page.evaluate(()=>speaking),false);
+  await page.evaluate(()=>window.voiceAvailable=true);
+  await changeReadback(page,true);
+  messages.push({id:'blocked-result',role:'assistant',text:'Retry this failed automatic response'});await refresh(page);
+  await page.evaluate(()=>window.utterance.onerror({error:'not-allowed'}));
+  assert.equal(await page.evaluate(()=>automaticSpeech),null,'Failure is not marked as spoken');
+  assert.equal(await page.evaluate(()=>readRecentText.get(selected)?.has(speechFingerprint('Retry this failed automatic response'))||false),false,'Failed playback does not enter dedup window');
+  const attempts=await page.evaluate(()=>window.spoken.length);await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.length),attempts,'Blocked auto-read waits for a gesture instead of looping');
+  await page.locator('article.assistant .read-aloud').last().click();
+  assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'Retry this failed automatic response');
+  assert.equal(await page.evaluate(()=>readbackNeedsGesture),false);
+  await page.evaluate(()=>window.utterance.onend());
+  // Synchronous API rejection is visible and also waits for a user gesture.
+  await page.evaluate(()=>window.throwSpeech=true);
+  await page.locator('article.assistant .read-aloud').first().click();
+  assert.match(await page.locator('#voice-feedback').textContent(),/Browser blocked read-back/);
+  assert.equal(await page.evaluate(()=>speaking),false);assert.equal(await page.evaluate(()=>readbackNeedsGesture),true);
+  await page.evaluate(()=>window.throwSpeech=false);
+  assert((await page.evaluate(()=>window.resumes))>0,'Direct playback resumes an OS-paused speech engine');
+  // Queued-but-silent speech must not leave an endless Speaking/Stop state.
+  await page.evaluate(()=>window.stallSpeech=true);
+  await page.locator('article.assistant .read-aloud').first().click();
+  assert.equal(await page.locator('#voice-state').textContent(),'Starting read-aloud');
+  await page.waitForFunction(()=>!speaking&&readbackNeedsGesture,{},{timeout:7000});
+  assert.match(await page.locator('#voice-feedback').textContent(),/Read-aloud did not start/);
+  assert.equal(await page.locator('#speech-stop').isVisible(),false);
+  const stalledAttempts=await page.evaluate(()=>window.spoken.length);await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.length),stalledAttempts,'A start timeout must not retry on polling');
+  await page.evaluate(()=>{window.utterance.onstart?.();window.utterance.onend?.();});
+  assert.equal(await page.evaluate(()=>speaking),false,'Late callbacks from stalled speech are ignored');
+  await page.evaluate(()=>window.stallSpeech=false);await page.locator('article.assistant .read-aloud').first().click();
+  assert.equal(await page.locator('#voice-state').textContent(),'Speaking');
+  await page.locator('#speech-stop').click();
+  assert.equal(await page.evaluate(()=>speechStartTimer),null,'Explicit Stop cancels the startup watchdog');
   // A reload/reconnect must never silently restore an enabled audio mode.
   await changeReadback(page,true);
   await page.reload();

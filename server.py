@@ -31,6 +31,12 @@ _attachment_spec.loader.exec_module(attachments)
 _connector_spec = importlib.util.spec_from_file_location('harken_connectors', ROOT / 'connectors.py')
 connectors = importlib.util.module_from_spec(_connector_spec)
 _connector_spec.loader.exec_module(connectors)
+_registry_spec = importlib.util.spec_from_file_location('harken_thread_registry', ROOT / 'thread_registry.py')
+thread_registry = importlib.util.module_from_spec(_registry_spec)
+_registry_spec.loader.exec_module(thread_registry)
+_token_spec = importlib.util.spec_from_file_location('harken_auth_token', ROOT / 'auth_token.py')
+auth_token = importlib.util.module_from_spec(_token_spec)
+_token_spec.loader.exec_module(auth_token)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -1257,11 +1263,25 @@ def save_qr_svg(url, module, destination):
             os.unlink(temporary)
 
 
-def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False, qr_file=None, connectors_config=None):
+def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False, qr_file=None, connectors_config=None, rotate_token=False, show_token=False):
     if not state_dir:
         raise ValueError('An explicit private state directory is required')
     if public is not None:
         public = public_origin(public)
+    if qr_file:
+        destination = Path(qr_file)
+        # QR output must never replace persistent credentials, lock inodes,
+        # journals, or configuration. Ordinary phone.svg destinations still work.
+        resolved = destination.resolve()
+        reserved = {'auth-token', 'auth-token.lock', 'config.json', 'thread-map.json', 'thread-map.lock'}
+        reserved.update(name + suffix for name in ('submissions.sqlite3', 'thread-registry.sqlite3')
+                        for suffix in ('', '-journal', '-wal', '-shm'))
+        if (not destination.is_absolute() or destination.is_symlink()
+                or (resolved.parent == Path(state_dir).resolve() and resolved.name in reserved)
+                or (connectors_config and resolved == Path(connectors_config).resolve())
+                or (destination.exists() and not stat.S_ISREG(destination.lstat().st_mode))
+                or resolved.is_relative_to(Path.home().resolve())):
+            raise ValueError('Choose a private QR file that is not a credential, state, or configuration file')
     qr_module = None
     if qr or qr_file:
         try:
@@ -1270,13 +1290,25 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             raise ValueError('--qr requires the optional harken-server[qr] extra') from exc
     project_prs = connectors.ProjectPRs(connectors_config)
     journal = SubmissionJournal(state_dir)
+    registry = thread_registry.ThreadRegistry(state_dir)
     def live_agents():
         agents = journal.bind_discovered(discover())
         return [a for a in agents if discover_all or a['session'] in allowed or any(
             hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
             for sid in allowed)]
 
-    token = secrets.token_urlsafe(32)
+    def ordered_threads(reorder=None):
+        # Bind /clear and authorize before assigning/exporting. Discovery runs
+        # under the registry's cross-process lock. Never route CLI work by number.
+        result = registry.lookup(lambda: [a for a in live_agents()
+            if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')], reorder=reorder)
+        return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
+                'project_prs_enabled': project_prs.enabled, 'order_revision': result['order_revision'],
+                'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in result['threads']]}
+
+    # Load/create credentials only after the listener binds successfully below.
+    # A failed duplicate-port start must never rotate the running server's token.
+    token = None
     conversation_search = ConversationSearch(secrets.token_bytes(32))
     dictation_slot = threading.BoundedSemaphore(1)
     class Handler(BaseHTTPRequestHandler):
@@ -1316,6 +1348,23 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 return self.reply(403, {'error': 'Cross-origin submission forbidden'})
             if self.headers.get('Sec-Fetch-Site') == 'cross-site':
                 return self.reply(403, {'error': 'Cross-site submission forbidden'})
+            if self.path == '/api/thread-order':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if (len(self.headers.get_all('Content-Length', [])) != 1
+                            or not 0 < length <= thread_registry.MAX_ORDER_BODY
+                            or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'):
+                        return self.reply(400, {'error': 'Bounded thread order JSON required (80 KiB maximum)'})
+                    self.connection.settimeout(10)
+                    payload = thread_registry.parse_order_payload(self.rfile.read(length))
+                    return self.reply(200, ordered_threads(payload))
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Exact unique thread_ids and current revision required'})
+                except thread_registry.OrderConflict:
+                    return self.reply(409, {'error': 'Thread order changed; reload current threads before reordering'})
+                except (OSError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
+                    return self.reply(503, {'error': 'Thread order unavailable; reload current threads before reordering'})
             if self.path == '/api/dictation':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -1384,6 +1433,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 if parsed.path == '/api/health':
                     return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1})
                 try:
+                    if parsed.path == '/api/threads':
+                        return self.reply(200, ordered_threads())
                     agents = live_agents()
                     if parsed.path in ('/api/search', '/api/search/exchange'):
                         try:
@@ -1419,8 +1470,6 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                         return self.reply(200, result)
-                    if parsed.path == '/api/threads':
-                        return self.reply(200, {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills), 'project_prs_enabled': project_prs.enabled, 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in agents]})
                     if parsed.path == '/api/models':
                         query = parse_qs(parsed.query)
                         if set(query) != {'thread'} or len(query['thread']) != 1:
@@ -1485,30 +1534,39 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             return self.reply(200, content, kind)
 
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    allowed_hosts = {f'127.0.0.1:{server.server_port}', f'localhost:{server.server_port}'}
-    allowed_origins = {'http://' + host for host in allowed_hosts}
-    if public:
-        allowed_hosts.add(urlsplit(public).netloc)
-        allowed_origins.add(public)
-    origin = public or f'http://127.0.0.1:{server.server_port}'
-    private_url = f'{origin}/#token={token}'
-    print(f'Harken server: {private_url}', flush=True)
-    if qr_file:
-        try:
-            save_qr_svg(private_url, qr_module, qr_file)
-        except (OSError, ValueError):
-            server.server_close()
-            raise ValueError('Cannot write private QR file; choose a user-owned regular file path outside HOME') from None
-        print('Private QR image saved to: ' + str(qr_file), flush=True)
-    elif qr_module:
-        terminal_qr(private_url, qr_module)
-    print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + ' Coordinated control: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.', flush=True)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        token_store = auth_token.TokenStore(state_dir, rotate=rotate_token)
+        token = token_store.token
+    except ValueError:
+        server.server_close()
+        raise
+    try:
+        allowed_hosts = {f'127.0.0.1:{server.server_port}', f'localhost:{server.server_port}'}
+        allowed_origins = {'http://' + host for host in allowed_hosts}
+        if public:
+            allowed_hosts.add(urlsplit(public).netloc)
+            allowed_origins.add(public)
+        origin = public or f'http://127.0.0.1:{server.server_port}'
+        private_url = f'{origin}/#token={token}'
+        print(f'Harken server: {origin}/', flush=True)
+        if show_token:
+            print(f'Private pairing URL: {private_url}', flush=True)
+        if qr_file:
+            try:
+                save_qr_svg(private_url, qr_module, qr_file)
+            except (OSError, ValueError):
+                raise ValueError('Cannot write private QR file; choose a user-owned regular file path outside HOME') from None
+            print('Private QR image saved to: ' + str(qr_file), flush=True)
+        elif qr_module:
+            terminal_qr(private_url, qr_module)
+        print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + ' Coordinated control: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
     finally:
         server.server_close()
+        token_store.close()
 
 
 def main():
@@ -1521,6 +1579,8 @@ def main():
     access.add_argument('--discover', action='store_true', help='Authorize discovery and selected-thread reading for this user\'s live Herdr Claude sessions')
     parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for the submission journal; optional config.json sets allowed_skills')
     parser.add_argument('--connectors-config', help='Private 0600 JSON with Harken inbox and project mappings; reads externally landed PR snapshots only')
+    parser.add_argument('--rotate-token', action='store_true', help='Explicitly replace the persistent bearer token on this startup; all clients must pair again')
+    parser.add_argument('--show-token', action='store_true', help='Print the private fragment-token pairing URL explicitly; never use in shared logs')
     parser.add_argument('--qr', action='store_true', help='Print a private URL QR (localhost for SSH forwarding, or --public-origin; requires qr extra)')
     parser.add_argument('--qr-file', help='Save/replace a private QR SVG at an absolute path outside HOME, instead of terminal QR')
     args = parser.parse_args()
@@ -1528,7 +1588,8 @@ def main():
         parser.error('Invalid session UUID')
     try:
         serve(args.port, set(args.allow_session), args.discover, state_dir=args.state_dir,
-              public=args.public_origin, qr=args.qr, qr_file=args.qr_file, connectors_config=args.connectors_config)
+              public=args.public_origin, qr=args.qr, qr_file=args.qr_file, connectors_config=args.connectors_config,
+              rotate_token=args.rotate_token, show_token=args.show_token)
     except ValueError as exc:
         parser.error(str(exc))
 

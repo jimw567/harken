@@ -432,6 +432,30 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
     if !response.status().is_success() { return Err("Submission not confirmed. Inspect status; do not resend.".into()); }
     response.json().await.map_err(|_| "Delivery unknown. Inspect status; do not resend.".into())
 }
+fn valid_thread_order(payload: &Value) -> bool {
+    let Some(object) = payload.as_object() else { return false; };
+    if object.len() != 2 || !object.contains_key("thread_ids") || !object.contains_key("revision") { return false; }
+    let Some(revision) = payload["revision"].as_str() else { return false; };
+    let Some(ids) = payload["thread_ids"].as_array() else { return false; };
+    let mut unique = std::collections::HashSet::new();
+    revision.len() == 32 && revision.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && ids.len() <= 1024 && ids.iter().all(|value| value.as_str().map(|id| id.len() == 64
+            && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && unique.insert(id)).unwrap_or(false))
+}
+#[tauri::command]
+async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_thread_order(&payload) { return Err("Invalid thread order. Nothing saved.".into()); }
+    let state = state.0.lock().await;
+    let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+    if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/thread-order", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
+        .send().await.map_err(|_| "Thread order save unconfirmed. Refresh before trying again; nothing retried.")?;
+    if !response.status().is_success() { return Err("Thread order changed or save was not confirmed. Refresh before trying again.".into()); }
+    response.json().await.map_err(|_| "Thread order response unavailable. Refresh; nothing retried.".into())
+}
 fn valid_interrupt_identifiers(thread: &str, request_id: &str) -> bool {
     thread.len() == 64
         && thread.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -569,7 +593,7 @@ async fn upload_attachment(payload: Value, state: tauri::State<'_, Backend>) -> 
 fn main() {
     tauri::Builder::default()
         .manage(Backend::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, upload_attachment])
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, upload_attachment])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
         .run(|app, event| {
@@ -767,6 +791,15 @@ mod tests {
             assert!(route(path).is_err());
         }
         assert!(route(&format!("/api/project-prs?thread={}&thread={}", "a".repeat(64), "a".repeat(64))).is_err());
+    }
+    #[test]
+    fn thread_order_payload_is_exact_and_bounded() {
+        let id = "a".repeat(64); let revision = "b".repeat(32);
+        assert!(valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id,id],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":["bad"],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":"bad"})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision,"path":"/api/send"})));
     }
     #[test]
     fn only_read_routes() {

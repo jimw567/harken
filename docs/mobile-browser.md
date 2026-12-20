@@ -15,6 +15,11 @@ All hostnames and non-loopback addresses below are documentation placeholders.
 Replace them with your own approved configuration. Harken does not install or
 start a proxy, obtain certificates, change DNS/firewalls, or manage VPN access.
 
+On phones, the composer is tap-to-type in portrait and landscape. Switching
+threads, returning from Settings/search, and refreshing results do not focus it
+automatically, so the on-screen keyboard does not cover results while browsing.
+Drafts are preserved; tap the composer when ready to type.
+
 ## Option 1: SSH forwarding (unchanged)
 
 Start the server on the session host:
@@ -35,11 +40,13 @@ On the computer where the browser runs, keep a local forward open:
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 USER@HOST
 ```
 
-Open the private `http://127.0.0.1:4317/#token=...` URL printed by the server.
-Do not add `--public-origin` for this path. HTTP is confined to loopback; SSH
-protects the network hop. No TLS certificate is required. Browser microphone
-permission is still required; loopback is treated as a potentially trustworthy
-context by supporting browsers.
+Default startup prints only `http://127.0.0.1:4317`, with no credential. For
+initial pairing, add `--show-token` to the startup command and privately open the
+printed `http://127.0.0.1:4317/#token=...` URL through the forward. Do not add
+`--public-origin` for this path. HTTP is confined to loopback; SSH protects the
+network hop. No TLS certificate is required. Browser microphone permission is
+still required; loopback is treated as a potentially trustworthy context by
+supporting browsers.
 
 On a phone, configure the equivalent local forward in an SSH app on that phone
 and keep it connected. The phone's `127.0.0.1` is the phone, not the server.
@@ -84,9 +91,11 @@ harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR --public-origin
 ```
 
 The backend still listens only on `127.0.0.1:4317`; `--public-origin` declares
-which HTTPS browser origin is trusted and used in the printed token URL. It
-does not enable TLS or start a network listener. The bearer token is still
-required for every API request. Coordinated sending is available on every
+which HTTPS browser origin is trusted and used in the printed base URL and any
+explicit pairing output. Add `--show-token` for an initial private fragment-token
+pairing URL, or use the explicit QR outputs below. `--public-origin` does not
+enable TLS or start a network listener. The bearer token is still required for
+every API request. Coordinated sending is available on every
 server startup; HTTPS does not bypass session, identity, compatibility, or
 delivery checks. The same explicit private durable `--state-dir` is required
 for SSH and HTTPS access.
@@ -146,23 +155,53 @@ server's private HTTPS URL on a device.
 
 ## Private URLs, QR codes, and reconnecting
 
-The printed URL puts the bearer token in `/#token=...`, never an HTTP query.
-Open it privately; do not paste it into shared chat, logs, or screenshots. The
-UI removes the fragment and keeps the token in origin-scoped `sessionStorage`
-so a refresh in that tab works. Closing the tab may require reopening the
-private URL. Moving between SSH/HTTPS origins requires authenticating again.
+The server keeps its random bearer credential in `auth-token` inside the required
+private state directory. The file is owned by the server account with mode
+`0600`; the directory remains mode `0700`, durable, host-local, and outside HOME
+and temporary cleanup. An absent file is initialized with a high-entropy random
+43-character base64url token from `secrets.token_urlsafe(32)`. Normal startup
+reuses it. A state-directory lock prevents concurrent servers using the same
+directory, and a failed listener bind does not rotate the credential.
+
+Default startup prints only the base URL, without a credential. Explicitly add
+`--show-token` at startup when you need a private pairing URL containing
+`/#token=...`, never an HTTP query. Open it privately; do not paste it into shared
+chat, logs, or screenshots. The UI removes the fragment and keeps the token in
+origin-scoped `sessionStorage` so a refresh in that tab works. Closing the
+tab/browser may lose the grant and require pairing again. Moving between
+SSH/HTTPS origins requires authenticating again. You may keep pairing details in
+your own password manager or a private QR; Harken adds no token `localStorage`,
+OS credential vault, or persistent browser grant. Native desktop authentication
+remains in process memory only.
 
 For a scannable terminal QR, install the optional `harken-server[qr]` extra
 using your normal package installation process and add `--qr` to either server
-command. The ASCII-only QR is generated locally and contains the exact private
-fragment-token URL. No QR website or external service receives it. Treat the QR
-and any screenshot of it as credentials. A missing optional dependency fails
-before the listener starts. Without `--public-origin`, start the phone's local
-SSH forward on the same port before scanning: the QR points to the phone's
-loopback address. Camera decoding depends on terminal font, contrast, and size;
-the printed URL remains the fallback.
+command. `--qr-file PATH` explicitly writes a pairing QR file. These are
+credential-bearing outputs even without `--show-token`; protect QR files and
+screenshots like passwords. QR generation is local and encodes the exact private
+fragment-token URL. No QR website or external service receives it. A missing
+optional dependency fails before the listener starts. Without `--public-origin`,
+start the phone's local SSH forward on the same port before scanning: the QR
+points to the phone's loopback address. Camera decoding depends on terminal font,
+contrast, and size; explicit `--show-token` output provides the URL fallback.
 
-Restarting Harken generates a fresh token. To reuse an existing browser tab:
+The first startup of this implementation creates a persistent credential; it
+does not import the old ephemeral token. Pair all clients once after upgrading.
+Thereafter a routine restart with the same state directory reuses the token:
+running clients retain their credential and can reconnect without a new token.
+This does not guarantee continuous connectivity through iOS suspension or a
+failed SSH/VPN connection.
+
+To revoke a token, explicitly add `--rotate-token` on startup. The old token
+becomes invalid when the new server starts; all clients need the new credential.
+Combine it with `--show-token`, `--qr`, or `--qr-file` for explicit pairing output.
+For example, for a user-managed private HTTPS deployment:
+
+```sh
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR --public-origin https://harken.example.com:8443 --rotate-token --show-token
+```
+
+After rotation, to reuse an existing browser tab:
 
 1. Open Settings > Connection.
 2. Paste only the new token into **New Harken server token**, not the full URL.
@@ -210,8 +249,9 @@ Synthetic browser fixture: Settings > Voice; not evidence of device audio captur
 
 ## Security and iOS behavior
 
+Persistent authentication adds no unauthenticated API or token-retrieval route.
 All API routes require the same bearer token; there is no query-token auth and
-no wildcard CORS. POST Origin must exactly equal the configured HTTPS origin or
+no wildcard CORS. Host and Origin guards remain unchanged. POST Origin must exactly equal the configured HTTPS origin or
 the actual loopback HTTP origin/port (`localhost` or `127.0.0.1`). Wrong and null
 origins are denied. Browser fetch metadata with a missing Origin is denied;
 authenticated native clients without Origin/fetch metadata remain supported.

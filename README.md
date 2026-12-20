@@ -12,7 +12,9 @@ A super lightweight, voice-first orchestrator for AI coding agents.
 - **Your existing terminal sessions:** work with the same live coding-agent
   sessions, with no replacement agent or copied conversation.
 - **Fast thread navigation:** switch between numbered, searchable, reorderable
-  threads with keyboard shortcuts.
+  threads with keyboard shortcuts. Order and numbering stay synchronized across
+  clients connected to the same server. A private `thread-map.json` in the state
+  directory provides token-free local lookup, not permission to send.
 - **Direct CLI input:** send ordinary prompts while the agent is busy; the native
   CLI owns when to process them, not a Harken scheduler.
 - **Build wherever you are:** use a browser or Windows desktop app, with a compact,
@@ -31,7 +33,7 @@ composer:
 
 All examples use synthetic data, not real sessions. These existing 0.2.3-era
 browser captures have not been regenerated for development 0.4.0; old queue
-controls, More menus, and Settings layouts are not current behavior. See the
+controls, More menu contents, and Settings layouts are not current behavior. See the
 [illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
 connection settings, and voice controls. They are not proof of real-device
 iPhone or native Windows behavior.
@@ -100,18 +102,39 @@ harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 
 Replace the placeholder with a directory owned by your account, mode `0700`.
 Keep the same directory across restarts: it holds sensitive prompts, delivery
-IDs, and screenshots. Losing the journal loses durable duplicate protection.
-Private file modes are not encryption.
+IDs, screenshots, and the persistent bearer credential in `auth-token`, owned by
+your account with mode `0600`. Losing the journal loses durable duplicate
+protection. Private file modes are not encryption.
 
-The server binds only to 127.0.0.1:4317 and prints a private fragment-token URL.
-That token grants access to allowed conversations and enabled actions. Protect
-it and its QR image like a password. The browser stores it only in tab-scoped
-sessionStorage. A restart generates a new token. To reuse an existing browser
-tab, choose Settings > Connection and paste the new token, or click Update token
-in the connection notice after a token rejection (HTTP 401), not a network
-failure. Harken verifies it with the current server and reloads
-the same tab, retaining saved drafts/selection and never replaying prompts.
-Unsaved screenshot previews and page-only history do not survive that reload.
+The server binds only to 127.0.0.1:4317. Default startup prints only the base URL,
+without a credential. For initial pairing, explicitly add `--show-token` to the
+startup command to print a private `/#token=...` URL; `--qr` and `--qr-file` are
+also explicit credential-bearing pairing outputs. See the
+[remote browser guide](docs/mobile-browser.md) for QR setup. Protect the token,
+pairing URL, QR, and saved QR file like a password: they grant access to allowed
+conversations and enabled actions.
+
+The server creates a high-entropy random 43-character base64url token with
+`secrets.token_urlsafe(32)` when `auth-token` is absent, and normally reuses it.
+The first startup of this implementation creates a persistent token; it does
+not retain the previous ephemeral token, so pair clients once after upgrading.
+Routine restarts with the same state directory do not require a new token;
+running clients retain their credential and can reconnect. To revoke that
+credential, explicitly start with `--rotate-token`; all clients need the new
+token when that server starts. A state-directory lock prevents concurrent
+servers from sharing it, and a failed listener bind does not rotate the token.
+
+Browser authentication remains in origin-scoped, tab-session `sessionStorage`;
+closing the tab/browser may lose the grant. A user-managed password manager or
+private QR is an optional way to keep pairing details, not built-in persistent
+client storage. The native desktop token remains in memory only. Neither token
+`localStorage` nor an OS credential vault is added. After rotation, use Settings >
+Connection or Update token after an HTTP 401, not a network failure. Harken
+verifies the new token with the current server and reloads the same tab,
+retaining saved drafts/selection and never replaying prompts. Unsaved screenshot
+previews and page-only history do not survive that reload. No unauthenticated API
+is added; existing Host/Origin guards and private-network HTTPS requirements
+remain unchanged.
 
 Personal skills are blocked by default. To enable selected skills, create a
 private (mode `0600`) `config.json` inside `--state-dir`, for example
@@ -125,8 +148,11 @@ for the format, limits, and security implications.
 Optional project data is **push-to-inbox, not discovery**. An external collector
 can land a small normalized PR snapshot in Harken's private data directory;
 the **project data header button** reads only the selected project's delivered
-snapshot. Desktop uses a resizable right panel; phones use a dedicated
-full-screen PR view. Settings > Data connectors contains setup/help only. No dashboard dependency, GitHub credentials/calls,
+snapshot. Desktop uses an equal-width chat/data split by default, with a resizable
+right panel and Reset width beside Close; the table fits with wrapping cells.
+Phones use a dedicated
+full-screen scrolling PR view with every field and ownership-appropriate actions
+visible, without collapsed details or pagination. Settings > Data connectors contains setup/help only. No dashboard dependency, GitHub credentials/calls,
 collector, or scheduler is added to Harken. Configure with `--connectors-config`; see the self-contained
 [connector handoff contract](docs/connectors.md).
 
@@ -168,10 +194,10 @@ horizontally to reach General, Appearance, Voice, Session, Connection,
 Data connectors, Shortcuts, and About. This is not a claim of pixel-exact T3
 parity.
 
-There is no `+` or More composer menu. Desktop keeps direct model, image-picker,
-and hands-free controls beside the input. The phone composer keeps the microphone
-and Send/Stop; use Settings > Session for the model picker and image selection,
-and Settings > Voice for hands-free. Screenshot paste still works directly in
+Desktop keeps direct model, image-picker, and hands-free controls beside the
+input. The phone composer keeps the CLI/model picker, microphone, hands-free,
+and Send/Stop, plus a `+` More button for image selection and links to Session,
+Voice, and general Settings. Settings > Voice holds provider/readback configuration. Screenshot paste still works directly in
 the composer. While working with an empty draft, Send becomes Stop agent. With
 text or an image, Send stays available; Settings > Session > Stop agent provides
 the secondary action on all clients without discarding the draft.

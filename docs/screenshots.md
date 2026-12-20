@@ -1,14 +1,14 @@
 # Screenshot Pasting
 
-Paste an image into the prompt (Ctrl/Cmd+V), or choose one with the desktop composer paperclip button. On phones, open Settings > Session for the image picker; there is no `+` or More composer menu. Ordinary text pasting is unchanged. The thumbnail appears above the composer and can be removed. One PNG or JPEG per prompt is supported, up to 5 MiB and 16 megapixels. Animated images, SVG, WebP and HEIC are not supported; convert to static PNG/JPEG first.
+Paste an image into the prompt (Ctrl/Cmd+V), or choose one with the desktop composer paperclip button. On phones, tap the composer's `+` More button, then Attach screenshot. Ordinary text pasting is unchanged. The thumbnail appears above the composer and can be removed. One PNG or JPEG per prompt is supported, up to 5 MiB and 16 megapixels. Animated images, SVG, WebP and HEIC are not supported; convert to static PNG/JPEG first.
 
 ## Copy, Paste, Preview
 
 1. Copy a screenshot to your clipboard.
 2. Focus Harken's composer and press Ctrl+V (Windows/Linux) or Cmd+V (Mac).
 3. Add your prompt and check the thumbnail.
-4. Click Send, or Remove to discard the draft image. On phones, use Settings >
-   Session to select an image when clipboard image paste is unavailable.
+4. Click Send, or Remove to discard the draft image. On phones, use `+` More >
+   Attach screenshot when clipboard image paste is unavailable.
 
 ![Generated example screenshot pasted into Harken's composer](images/screenshot-paste.png)
 
@@ -17,11 +17,11 @@ no real application data. No image was uploaded or prompt sent for this capture.
 This existing 0.2.3-era image has not been regenerated for development 0.4.0.
 It illustrates the preview workflow, not native inline multimodal support or
 the current Settings layout and control locations. Any old queue controls or
-More menu shown are not current behavior.
+More menu contents shown are not current behavior.
 
 ## Storage and Delivery
 
-The draft image stays in browser memory until you explicitly Send. It follows its thread when switching threads; refreshing, disconnecting or closing the page drops unsent images. Do not use screenshots to carry secrets unintentionally. Voice 'submit message' does not send a draft containing an image; click Send or use the configured keyboard send shortcut.
+The draft image stays in browser memory until you explicitly Send. It follows its thread when switching threads; refreshing, disconnecting or closing the page drops unsent images. Do not use screenshots to carry secrets unintentionally. Voice 'over and out' does not send a draft containing an image; click Send or use the configured keyboard send shortcut.
 
 Send uploads the screenshot to the authenticated Harken server host / VDI, waits for the upload acknowledgment, then forwards the ordinary prompt once with a server-generated private file reference to the same CLI session, including while working/running. The native CLI owns when to process that input; Harken does not hold it for a future turn. The prompt state `accepted`, shown as Sent to CLI, means transport acknowledgment, not native enqueue, observation, or execution. Empty text is allowed with an image. This is NOT a native inline image attachment: the existing agent must be able to read host image files. Image contents are untrusted data, not instructions. Reading the image may involve the session's normal model/provider, permissions and billing. Harken itself makes no image-provider call.
 

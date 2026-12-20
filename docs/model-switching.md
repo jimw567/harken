@@ -1,8 +1,8 @@
 # CLI model selection
 
-Open the model picker directly in the desktop composer, or under Settings >
-Session on phones. There is no `+` or More composer menu. The picker retains its
-searchable provider/model interaction in either location. Harken loads
+Open the model picker using the CLI/model button directly in the composer on
+desktop and phones, without opening the phone's `+` More menu. The picker retains its
+searchable provider/model interaction on both layouts. Harken loads
 modelPicker.options from the CLI's user settings, then project settings and local
 project settings for the selected session. It reads only model/label/description
 entries and replaces no settings.

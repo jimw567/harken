@@ -36,7 +36,8 @@ While a selected agent is working/running and the composer has no text or image,
 the Send button becomes a square **Stop agent** control. With a draft, **Send**
 stays available for direct CLI input and **Settings > Session > Stop agent**
 provides interruption on every client without clearing the draft or image.
-There is no `+` or More composer menu and no extra permanent Stop control. Keyboard
+On phones, `+` More > Session controls also opens that Settings section. There is
+no extra permanent Stop control. Keyboard
 Escape remains local to dialogs and voice capture; Enter and voice submission
 never activate agent Stop.
 

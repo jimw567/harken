@@ -16,6 +16,10 @@ spec.loader.exec_module(d)
 
 
 class DictationTests(unittest.TestCase):
+    def test_advertised_recording_limit_is_thirty_seconds(self):
+        with patch.object(d, 'local_available', return_value=False):
+            self.assertEqual(d.providers()['max_recording_seconds'], 30)
+
     def payload(self, **changes):
         return dict(provider='openai', audio_base64=base64.b64encode(b'audio').decode(), mime='audio/webm', vocabulary='Harken\nExampleTerm', context=True, **changes)
 

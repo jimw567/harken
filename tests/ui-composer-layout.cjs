@@ -67,6 +67,9 @@ const threads = ['claude','codex','unknown'].map(cli => ({id:cli,title:cli,cli,m
       });
       assert.deepEqual(result.collisions,[],JSON.stringify({width,font,state,result}));
       assert.equal(result.overflow,false);
+      assert.equal(await page.locator('.composer #handsfree').isVisible(),true,'Hands-free stays directly reachable at every viewport');
+      assert.equal(await page.locator('.composer #model-trigger').isVisible(),true,'Provider/model stays directly reachable at every viewport');
+      assert.equal(await page.locator('.composer #mobile-tools-trigger').isVisible(),width<=650,'More stays reachable on phones without cluttering desktop');
       assert(result.rects.every(r=>r.left>=0 && r.right<=width+.5));
       assert.equal(result.font,font+'px');
       if(width<=900) assert.equal(result.label,'absolute');
@@ -79,12 +82,19 @@ const threads = ['claude','codex','unknown'].map(cli => ({id:cli,title:cli,cli,m
         assert((await trigger.boundingBox()).width > 80, 'Desktop picker must not collapse to icon width');
       }
       const prompt=result.rects.find(r=>r.id==='prompt'); if(prompt) assert(prompt.width>=80);
-      if (width<=650) await page.evaluate(section=>openSettings(section), 'session');
       await page.locator('#model-trigger').click();
+      assert.equal(await page.locator('#settings-dialog').isVisible(),false,'Picker opens without Settings, including on phones');
       const popup=await page.locator('#model-popup').boundingBox();
       assert(popup.x>=0 && popup.x+popup.width<=width+.5,JSON.stringify({width,popup}));
       await page.keyboard.press('Escape');
       if (await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
+      if(width<=650){
+        await page.locator('#mobile-tools-trigger').click();
+        assert.equal(await page.locator('#mobile-tools-dialog').isVisible(),true);
+        const more=await page.locator('#mobile-tools-dialog').boundingBox();
+        assert(more.x>=0&&more.x+more.width<=width+.5);
+        await page.keyboard.press('Escape');
+      }
       await page.screenshot({path:path.join(output,`${width}-${font}-${state}.png`)});
       cases++;
     }

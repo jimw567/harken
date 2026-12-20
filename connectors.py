@@ -164,6 +164,10 @@ def validate_snapshot(blob, repo):
                       'my_review': clean(row.get('my_review', '-'), 100),
                       'created': clean(row.get('created', '-'), 80),
                       'updated': clean(row.get('updated', '-'), 80)})
+        if 'viewer_is_author' in row:
+            if type(row['viewer_is_author']) is not bool:
+                raise ValueError('Invalid PR ownership')
+            items[-1]['viewer_is_author'] = row['viewer_is_author']
         items[-1]['title_links'] = title_links(row.get('title_links', []), items[-1]['title'])
     return {'repository': repo, 'items': items, 'updated_at': blob['updated_at'],
             'stale': blob['stale'], 'truncated': blob.get('truncated', False)}

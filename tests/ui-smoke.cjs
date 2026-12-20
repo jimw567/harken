@@ -9,8 +9,8 @@ const http = require('node:http');
 const root = path.resolve(__dirname, '../ui');
 const output = process.env.SCREENSHOT_DIR || fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'harken-ui-smoke-'));
 const fixtures = [
-  {id:'one',title:'Refine session navigation',project:'/workspace/demo',server:'local',cli:'claude',model:'verified-session-model',status:'idle'},
-  {id:'two',title:'Check connection handling',project:'/workspace/demo',server:'local',cli:'claude',model:null,status:'running'},
+  {id:'one',number:1,title:'Refine session navigation',project:'/workspace/demo',server:'local',cli:'claude',model:'verified-session-model',status:'idle'},
+  {id:'two',number:2,title:'Check connection handling',project:'/workspace/demo',server:'local',cli:'claude',model:null,status:'running'},
 ];
 (async () => {
   fs.mkdirSync(output, {recursive:true});
@@ -37,7 +37,7 @@ const fixtures = [
       if (url.pathname === '/api/submission') return route.fulfill({json:{submission:null}});
       if (url.pathname === '/api/models') return route.fulfill({json:{options:[]}});
       assert.ok(['/api/threads','/api/messages'].includes(url.pathname));
-      const data = url.pathname === '/api/threads' ? {threads:fixtures} : {model:url.searchParams.get('thread') === 'two' ? null : 'verified-session-model',notice:'Attached session. Synthetic fixture data.',bounded:false,messages:[
+      const data = url.pathname === '/api/threads' ? {order_revision:'1'.repeat(32),threads:fixtures} : {model:url.searchParams.get('thread') === 'two' ? null : 'verified-session-model',notice:'Attached session. Synthetic fixture data.',bounded:false,messages:[
         {id:'fixture-user',role:'user',text:url.searchParams.get('thread') === 'two' ? 'Review connection recovery.' : 'Can we make the thread navigation easier to scan?'},
         {id:'fixture-assistant',role:'assistant',text:'## Session navigation\n\nThe sidebar groups existing threads by project. The terminal remains in control.\n\n- Search projects and thread titles\n- Inspect the attached provider and model\n- Keep connection credentials in this tab\n\n```js\nconst session = await harkenServer.readThread(id);\n```\n\n| Capability | Status |\n| --- | --- |\n| View recent messages | Available |\n| Send or change model | Available when ready |'},
       ]};
@@ -58,6 +58,8 @@ const fixtures = [
     assert.equal(await page.locator('#settings-dialog').evaluate(el=>el.matches(':modal')),true);
     await page.locator('#copy-selection').check();
     await page.keyboard.press('Escape');
+    // The native dialog close event restores composer focus asynchronously.
+    await page.waitForFunction(()=>!document.getElementById('settings-dialog').open&&document.activeElement===document.getElementById('prompt'));
     assert.equal(await page.locator('#prompt').evaluate(el=>el===document.activeElement),true);
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     const firstMessage = page.locator('article .markdown').first();
@@ -127,7 +129,8 @@ const fixtures = [
     assert.equal(await page.locator('#title').textContent(),'Check connection handling');
     assert.ok(!page.url().includes('token')); assert.deepEqual(errors,[]);
     await page.locator('#settings-close').click();
-    await page.setViewportSize({width:480,height:850}); await page.evaluate(section=>openSettings(section), 'session'); await page.locator('#model-trigger').click();
+    await page.setViewportSize({width:480,height:850}); await page.locator('.composer #model-trigger').click();
+    assert.equal(await page.locator('#settings-dialog').isVisible(),false);
     assert.ok(await page.locator('#model-popup').evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
     await page.screenshot({path:path.join(output,'t3-mobile-picker.png')});
     await page.keyboard.press('Escape');
@@ -147,8 +150,8 @@ const fixtures = [
         assert.equal(await control.locator('svg').count(),1);
         assert(await control.getAttribute('aria-label'));
         assert(await control.getAttribute('title'));
-        if (await control.isVisible()) assert((await control.boundingBox()).height >= 40);
-        else assert(width<=650 && ['model-trigger','handsfree'].includes(id),'Only secondary actions belong in mobile Settings');
+        assert.equal(await control.isVisible(),true,id+' stays visible in the composer');
+        assert((await control.boundingBox()).height >= 40);
       }
       assert.equal(await page.locator('#speech-stop').isVisible(),false);
       await input.fill('First line\nSecond line\nThird line');
@@ -175,8 +178,8 @@ const fixtures = [
     assert.equal(await page.evaluate(()=>document.querySelector('#settings-dialog').contains(document.activeElement)),true);
     await page.screenshot({path:path.join(output,'mobile-settings-390.png')});
     await page.keyboard.press('Escape');
-    assert.equal(await page.locator('#settings-dialog').isVisible(),false);
-    assert.equal(await page.locator('#prompt').evaluate(el=>el===document.activeElement),true);
+    await page.waitForFunction(()=>!document.getElementById('settings-dialog').open&&document.activeElement===document.getElementById('settings-trigger'));
+    assert.equal(await page.locator('#prompt').evaluate(el=>el===document.activeElement),false);
     // Fullscreen phone Settings has no backdrop; test outside dismissal on desktop.
     await page.setViewportSize({width:1440,height:1000});
     await page.locator('#settings-trigger').click();
@@ -206,7 +209,7 @@ const fixtures = [
         window.desktopCalls.push({command,args});
         if(command==='app_info') return {version:'0.4.0',protocol_version:1};
         if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};
-        if(command==='get_json') return args.path==='/api/threads' ? {threads:fixtures} : args.path.startsWith('/api/submission?') ? {submission:null} : {notice:'Synthetic desktop fixture',messages:[{role:'assistant',text:'Desktop connection verified.'}]};
+        if(command==='get_json') return args.path==='/api/threads' ? {order_revision:'1'.repeat(32),threads:fixtures} : args.path.startsWith('/api/submission?') ? {submission:null} : {notice:'Synthetic desktop fixture',messages:[{role:'assistant',text:'Desktop connection verified.'}]};
         if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
       }}};
     },{fixtures});

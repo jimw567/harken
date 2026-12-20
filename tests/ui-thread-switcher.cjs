@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const output = process.env.SCREENSHOT_DIR || fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'harken-switcher-'));
-const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0?'Ticket 999':'Task '+i,project:'/workspace/'+(i%2?'beta':'alpha'),server:i%2?'remote':'local',cli:'claude',status:'idle'}));
+const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,number:i+1,title:i===0?'Ticket 999':'Task '+i,project:'/workspace/'+(i%2?'beta':'alpha'),server:i%2?'remote':'local',cli:'claude',status:'idle'}));
 (async () => {
   fs.mkdirSync(output,{recursive:true});
   const server = http.createServer((req,res)=>{
@@ -21,12 +21,12 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
     browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:output}});
     const page = await browser.newPage({viewport:{width:1440,height:1000}});
     const errors=[]; page.on('pageerror',e=>errors.push(e.message));
-    let live = [...fixtures];
+    let live = [...fixtures], revision='1'.repeat(32);
     await page.route('**/api/**',route=>{
       if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
       assert.equal(route.request().method(),'GET');
       const url = new URL(route.request().url());
-      if(url.pathname==='/api/threads') return route.fulfill({json:{threads:live}});
+      if(url.pathname==='/api/threads') return route.fulfill({json:{order_revision:revision,threads:live}});
       if(url.pathname==='/api/submission') return route.fulfill({json:{submission:null}});
       if(url.pathname==='/api/dictation/providers') return route.fulfill({json:{providers:[]}});
       assert.equal(url.pathname,'/api/messages');
@@ -36,7 +36,7 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
     await page.goto(base+'/#token=fixture');
     await page.waitForSelector('button.thread');
     const ids = await page.locator('button.thread').evaluateAll(nodes=>nodes.map(n=>n.dataset.threadId));
-    assert.deepEqual(ids, fixtures.map(t=>t.id)); // Flat discovery order until explicitly moved.
+    assert.deepEqual(ids, fixtures.map(t=>t.id)); // Current server positions, not MRU order.
     await page.locator('button.thread').first().click();
     await page.locator('#prompt').fill('Keep this local draft');
     const open = async()=>{await page.keyboard.press('Control+Shift+k');assert.equal(await page.locator('#thread-switcher-search').evaluate(n=>n===document.activeElement),true);};
@@ -59,17 +59,37 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
     await page.locator('#settings-trigger').click(); await page.keyboard.press('Control+Shift+k');assert.equal(await page.locator('#thread-switcher').isVisible(),false);await page.keyboard.press('Escape');
     // Browser Mod+K is not prevented by Harken.
     assert.equal(await page.evaluate(()=>{const e=new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true});document.querySelector('#prompt').dispatchEvent(e);return e.defaultPrevented;}),false);
+    // A reordered API array without changed numbers is not a shared order change.
     await open(); await query('10'); live = [...fixtures].reverse();
-    await page.waitForTimeout(3300);
+    await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
     assert.equal(await page.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),ids[9]);
     await page.keyboard.press('Enter'); await picked(ids[9]);
+    // A real shared reorder changes positions. Never reinterpret the frozen number.
+    await open();await query('10');
+    live=fixtures.map((thread,index)=>({...thread,number:fixtures.length-index}));revision='2'.repeat(32);
+    await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
+    await page.keyboard.press('Enter');
+    assert.match(await page.locator('#thread-switcher-status').textContent(),/no longer available/);
+    assert.equal(await page.locator('#thread-switcher').isVisible(),true);
+    await page.keyboard.press('Escape');await open();await query('10');
+    assert.equal(await page.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),ids[4]);
+    await page.keyboard.press('Enter');await picked(ids[4]);
+    // A removed identity is rejected even while its old search option remains open.
     await open(); await query('Ticket'); live = live.filter(t=>t.id!==fixtures[0].id);
-    await page.waitForTimeout(3300); await page.keyboard.press('Enter');
+    live=[...live].sort((a,b)=>a.number-b.number).map((thread,index)=>({...thread,number:index+1}));revision='3'.repeat(32);
+    await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());await page.keyboard.press('Enter');
     assert.match(await page.locator('#thread-switcher-status').textContent(),/no longer available/);
     assert.notEqual(await page.evaluate(()=>localStorage.getItem('harken.selectedThread')),fixtures[0].id);
-    await page.keyboard.press('Escape');
-    await page.locator('#search').fill('beta'); await open(); await query('1');
-    assert.equal(await page.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),await page.locator('button.thread').first().getAttribute('data-thread-id'));
+    // dialog.close() hides synchronously, but its queued close handler restores
+    // focus later. Finish that restoration before filling the sidebar filter;
+    // otherwise it can interrupt Playwright's focus/select/insert sequence.
+    await page.evaluate(()=>{window.switcherClosed=new Promise(resolve=>document.getElementById('thread-switcher').addEventListener('close',()=>resolve(true),{once:true}));});
+    await page.keyboard.press('Escape');await page.evaluate(()=>window.switcherClosed);
+    await page.locator('#search').fill('beta'); await open(); await query('2');
+    assert.equal(await page.locator('#thread-switcher-results [role=option]').count(),0,'Hidden shared number 2 must not retarget the second visible row');
+    await query('3');
+    assert.equal(await page.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),ids[11]);
+    assert.equal(await page.locator('#thread-switcher-results [role=option] .thread-number').textContent(),'3');
     await page.keyboard.press('Escape'); await page.locator('#search').fill('');
     await page.setViewportSize({width:390,height:844}); await page.keyboard.press('Control+Shift+k');
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -85,7 +105,7 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,title:i===0
         window.__TAURI__={core:{invoke:async(command,args)=>{
           if(command==='app_info') return {version:'0.4.0',protocol_version:1};
         if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};
-        if(command==='get_json') return args.path==='/api/threads'?{threads:fixtures}:args.path.startsWith('/api/submission?')?{submission:null}:{providers:[],messages:[]};
+        if(command==='get_json') return args.path==='/api/threads'?{order_revision:'1'.repeat(32),threads:fixtures}:args.path.startsWith('/api/submission?')?{submission:null}:{providers:[],messages:[]};
           if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
         }}};
       },{fixtures,mac});

@@ -48,7 +48,8 @@ async function scenario(browser,base,native,mobile){
  await input.press('Enter');await input.press('Escape');assert.equal(calls.length,0,'Keyboard Escape/Enter must not become remote Stop');
  // With text, Send stays available and Stop lives in Session settings on every viewport.
  await input.fill('Draft must survive interrupt');assert.equal(await main.getAttribute('aria-label'),'Send');
- assert.equal(await page.locator('#mobile-tools-trigger, #mobile-tools-dialog, #mobile-tools-close').count(),0);
+ assert.equal(await page.locator('#mobile-tools-trigger').isVisible(),mobile);
+ assert.equal(await page.locator('#mobile-tools-dialog').isVisible(),false);
  assert.equal(await page.locator('#settings-trigger').isVisible(),true);
  assert.equal(await main.isEnabled(),true,'Draft must remain directly sendable while agent works');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Settings must not create horizontal page overflow');

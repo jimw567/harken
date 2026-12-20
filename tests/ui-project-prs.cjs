@@ -9,15 +9,15 @@ const repository = 'forge.example/team/project';
 const safeUrl = 'https://' + repository + '/pull/42';
 const issueUrl = 'https://issues.example/browse/TASK-42';
 const title = '<img src=x onerror="window.prInjected=true"> **literal title**';
-const threads = [first, second].map((id, index) => ({id, title:'Fixture ' + (index + 1), cli:'claude', project:'/fixture-' + index, server:'fixture', status:'idle'}));
+const threads = [first, second].map((id, index) => ({id, number:index+1, title:'Fixture ' + (index + 1), cli:'claude', project:'/fixture-' + index, server:'fixture', status:'idle'}));
 function snapshot(overrides = {}) {
-  return {repository, items:[{number:42, url:safeUrl, title, author:'fixture-author', base:'main', state:'OPEN', review:'Approved', my_review:'REQUESTED', ci:'Passing', created:'12-01', updated:'12-18', p0:true}], updated_at:'2026-12-18T01:02:03Z', stale:false, status:'ok', truncated:false, ...overrides};
+  return {repository, items:[{number:42, url:safeUrl, title, author:'fixture-author', base:'main', state:'OPEN', viewer_is_author:false, review:'Approved', my_review:'REQUESTED', ci:'Passing', created:'12-01', updated:'12-18', p0:true}], updated_at:'2026-12-18T01:02:03Z', stale:false, status:'ok', truncated:false, ...overrides};
 }
 
 async function scenario(browser, base, {native = false, width = 1280}) {
   const context = await browser.newContext({viewport:{width, height:900}});
   const page = await context.newPage(), errors = [], violations = [], opened = [], requests = [];
-  let projectSpecific=false;
+  let projectSpecific=false,custom=620;
   let enabled = true, response = snapshot(), failSnapshot = false, failThreads = false, held = null, release = null;
   page.on('pageerror', error => errors.push(error.message));
   async function read(endpoint) {
@@ -25,7 +25,7 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     if (endpoint === '/api/health') return {status:'ok', server_version:'0.4.0', protocol_version:1};
     if (endpoint === '/api/threads') {
       if (failThreads) throw Error('Synthetic disconnect');
-      return { threads, ...(enabled ? {project_prs_enabled:true} : {})};
+      return { order_revision:'1'.repeat(32), threads, ...(enabled ? {project_prs_enabled:true} : {})};
     }
     if (endpoint.startsWith('/api/project-prs?')) {
       const id = new URL('http://fixture' + endpoint).searchParams.get('thread');
@@ -98,79 +98,60 @@ async function scenario(browser, base, {native = false, width = 1280}) {
   async function draftUnchanged(text) { assert.equal(await page.locator('#prompt').inputValue(), text); }
   async function tableColumns(item = response.items[0]) {
     const headers = page.locator('#project-prs-table thead th');
-    assert.deepEqual(await headers.allTextContents(), ['PR', 'Title', 'Author', 'Base', 'State', 'Review', 'My Review', 'CI', 'Created', 'Updated', 'Actions']);
+    assert.deepEqual(await headers.allTextContents(), ['PR', 'Title', 'Author', 'Base', 'State', 'Review', 'My Review', 'CI', 'Created', 'Updated']);
     assert.equal(await page.locator('#project-prs-table').isVisible(), true);
     assert.equal(await page.locator('#project-prs-items').evaluate(node => node.tagName), 'TBODY');
-    const row = page.locator('#project-prs-items tr').first(), cells = row.locator('td');
-    assert.equal(await cells.count(), 11, 'Each row aligns with all eleven headers');
+    const row = page.locator('#project-prs-items tr.project-pr-data-row').first(), cells = row.locator('td');
+    assert.equal(await cells.count(), 10, 'Data row aligns with all ten headers');
     assert.deepEqual((await cells.allTextContents()).slice(0, 10), ['#' + item.number + (item.p0 ? 'P0' : ''), item.title, item.author, item.base, item.state, item.review, item.my_review || '-', item.ci, item.created || '-', item.updated || '-']);
-    const actions = cells.nth(10), buttons = actions.locator('button[data-pr-action]');
-    assert.deepEqual(await buttons.allTextContents(), ['Rev', 'ReRev', 'Appr', 'Post']);
+    const actions = page.locator('#project-prs-items .project-pr-action-row').first().locator('td'), buttons = actions.locator('button[data-pr-action]');
+    assert.equal(await actions.getAttribute('colspan'), '10', 'Action row spans every data column');
+    assert.deepEqual(await buttons.allTextContents(), ['Review', 'Re-review', 'Approve', 'Post comments']);
     assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.dataset.prAction)), ['review', 'rereview', 'approve', 'post']);
-    assert.equal(await actions.locator('summary').textContent(), 'Actions');
+    assert.equal(await actions.locator('details,summary,.project-pr-expand').count(), 0, 'All actions are direct buttons');
     assert.equal(await cells.nth(0).locator('a').textContent(), '#' + item.number, 'Only the PR key is linked');
     assert.equal(await cells.nth(1).getAttribute('class'), 'project-pr-title');
     assert.equal(await cells.nth(1).locator('a').count(), 0);
     assert.equal(await page.locator('.project-pr-detail').count(), 0);
   }
   async function actionAvailability(disabled, message) {
-    const rows = await page.locator('#project-prs-items tr').count();
+    const rows = await page.locator('#project-prs-items tr.project-pr-data-row').count();
     const buttons = page.locator('#project-prs-items button[data-pr-action]');
-    assert.equal(await buttons.count(), rows * 4, 'Every PR has exactly four action buttons');
+    assert.equal(await buttons.count(), rows * 4, 'Other-authored PRs have four reviewer action buttons');
     assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(rows * 4).fill(disabled), message);
   }
   async function actionPresentation() {
-    const actions = page.locator('#project-prs-items tr').first().locator('td').last();
-    const menu = actions.locator('details'), buttons = actions.locator('button[data-pr-action]');
-    assert.equal(await menu.getAttribute('open'), null);
-    const row = page.locator('#project-prs-items tr').first(), cells = row.locator('td'), expand = row.locator('.project-pr-expand');
-    assert.equal(await expand.count(), 1, 'Each row owns one Details toggle');
-    if (width <= 650) {
-      assert.equal(await expand.isVisible(), true);
-      assert.equal(await expand.textContent(), 'Details');
-      assert.equal(await expand.getAttribute('aria-expanded'), 'false');
-      for (const index of [0, 1, 4, 5, 7, 10]) assert.equal(await cells.nth(index).isVisible(), true, 'Primary card field ' + index + ' is visible');
-      for (const index of [2, 3, 6, 8, 9]) assert.equal(await cells.nth(index).isVisible(), false, 'Secondary card field ' + index + ' starts collapsed');
-      await expand.click();
-      assert.equal(await expand.getAttribute('aria-expanded'), 'true');
-      assert.equal(await row.evaluate(node => node.classList.contains('project-pr-expanded')), true);
-      for (const index of [2, 3, 6, 8, 9]) {
-        assert.equal(await cells.nth(index).isVisible(), true, 'Details reveals secondary field ' + index);
-        assert(await cells.nth(index).getAttribute('data-label'), 'Secondary fields retain accessible visual labels');
-      }
-      await noOverflow();
-      await expand.click();
-      assert.equal(await expand.getAttribute('aria-expanded'), 'false');
-      assert.equal(await row.evaluate(node => node.classList.contains('project-pr-expanded')), false);
-      for (const index of [2, 3, 6, 8, 9]) assert.equal(await cells.nth(index).isVisible(), false);
-      assert.equal(await menu.isVisible(), true, 'Phones expose an Actions disclosure');
-      assert.equal(await menu.locator('button[data-pr-action]').count(), 4, 'The disclosure contains the same four buttons, not duplicates');
-      for (const button of await buttons.all()) assert.equal(await button.isVisible(), false);
-      await menu.locator('summary').click();
-      for (const button of await buttons.all()) assert.equal(await button.isVisible(), true);
-      await menu.locator('summary').click();
-      assert.equal(await menu.getAttribute('open'), null);
-    } else {
-      assert.equal(await expand.isVisible(), false, 'Desktop rows need no card Details toggle');
-      for (const cell of await cells.all()) assert.equal(await cell.isVisible(), true, 'Desktop keeps all eleven columns');
-      assert.equal(await menu.isVisible(), false, 'Desktop actions are inline');
-      assert.equal(await actions.locator(':scope > .project-pr-action-buttons button').count(), 4);
-      for (const button of await buttons.all()) assert.equal(await button.isVisible(), true);
-      assert.equal(await actions.evaluate(cell => { const parent = cell.getBoundingClientRect(); return [...cell.querySelectorAll('.project-pr-action-buttons button')].every(button => { const rect = button.getBoundingClientRect(); return rect.left >= parent.left && rect.right <= parent.right; }); }), true, 'All four abbreviated buttons fit the existing action column');
+    const actions = page.locator('#project-prs-items .project-pr-action-row').first().locator('td');
+    const buttons = actions.locator('button[data-pr-action]');
+    const row = page.locator('#project-prs-items tr.project-pr-data-row').first(), cells = row.locator('td');
+    assert.equal(await actions.locator('details,summary,.project-pr-expand').count(), 0, 'No Details toggle or Actions disclosure');
+    for (const cell of await cells.all()) assert.equal(await cell.isVisible(), true, 'All ten data fields are visible');
+    assert.equal(await actions.evaluate(cell=>{const action=cell.getBoundingClientRect(),data=cell.parentElement.previousElementSibling.getBoundingClientRect();return action.top>=data.bottom-1;}),true,'Actions occupy their own row below the PR data');
+    assert.deepEqual(await page.locator('#project-prs-items').evaluate(node=>[...node.children].map(row=>row.className)),Array.from({length:await page.locator('#project-prs-items .project-pr-data-row').count()},()=>['project-pr-data-row','project-pr-action-row']).flat(),'Every PR keeps its own paired data/action rows');
+    assert.equal(await actions.locator(':scope > .project-pr-action-buttons button').count(), 4);
+    for (const button of await buttons.all()) {
+      assert.equal(await button.isVisible(), true);
+      assert.equal(await button.evaluate(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1),true,'Full action label is not clipped');
+      if (width <= 650) assert((await button.boundingBox()).height >= 44, 'Phone actions retain touch-sized targets');
     }
+    if (width <= 650) {
+      for (const index of [2,3,4,5,6,7,8,9]) assert(await cells.nth(index).getAttribute('data-label'), 'Phone metadata has a visible field label');
+      await noOverflow();
+    }
+    assert.equal(await actions.evaluate(cell => { const parent = cell.getBoundingClientRect(); return [...cell.querySelectorAll('.project-pr-action-buttons button')].every(button => { const rect = button.getBoundingClientRect(); return rect.left >= parent.left && rect.right <= parent.right; }); }), true, 'All applicable full-name buttons fit the action area');
     await page.locator('#project-prs-table-scroll').evaluate(node => { node.scrollLeft = 0; });
   }
   async function noOverflow() {
     const geometry = await page.evaluate(() => {
       const box = document.getElementById(projectPrsSideOpen?'project-prs-panel':'project-prs-dialog').getBoundingClientRect();
-      const rows = [...document.querySelectorAll('#project-prs-items tr')];
+      const rows = [...document.querySelectorAll('#project-prs-items tr.project-pr-data-row')];
       const summary = document.getElementById('project-prs-summary'), wrapper = document.getElementById('project-prs-table-scroll');
       const headers = [...document.querySelectorAll('#project-prs-table th')];
-      return {overflow:document.documentElement.scrollWidth > innerWidth, left:box.left, right:box.right, top:box.top, bottom:box.bottom, width:innerWidth, height:innerHeight, summaryHeight:summary.getBoundingClientRect().height, lineHeight:parseFloat(getComputedStyle(summary).lineHeight), rowHeights:rows.map(row => row.getBoundingClientRect().height), rowCounts:rows.map(row => row.cells.length), headers:headers.length, aligned:rows.every(row => [...row.cells].every((cell, index) => Math.abs(cell.getBoundingClientRect().left - headers[index].getBoundingClientRect().left) < 1)), singleLine:[...document.querySelectorAll('#project-prs-table th, #project-prs-table td')].every(cell => getComputedStyle(cell).whiteSpace === 'nowrap'), wrapperWidth:wrapper.clientWidth, tableWidth:wrapper.scrollWidth, overflowX:getComputedStyle(wrapper).overflowX, minWidth:parseFloat(getComputedStyle(document.getElementById('project-prs-table')).minWidth), sticky:[...document.querySelectorAll('#project-prs-table tr > :last-child')].every(cell => getComputedStyle(cell).position === 'sticky' && getComputedStyle(cell).right === '0px'), headerHidden:getComputedStyle(document.querySelector('#project-prs-table thead')).display === 'none', cardRows:rows.every(row => getComputedStyle(row).display === 'grid'), titles:[...document.querySelectorAll('.project-pr-title')].map(cell => ({whiteSpace:getComputedStyle(cell).whiteSpace, height:cell.getBoundingClientRect().height, lineHeight:parseFloat(getComputedStyle(cell).lineHeight), fits:cell.scrollWidth <= cell.clientWidth + 1, text:cell.textContent})), cardsFit:rows.every(row => {const rect=row.getBoundingClientRect(), wrap=wrapper.getBoundingClientRect();return rect.left >= wrap.left - 1 && rect.right <= wrap.right + 1;})};
+      return {overflow:document.documentElement.scrollWidth > innerWidth, left:box.left, right:box.right, top:box.top, bottom:box.bottom, width:innerWidth, height:innerHeight, summaryHeight:summary.getBoundingClientRect().height, lineHeight:parseFloat(getComputedStyle(summary).lineHeight), rowHeights:rows.map(row => row.getBoundingClientRect().height), rowCounts:rows.map(row => row.cells.length), headers:headers.length, aligned:rows.every(row => [...row.cells].every((cell, index) => Math.abs(cell.getBoundingClientRect().left - headers[index].getBoundingClientRect().left) < 1)), singleLine:[...document.querySelectorAll('#project-prs-table th, #project-prs-table td')].every(cell => getComputedStyle(cell).whiteSpace === 'nowrap'), wrapperWidth:wrapper.clientWidth, tableWidth:wrapper.scrollWidth, overflowX:getComputedStyle(wrapper).overflowX, minWidth:parseFloat(getComputedStyle(document.getElementById('project-prs-table')).minWidth), headerHidden:getComputedStyle(document.querySelector('#project-prs-table thead')).display === 'none', cardRows:rows.every(row => getComputedStyle(row).display === 'grid'), titles:[...document.querySelectorAll('.project-pr-title')].map(cell => ({whiteSpace:getComputedStyle(cell).whiteSpace, height:cell.getBoundingClientRect().height, lineHeight:parseFloat(getComputedStyle(cell).lineHeight), fits:cell.scrollWidth <= cell.clientWidth + 1, text:cell.textContent})), cardsFit:rows.every(row => {const rect=row.getBoundingClientRect(), wrap=wrapper.getBoundingClientRect();return rect.left >= wrap.left - 1 && rect.right <= wrap.right + 1;})};
     });
     assert.equal(geometry.overflow, false); assert(geometry.left >= 0 && geometry.right <= geometry.width + 0.5);
-    assert(geometry.summaryHeight <= geometry.lineHeight + 1, 'Summary remains one line');
-    assert(geometry.rowCounts.every(count => count === geometry.headers), 'Cards retain the same eleven-column table DOM');
+    if (width > 650) assert(geometry.summaryHeight <= geometry.lineHeight + 1, 'Desktop summary remains one line');
+    assert(geometry.rowCounts.every(count => count === geometry.headers), 'Data rows retain the ten-column table DOM');
     if (width <= 650) {
       assert(Math.abs(geometry.left) < 1 && Math.abs(geometry.right - geometry.width) < 1 && Math.abs(geometry.top) < 1 && Math.abs(geometry.bottom - geometry.height) < 1, 'Phone project data fills the viewport');
       assert.equal(geometry.headerHidden, true, 'Phone cards hide the table header');
@@ -184,31 +165,11 @@ async function scenario(browser, base, {native = false, width = 1280}) {
       }
       return;
     }
-    const fits = geometry.wrapperWidth >= 890;
-    assert(geometry.rowHeights.every(height => height <= (fits ? 54 : 46)), 'Desktop rows stay within two text lines when fitted, otherwise one compact line: ' + JSON.stringify(geometry.rowHeights));
     assert.equal(geometry.aligned, true, 'Headers and cells share column positions');
-    assert.equal(geometry.singleLine, !fits);
-    assert.equal(geometry.overflowX, 'auto', 'Horizontal overflow belongs to the table wrapper');
-    assert.equal(geometry.minWidth, 890, 'The desktop table minimum includes the action column');
-    assert.equal(geometry.sticky, true, 'The last action header and cells stay pinned to the right');
-    if (geometry.tableWidth > geometry.wrapperWidth) {
-      const pinned = await page.locator('#project-prs-table-scroll').evaluate(node => {
-        const box = node.getBoundingClientRect();
-        return [...node.querySelectorAll('tr > :last-child')].every(cell => {
-          const rect = cell.getBoundingClientRect();
-          return rect.left >= box.left && Math.abs(rect.right - box.right) < 2;
-        });
-      });
-      assert.equal(pinned, true, 'Actions stay visible before horizontal scrolling');
-      const scroll = await page.locator('#project-prs-table-scroll').evaluate(node => {
-        node.scrollLeft = node.scrollWidth;
-        const lastHeader = node.querySelector('th:last-child').getBoundingClientRect(), lastCell = node.querySelector('td:last-child')?.getBoundingClientRect(), box = node.getBoundingClientRect();
-        const result = {left:node.scrollLeft, headerVisible:lastHeader.left >= box.left && lastHeader.right <= box.right + 1, cellVisible:!lastCell || lastCell.left >= box.left && lastCell.right <= box.right + 1};
-        node.scrollLeft = 0; return result;
-      });
-      assert(scroll.left > 0, 'The table can scroll horizontally without scrolling the page');
-      assert.equal(scroll.headerVisible, true); assert.equal(scroll.cellVisible, true);
-    }
+    assert.equal(geometry.singleLine, false, 'Desktop columns wrap to fit the available width');
+    assert.equal(geometry.minWidth, 0, 'Desktop table has no fixed minimum width');
+    assert(geometry.tableWidth <= geometry.wrapperWidth + 1,'All ten columns fit without horizontal scrolling');
+    assert.equal(await page.locator('#project-prs-items [data-pr-action]').evaluateAll(nodes=>{const box=document.getElementById('project-prs-table-scroll').getBoundingClientRect();return nodes.every(node=>{const rect=node.getBoundingClientRect();return rect.left>=box.left-1&&rect.right<=box.right+1;});}),true,'Action buttons fit beneath the data');
   }
   async function panelWidth() { return page.locator('#project-prs-panel').evaluate(node => node.getBoundingClientRect().width); }
   async function widthLimit() {
@@ -217,6 +178,11 @@ async function scenario(browser, base, {native = false, width = 1280}) {
   async function expectWidth(expected) {
     await page.waitForFunction(expected => Math.abs(document.getElementById('project-prs-panel').getBoundingClientRect().width - expected) < 1, expected);
     assert.equal(Number(await page.locator('#project-prs-resize').getAttribute('aria-valuenow')), Math.round(expected));
+  }
+  async function equalWidth() { return page.evaluate(()=>Math.round(Math.max(320,Math.min(innerWidth-document.querySelector('body > aside').getBoundingClientRect().width-325,(innerWidth-document.querySelector('body > aside').getBoundingClientRect().width)/2)))); }
+  async function expectEqual() {
+    await expectWidth(await equalWidth());
+    assert.equal(await page.evaluate(()=>Math.abs(document.querySelector('main').getBoundingClientRect().width-document.getElementById('project-prs-panel').getBoundingClientRect().width)<=6),true,'Chat and data split the area after the sidebar equally');
   }
   async function storedWidth() { return page.evaluate(() => localStorage.getItem('harken.projectPrsWidth')); }
   async function dragResize(clientX) {
@@ -230,14 +196,17 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     assert.equal(await separator.getAttribute('role'), 'separator');
     assert.equal(await separator.getAttribute('aria-orientation'), 'vertical');
     assert.equal(await separator.evaluate(node => node.parentElement === document.body && !document.getElementById('project-prs-panel').contains(node)), true, 'Resize handle stays outside the scrolling panel');
-    await expectWidth(Math.min(560, await widthLimit()));
+    await expectEqual();
+    assert.equal(await page.locator('#project-prs-reset-width').isVisible(),true,'Desktop has Reset width beside Close');
+    assert.equal(await page.locator('#project-prs-close').evaluate(node=>node.previousElementSibling.id),'project-prs-reset-width');
+    await noOverflow();
     assert.equal(await storedWidth(), null, 'Opening the default dock does not write a width preference');
     const initial = await panelWidth(); await dragResize(width - initial - 60);
     await expectWidth(Math.min(initial + 60, await widthLimit()));
     assert((await panelWidth()) > initial, 'Dragging the left edge left grows the dock');
     await separator.focus(); let previous = await panelWidth(); await page.keyboard.press('ArrowLeft'); await expectWidth(previous + 20);
     previous = await panelWidth(); await page.keyboard.press('ArrowRight'); await expectWidth(previous - 20);
-    await page.keyboard.press('Home'); await expectWidth(Math.min(560, await widthLimit()));
+    await page.keyboard.press('Home'); await expectEqual();
     await dragResize(0); await expectWidth(await widthLimit());
     assert.equal(await separator.getAttribute('aria-valuemax'), String(Math.floor(await widthLimit())));
     await dragResize(width - 1); await expectWidth(320);
@@ -248,37 +217,40 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     async function fitGeometry(){return page.evaluate(()=>{const wrap=document.getElementById('project-prs-table-scroll'),table=document.getElementById('project-prs-table');return{available:wrap.clientWidth,scroll:wrap.scrollWidth,table:table.getBoundingClientRect().width,title:table.querySelector('th:nth-child(2)').getBoundingClientRect().width};});}
     const wideFit=await fitGeometry();assert(wideFit.scroll<=wideFit.available+1,'Wide table fits the pane');
     const beforeWrapping=response;
-    response=snapshot({items:[{...snapshot().items[0],title:'TASK-42 '+('A long linked pull request title with enough text to require several lines. '.repeat(7)).slice(0,490),title_links:[{text:'TASK-42',url:issueUrl}],author:'long-author-name',base:'feature/long-branch-name',review:'pending 12/20',my_review:'RE-REVIEW R2'}]});
+    response=snapshot({items:[{...snapshot().items[0],title:'TASK-42 '+('A long linked pull request title with enough text to require several lines. '.repeat(7)).slice(0,490),title_links:[{text:'TASK-42',url:issueUrl}],author:'long-author-name',base:'feature/long-branch-name',review:'pending 12/20 - waiting for requested reviewers',my_review:'RE-REVIEW R2 - author replied to all open threads'}]});
     await refreshSnapshot();
-    async function expectWrapping(expected) {
-      await page.waitForFunction(expected=>{const node=document.querySelector('.project-pr-cell-content');return (getComputedStyle(node).webkitLineClamp==='2')===expected;},expected);
-      const cells=await page.locator('#project-prs-items tr').first().locator('.project-pr-cell-content').evaluateAll(nodes=>nodes.map(node=>({height:node.getBoundingClientRect().height,line:parseFloat(getComputedStyle(node).lineHeight),scroll:node.scrollHeight,wrap:getComputedStyle(node).whiteSpace,clamp:getComputedStyle(node).webkitLineClamp})));
-      if(expected){assert(cells.every(cell=>cell.height<=cell.line*2+1),'Every text cell is capped at two lines');assert(cells[0].height>cells[0].line,'Long title uses the second line');assert(cells[0].scroll>cells[0].height,'Longer content stays in DOM but is clamped');}
-      else assert(cells.every(cell=>cell.wrap==='nowrap'),'Narrow table restores single-line cells');
+    async function expectWrapping() {
+      const cells=await page.locator('#project-prs-items tr.project-pr-data-row').first().locator('.project-pr-cell-content').evaluateAll(nodes=>nodes.map(node=>({height:node.getBoundingClientRect().height,line:parseFloat(getComputedStyle(node).lineHeight),scroll:node.scrollHeight,width:node.clientWidth,scrollWidth:node.scrollWidth,wrap:getComputedStyle(node).whiteSpace,clamp:getComputedStyle(node).webkitLineClamp})));
+      assert(cells.every(cell=>cell.wrap==='normal'&&cell.clamp!=='2'&&cell.scroll<=cell.height+1&&cell.scrollWidth<=cell.width+1),'All text wraps fully without clamping');
+      for(const index of [4,5])assert(cells[index].height>cells[index].line,'Review and My Review visibly wrap complete status');
+      const fit=await fitGeometry();assert(fit.scroll<=fit.available+1,'Table fits even with long statuses');
       assert.equal(await page.locator('.project-pr-title a').textContent(),'TASK-42','Wrapping preserves producer title links');
     }
-    await expectWrapping(true);
+    await expectWrapping();
     await dragResize(2400-1000);await expectWidth(1000);
-    const compactFit=await fitGeometry();assert(compactFit.scroll<=compactFit.available+1,'1000px pane fits the data and action columns');assert(compactFit.title>=100,'Title retains useful flexible width');
+    const compactFit=await fitGeometry();assert(compactFit.scroll<=compactFit.available+1,'1000px pane fits the data columns');assert(compactFit.title>=100,'Title retains useful flexible width');
     await dragResize(2400-920);await expectWidth(920);
-    const boundaryFit=await fitGeometry();assert(boundaryFit.available>=890);assert(boundaryFit.scroll<=boundaryFit.available+1,'The table fits when its wrapper reaches the 890px minimum');await expectWrapping(true);
-    await dragResize(2400-890);await expectWidth(890);const narrowFit=await fitGeometry();assert(narrowFit.available<890);assert(narrowFit.scroll>narrowFit.available,'A wrapper below the table minimum retains local scrolling');await expectWrapping(false);
-    await dragResize(0);await expectWidth(1600);await expectWrapping(true);
+    await expectWrapping();
+    await dragResize(2400-560);await expectWidth(560);await expectWrapping();
+    await dragResize(2400-320);await expectWidth(320);await expectWrapping();
+    await page.locator('#project-prs-reset-width').click();await expectEqual();await expectWrapping();
+    assert.equal(await storedWidth(),null,'Reset width removes the manual width preference');
+    await dragResize(0);await expectWidth(1600);await expectWrapping();
     response=beforeWrapping;await refreshSnapshot();
     await page.setViewportSize({width, height:900}); await expectWidth(await widthLimit());
     assert.equal(await storedWidth(), '1600', 'Viewport clamping does not replace the saved preference');
-    await separator.focus(); await page.keyboard.press('Home'); await expectWidth(560);
-    await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await expectWidth(620);
+    await separator.focus(); await page.keyboard.press('Home'); await expectEqual();
+    custom=await equalWidth()+60;
+    for(let step=0;step<3;step++)await page.keyboard.press('ArrowLeft');await expectWidth(custom);
     await page.setViewportSize({width:950, height:900}); await expectWidth(await widthLimit()); await noOverflow();
-    assert.equal(await storedWidth(), '620', 'Narrow desktop clamps without changing the preferred width');
-    await page.setViewportSize({width, height:900}); await expectWidth(620);
-    await page.setViewportSize({width:950, height:900}); await expectWidth(await widthLimit());
-    await separator.focus(); await page.keyboard.press('Home'); await expectWidth(Math.min(560, await widthLimit()));
-    assert.equal(Number(await storedWidth()), Math.round(await widthLimit()), 'Home resets to 560 clamped to the available viewport');
-    await page.setViewportSize({width, height:900});
-    await separator.focus(); await page.keyboard.press('Home');
-    for (let step = 0; step < 3; step++) await page.keyboard.press('ArrowLeft');
-    await expectWidth(620); await noOverflow();
+    assert.equal(await storedWidth(),String(custom),'Narrow desktop clamps without changing the preferred width');
+    await page.setViewportSize({width, height:900});await expectWidth(custom);
+    await page.setViewportSize({width:950, height:900});await expectWidth(await widthLimit());
+    await separator.focus();await page.keyboard.press('Home');await expectEqual();
+    assert.equal(await storedWidth(),null,'Home resets to responsive equal width, not fixed pixels');
+    await page.setViewportSize({width, height:900});await expectEqual();
+    await separator.focus();for(let step=0;step<3;step++)await page.keyboard.press('ArrowLeft');
+    await expectWidth(custom);await noOverflow();
     // A wide saved left sidebar must not crush the conversation at the dock breakpoint.
     await close();
     const sidebarHandle = page.locator('#sidebar-resize'), sidebarBox = await sidebarHandle.boundingBox();
@@ -292,16 +264,21 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     assert(compact.sidebar <= 256, 'Opening the dock temporarily clamps a wide left sidebar');
     assert(compact.main >= 319, 'At 901px the conversation retains approximately 320px');
     assert.equal(compact.preference, '560', 'Temporary sidebar clamping preserves its saved preference');
-    assert.equal(await storedWidth(), '620', 'Opening at 901px preserves the preferred dock width');
+    assert.equal(await storedWidth(), String(custom), 'Opening at 901px preserves the preferred dock width');
     await page.setViewportSize({width, height:900});
     await page.waitForFunction(() => document.querySelector('body > aside').getBoundingClientRect().width === 560);
     await expectWidth(await widthLimit());
     assert.equal(await page.locator('body > aside').evaluate(node => node.getBoundingClientRect().width), 560, 'Widening restores the saved left sidebar width');
     assert((await page.locator('main').boundingBox()).width >= 319);
     assert.equal(await page.evaluate(() => localStorage.getItem('harken.sidebarWidth')), '560');
-    assert.equal(await storedWidth(), '620');
+    assert.equal(await storedWidth(), String(custom));
     await close(); await sidebarHandle.focus(); await page.keyboard.press('Home');
-    await open(); await expectWidth(620); await noOverflow();
+    await open(); await expectWidth(custom); await noOverflow();
+    await page.locator('#project-prs-reset-width').click();await expectEqual();
+    await page.setViewportSize({width:4000,height:900});await expectEqual();
+    assert((await panelWidth())>1600,'Equal default remains equal on ultrawide displays');
+    await page.setViewportSize({width,height:900});await expectEqual();
+    await dragResize(width-custom);await expectWidth(custom);
   }
   try {
     await page.goto(base + '/#token=synthetic');
@@ -318,9 +295,9 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     assert.equal(await page.locator('#project-prs-trigger').count(), 0, 'Settings has no project data launch button');
     assert.equal(await page.locator('#project-prs-toggle').isVisible(), true, 'Project data is available in the header at every viewport');
     if (width <= 650) assert.equal(await page.locator('#project-prs-toggle').getAttribute('aria-label'), 'Open project data');
-    assert.equal(await page.locator('#mobile-tools-trigger').count(), 0, 'No composer More button');
+    assert.equal(await page.locator('#mobile-tools-trigger').isVisible(), width <= 650, 'More is phone-only and independent of project data');
     await open();
-    assert.equal(await page.locator('#project-prs-items tr').count(), 1);
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row').count(), 1);
     assert.equal(await page.locator('.project-pr-title').textContent(), title);
     assert.equal(await page.locator('#project-prs-items img, #project-prs-items strong').count(), 0);
     assert.equal(await page.evaluate(() => Boolean(window.prInjected)), false);
@@ -386,6 +363,20 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     await refreshSnapshot(); await tableColumns();
     assert.equal(await page.locator('#project-prs-items img, #project-prs-items strong, #project-prs-items b').count(), 0, 'Optional fields are plain text, never markup');
     assert.equal(await page.evaluate(() => Boolean(window.prInjected)), false);
+    response=snapshot({items:[{...snapshot().items[0],viewer_is_author:true},{...snapshot().items[0],number:43,url:safeUrl.replace('/42','/43'),viewer_is_author:false},{...snapshot().items[0],number:44,url:safeUrl.replace('/42','/44'),viewer_is_author:undefined,author:'same-display-name',my_review:'-'}]});
+    await refreshSnapshot();
+    const groups=page.locator('#project-prs-items .project-pr-action-row');
+    assert.deepEqual(await groups.nth(0).locator('[data-pr-action]').allTextContents(),['Show comments','Address comments']);
+    assert.deepEqual(await groups.nth(1).locator('[data-pr-action]').allTextContents(),['Review','Re-review','Approve','Post comments']);
+    assert.equal(await groups.nth(2).locator('[data-pr-action]:disabled').count(),6,'Unknown ownership never inferred from author or My Review');
+    assert.equal(await groups.nth(2).locator('[data-pr-action=post]').isEnabled(),false);
+    await actionPresentationForMixed();
+    async function actionPresentationForMixed(){
+      for(const group of await groups.all())for(const button of await group.locator('[data-pr-action]').all()){
+        assert.equal(await button.isVisible(),true);
+        assert.equal(await button.evaluate(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1),true,'Mixed-ownership full labels fit');
+      }
+    }
     const badUrls = [
       'http://' + repository + '/pull/42', 'javascript:alert(1)',
       'https://user:pass@' + repository + '/pull/42', 'https://@' + repository + '/pull/42',
@@ -397,31 +388,31 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     ];
     response = snapshot({items:badUrls.map((url, index) => ({...snapshot().items[0], url, title:'Unsafe fixture ' + index}))});
     await refreshSnapshot(); assert.equal(await page.locator('#project-prs-items a').count(), 0);
-    assert.equal(await page.locator('#project-prs-items tr').count(), badUrls.length);
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row').count(), badUrls.length);
     await actionAvailability(true, 'Invalid PR URLs disable all actions without hiding their rows');
     const states = ['DRAFT', 'MERGED', 'UNKNOWN', 'UNRECOGNIZED', null];
     response = snapshot({items:states.map((state, index) => ({...snapshot().items[0], state, title:'Non-open fixture ' + index}))});
     await refreshSnapshot();
-    assert.deepEqual(await page.locator('#project-prs-items tr').evaluateAll(rows => rows.map(row => row.cells[4].textContent)), ['DRAFT', 'MERGED', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+    assert.deepEqual(await page.locator('#project-prs-items tr.project-pr-data-row').evaluateAll(rows => rows.map(row => row.cells[4].textContent)), ['DRAFT', 'MERGED', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
     await actionAvailability(true, 'Draft, merged, and unknown PR states disable actions');
     response = snapshot({status:'stale', stale:true}); await refreshSnapshot();
     await actionAvailability(false, 'A valid open PR remains actionable in a stale snapshot');
     response = snapshot({items:[{...snapshot().items[0], state:'CLOSED'}], stale:true, status:'stale', truncated:true});
     await refreshSnapshot();
     assert.match(await page.locator('#project-prs-summary').textContent(), /1\+ PRs.*Stale/);
-    assert.equal(await page.locator('#project-prs-items tr td').nth(4).textContent(), 'CLOSED');
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row td').nth(4).textContent(), 'CLOSED');
     await actionAvailability(true, 'Closed PRs disable actions even when the snapshot is stale');
     assert.match(await page.locator('#project-prs-status').textContent(), /truncated/);
     response = snapshot({repository:null, status:'unmapped', items:[], updated_at:null, stale:true}); await refreshSnapshot();
     assert.match(await page.locator('#project-prs-status').textContent(), /No repository mapping/);
-    assert.equal(await page.locator('#project-prs-items tr').count(), 0);
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row').count(), 0);
     response = snapshot({status:'unavailable', stale:true}); await refreshSnapshot();
     assert.match(await page.locator('#project-prs-status').textContent(), /last available snapshot/);
     assert.equal(await page.locator('#project-prs-items a').count(), 1);
     await actionAvailability(true, 'An unavailable snapshot retains safe links but disables actions');
     failSnapshot = true; await refreshSnapshot();
     assert.match(await page.locator('#project-prs-status').textContent(), /Snapshot unavailable/);
-    assert.equal(await page.locator('#project-prs-items tr').count(), 0);
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row').count(), 0);
     assert.equal(await page.locator('#connection').textContent(), 'Connected');
     await close(); await draftUnchanged(draft);
     assert.equal(await page.locator('#send-button').isDisabled(), false, 'Snapshot failure cannot disable send');
@@ -434,7 +425,7 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     assert.equal(await page.locator('#project-prs-toggle').isVisible(), false, 'The header launch follows the host capability');
     assert.match(await page.locator('#project-prs-config-status').textContent(), /Not configured/);
     await page.locator('#settings-close').click();
-    assert.equal(await page.locator('#mobile-tools-trigger').count(), 0);
+    assert.equal(await page.locator('#mobile-tools-trigger').isVisible(), width <= 650);
     enabled = true; await refreshCore();
 
     // Closing/reopening, thread changes, and connection changes all invalidate late replies.
@@ -492,7 +483,7 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     await open(); await noOverflow();
     assert.equal((await page.locator('.project-pr-title').textContent()).length, 500);
     response = snapshot({items:Array.from({length:101}, () => snapshot().items[0])}); await refreshSnapshot();
-    assert.equal(await page.locator('#project-prs-items tr').count(), 100);
+    assert.equal(await page.locator('#project-prs-items tr.project-pr-data-row').count(), 100);
     assert.match(await page.locator('#project-prs-count').textContent(), /100\+ PRs/);
     assert.match(await page.locator('#project-prs-status').textContent(), /truncated/);
     await close();
@@ -501,9 +492,9 @@ async function scenario(browser, base, {native = false, width = 1280}) {
       assert.equal(await page.locator(width>900?'#project-prs-panel':'#project-prs-dialog').isVisible(),false,'Dock starts/ends hidden');
       await page.locator('#project-prs-toggle').click();await page.waitForFunction(()=>!projectPrsRequest);
       assert.match(await page.locator('#project-prs-repo').textContent(),/team\/project/);
-      await expectWidth(620);
+      await expectWidth(custom);
       await choose(second);await page.waitForFunction(()=>!projectPrsRequest);
-      await expectWidth(620); assert.equal(await storedWidth(), '620', 'Project switching retains the preferred dock width');
+      await expectWidth(custom); assert.equal(await storedWidth(), String(custom), 'Project switching retains the preferred dock width');
       assert.equal(await page.locator(width>900?'#project-prs-panel':'#project-prs-dialog').isVisible(),true);
       assert.equal(await page.locator('.project-pr-title').textContent(),'Other project tracked PR');
       assert.equal(await page.locator('#project-prs-repo').textContent(),'forge.example/team/other');
@@ -517,9 +508,9 @@ async function scenario(browser, base, {native = false, width = 1280}) {
       await choose(first);
       assert.equal(await page.locator('#project-prs-panel').isVisible(), false, 'Reload restores width, not open state');
       assert.equal(await page.locator('#project-prs-resize').isVisible(), false);
-      assert.equal(await storedWidth(), '620');
+      assert.equal(await storedWidth(), String(custom));
       assert.equal(requests.filter(value => value.startsWith('/api/project-prs?')).length, beforeReload, 'Reload does not fetch a hidden dock');
-      await open(); await expectWidth(620); await noOverflow(); await close();
+      await open(); await expectWidth(custom); await noOverflow(); await close();
     }
     assert.deepEqual(errors, []); assert.deepEqual(violations, []);
     console.log('PASS: Project PRs safe text/URLs, read-only requests, states, modal/draft/lifecycle guards (' + (native ? 'native' : 'browser') + ', ' + width + 'px)');

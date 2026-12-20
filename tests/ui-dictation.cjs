@@ -14,7 +14,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try{
     const page=await browser.newPage(), calls=[], errors=[];
-    let delayResponse=false, releaseResponse;
+    let delayResponse=false, releaseResponse, transcriptOverride=null;
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
       window.micStops=0;
@@ -34,7 +34,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
         if(delayResponse) await new Promise(resolve=>releaseResponse=resolve);
-        data={provider:p.provider,model:'fixture',context:p.context,text:p.context?'Hints transcript':'Raw transcript'};
+        data={provider:p.provider,model:'fixture',context:p.context,text:transcriptOverride ?? (p.context?'Hints transcript':'Raw transcript')};
       } else if(url.pathname==='/api/dictation/providers') data={providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
       else if(url.pathname==='/api/threads') data={threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       else if(url.pathname==='/api/submission') data={submission:null};
@@ -52,7 +52,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
           if (delayResponse) await new Promise(resolve=>releaseResponse=resolve);
-          return {provider:args.payload.provider, model:'fixture', text:args.payload.context?'Hints transcript':'Raw transcript'};
+          return {provider:args.payload.provider, model:'fixture', text:transcriptOverride ?? (args.payload.context?'Hints transcript':'Raw transcript')};
         }
         assert.equal(command, 'get_json');
         if (args.path === '/api/dictation/providers') return {providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'deepgram',model:'fixture',configured:true}]};
@@ -112,6 +112,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.waitForFunction(()=>document.querySelectorAll('#dict-results section').length===3);
     assert.equal(calls[2].audio_base64,calls[0].audio_base64);assert.equal(calls[2].provider,'deepgram');
     await page.locator('#dict-delete').click();assert.equal(await page.locator('#dict-results section').count(),0);
+    assert.equal(await page.evaluate(()=>voiceCuePending),false,'Deleting audio cancels any in-flight ready cue');
     assert(await page.locator('#dict-transcribe').isDisabled());assert(await page.evaluate(()=>window.micStops>0));
     await page.locator('#dict-provider').selectOption('local');
     assert.equal(calls.length,3); // Selecting a provider alone makes no requests.
@@ -156,6 +157,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       assert.deepEqual(await page.evaluate(()=>window.spoken),['Synthetic native readback']);
       await page.locator('#speech-stop').click();
     }
+    // Ordinary dictation never executes the hands-free send phrase.
+    if (await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
+    delayResponse=false;transcriptOverride='over and out';
+    await page.locator('#prompt').fill('Manual draft');
+    await page.keyboard.press('Control+Shift+D');await page.keyboard.press('Control+Shift+D');
+    await page.waitForFunction(()=>!dictPending&&document.getElementById('prompt').value==='Manual draft\nover and out');
+    assert.equal(await page.evaluate(()=>handsfree),false);
+    assert.match(await page.locator('#voice-feedback').textContent(),/ordinary dictation mode: NOT sent/);
     assert.deepEqual(errors,[]);
     console.log('Mocked dictation ' + (native ? 'native IPC/readback' : 'browser') + ' tests passed');
   }finally{await browser.close();server.close();fs.rmSync(home,{recursive:true,force:true});}

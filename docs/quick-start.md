@@ -31,7 +31,28 @@ a 0.2.x server, not this development server.
 
 Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, replace `--allow-session SESSION_UUID` with `--discover` to explicitly authorize discovery and selected-thread access to supported sessions for your account; keep the required `--state-dir`.
 
-Open the printed loopback URL on the same machine. The URL includes a bearer token: anyone holding it can access the allowed conversations and any enabled actions. Do not share it, log it, or include it in screenshots. Restarting the server changes the token. Reuse the tab through Settings > Connection; paste the new token and click Reconnect. Only a rejected token displays an Update token button in the main conversation. Connection failures show a retry notice without requesting a new token. Close the browser tab when finished.
+Default startup prints only the loopback base URL, without a credential. For
+initial pairing, explicitly add `--show-token` to the startup command and open
+the private `/#token=...` URL on the same machine. `--qr` and `--qr-file` are also
+explicit credential-bearing pairing outputs; see [QR setup](mobile-browser.md).
+Anyone holding the token can access allowed conversations and enabled actions.
+Do not share it, log it, or include it in screenshots.
+
+The server stores a high-entropy random 43-character base64url token from
+`secrets.token_urlsafe(32)` in state-dir `auth-token`, owned by your account with
+mode `0600`. Normal startup reuses it, so running clients retain their credential
+and can reconnect after routine restarts with the same state directory. The first
+startup of this implementation creates a persistent token rather than importing
+the previous ephemeral one: pair clients once after upgrading. A state-directory
+lock prevents concurrent servers sharing it; a failed listener bind does not
+rotate the token.
+
+To revoke the token, explicitly start with `--rotate-token`. When the new server
+starts, all clients need the new token; combine with `--show-token` or a QR option
+for explicit pairing output. In an existing browser tab, use Settings >
+Connection, paste only the new token, and click Reconnect. Only a rejected token
+displays Update token in the main conversation. Connection failures show a retry
+notice without requesting a new token. Close the browser tab when finished.
 
 For another computer, use your own SSH local forward rather than exposing the server:
 
@@ -39,11 +60,18 @@ For another computer, use your own SSH local forward rather than exposing the se
 ssh -N -L 4317:127.0.0.1:4317 USER@HOST
 ```
 
-Open the printed URL through that forward. Use a trusted browser/device. The token is kept in tab-scoped browser storage; some UI preferences persist locally.
+Open the explicit pairing URL through that forward. Use a trusted browser/device.
+The token remains in origin-scoped, tab-session `sessionStorage`; some UI
+preferences persist locally. Tab/browser closure may lose the grant. A
+user-managed password manager or private QR is an optional way to retain pairing
+details. Native desktop tokens remain in process memory only. Neither token
+`localStorage` nor an OS credential vault is added.
 
 For direct browser access without an SSH forward, use an optional trusted HTTPS
-reverse proxy and the exact `--public-origin`. Both routes keep token
-authentication; forwarding requires no certificate. Follow the
+reverse proxy and the exact `--public-origin` on an approved private LAN/VPN.
+Both routes keep token authentication; forwarding requires no certificate.
+Persistent authentication adds no unauthenticated API or change to Host/Origin
+guards. Follow the
 [remote browser guide](mobile-browser.md) for certificate, proxy, and phone setup.
 
 ## Browser Controls
@@ -51,8 +79,8 @@ authentication; forwarding requires no certificate. Follow the
 ![Connection settings with an empty token field and Reconnect button](images/connection-settings.png)
 
 Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.4.0: after a server restart, replace the token in Settings > Connection. The
-pictured password field is empty; no real credential is shown.
+0.4.0: use Settings > Connection after explicit token rotation, not every routine
+restart. The pictured password field is empty; no real credential is shown.
 See the [illustrated UI tour](ui-tour.md) for desktop, phone, screenshot-paste,
 thread-switcher, and voice examples.
 

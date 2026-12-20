@@ -7,8 +7,28 @@ against other processes running as the same operating-system user.
 
 - Keep the Harken server on loopback. Use SSH forwarding or an explicitly
   configured, VPN-reachable HTTPS reverse proxy with a trusted certificate.
-- Protect the printed bearer token and QR. Possession authorizes reading allowed
-  sessions and, with sending enabled, submitting work under the CLI account.
+- Protect the persistent bearer token, pairing URL, and QR. Possession authorizes
+  reading allowed sessions and submitting work under the CLI account. Default
+  startup prints only the base URL without credentials; `--show-token`, `--qr`,
+  and `--qr-file` are explicit credential-bearing pairing outputs.
+- Keep the required private durable host-local `--state-dir` outside HOME and
+  temporary cleanup, owned by the server account with mode `0700`. Its
+  `auth-token` is owned by the same account with mode `0600`, generated with
+  `secrets.token_urlsafe(32)` as a high-entropy random 43-character base64url token.
+  Normal startup reuses it. The first startup of this implementation creates a
+  persistent token rather than importing the old ephemeral token; pair clients
+  once after upgrading. Explicit `--rotate-token` startup invalidates the old
+  token when the new server starts; all clients need the new credential. A
+  state-directory lock prevents concurrent servers sharing it, and a failed
+  listener bind does not rotate the token.
+- Running clients retain their credential across routine server restarts and
+  can reconnect without a new token. Browser authentication remains in
+  origin-scoped tab-session `sessionStorage`, which may be lost on tab/browser
+  closure; native desktop tokens remain in process memory only. No token
+  `localStorage` or OS credential vault is added. Keeping pairing details in a
+  user-managed password manager or private QR is optional, not built-in grant
+  persistence. Persistent authentication adds no unauthenticated API and does
+  not relax Host/Origin guards or private-network HTTPS requirements.
 - The server validates Host independently and requires exact configured browser
   POST origins. Do not add permissive CORS, arbitrary forwarded-header trust,
   unauthenticated tunnels, or disabled TLS verification.

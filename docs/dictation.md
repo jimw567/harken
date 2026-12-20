@@ -94,7 +94,7 @@ may be retired by the provider; prefer the current documented default.
 
 Use the composer mic. If no configured provider is selected, open Voice settings
 and choose one, then click the mic to record and Stop to transcribe. Recording stops at
-60 seconds; clips over 10 MiB or empty clips cannot be transcribed. Audio stays
+30 seconds; clips over 10 MiB or empty clips cannot be transcribed. Audio stays
 in browser memory, not on disk. Select a configured provider. Vocabulary is
 optional, entered manually as one term/phrase per line (80 words / 1000 bytes).
 Deepgram encodes each line as a repeated keyterm parameter; OpenAI receives a
@@ -108,7 +108,7 @@ provider sequentially. Each click is a fresh billed request; there is no
 automatic retry or unlimited background sampling. A failed comparison can leave
 one successful result and still incur charges for attempted calls. Provider
 pricing/account limits apply; the application does not estimate dollar cost.
-A single server request performs at most one provider call. The browser 60-second
+A single server request performs at most one provider call. The browser 30-second
 recording bound is not a server-verified audio-duration guarantee; the server
 independently enforces the byte bound.
 

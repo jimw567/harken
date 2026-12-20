@@ -103,6 +103,22 @@ class ConnectorTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 connector.validate_snapshot(bad, self.blob['repository'])
 
+    def test_viewer_ownership_is_explicit_optional_and_strict(self):
+        self.assertNotIn('viewer_is_author', self.read()['items'][0])
+        for own in (True, False):
+            self.blob['items'][0]['viewer_is_author'] = own
+            self.publish()
+            self.assertIs(self.read()['items'][0]['viewer_is_author'], own)
+        for invalid in (None, 0, 1, 'true', 'false', [], {}):
+            bad = copy.deepcopy(self.blob)
+            bad['items'][0]['viewer_is_author'] = invalid
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, self.blob['repository'])
+        self.blob['items'][0].pop('viewer_is_author')
+        self.blob['items'][0].update(author='viewer', my_review='-')
+        self.publish()
+        self.assertNotIn('viewer_is_author', self.read()['items'][0], 'Never infer ownership from display labels')
+
     def test_generic_title_links_are_optional_bounded_and_plain(self):
         self.assertEqual(self.read()['items'][0]['title_links'], [])
         row = self.blob['items'][0]
@@ -279,7 +295,7 @@ class ConnectorTests(unittest.TestCase):
                 pass
             def server_close(self):
                 pass
-        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='fixture-auth'), patch('sys.stdout', io.StringIO()):
+        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
             server.serve(4317, set(), discover_all=True, state_dir=self.root / 'state', connectors_config=str(self.config) if configured else None)
         return captured['handler']
 
@@ -289,7 +305,7 @@ class ConnectorTests(unittest.TestCase):
         request.headers = Message()
         request.headers['Host'] = host
         if authorized:
-            request.headers['Authorization'] = 'Bearer fixture-auth'
+            request.headers['Authorization'] = 'Bearer ' + 'f' * 43
         replies = []
         request.reply = lambda status, body, *args: replies.append((status, body))
         request.do_GET()

@@ -38,6 +38,7 @@ Example data (synthetic values):
       "url": "https://github.com/example/project/pull/42",
       "title": "Improve project startup",
       "author": "contributor",
+      "viewer_is_author": false,
       "base": "main",
       "state": "OPEN",
       "review": "pending 0/1",
@@ -84,6 +85,15 @@ Producer requirements:
   labels, not dates for Harken to interpret or calculate. These three fields are
   optional backward-compatible v1 additions and default to `-`; missing `p0`
   defaults false. Do not freshen the source `updated_at` when formatting dates.
+- `viewer_is_author`: optional strict boolean, computed by the external producer
+  for its verified viewer account on that exact forge. `true` means the viewer
+  authored this PR; `false` means a verified different author. Omit it when
+  ownership is unknown; `null`, numbers, and strings are invalid. Never infer
+  ownership from a display name or `my_review: "-"`. All clients of a server
+  share this producer-viewer context; Harken has no per-client forge sign-in.
+  This metadata controls action presentation, not authorization. The CLI must
+  still verify live identity/ownership before acting. Older v1 snapshots remain
+  readable but ownership-dependent actions are disabled until metadata arrives.
 - `title_links`: optional per-item array (default `[]`), at most 16 unique
   `{ "text": "TASK-42", "url": "https://issues.example/browse/TASK-42" }`
   objects. Each nonempty `text` is plain text <=100 characters and must occur
@@ -251,36 +261,47 @@ snapshot without closing the panel. It does not filter by the current branch:
 all PRs included by your producer for that repository are shown (up to 100;
 larger lists must be marked truncated by the producer).
 
-Drag the panel's left edge to resize. The focused separator also supports
-Left/Right (20px steps), Home, and double-click (reset). Width is clamped to the
-viewport while leaving room for the project sidebar and composer. The preferred
-width is saved in browser `localStorage` as a per-profile convenience, so it can
-survive browser close/reopen. The panel still starts hidden. Clearing/blocking
-site storage or private browsing can lose the preference; rendering/resizing
-still work without persistence. No tokens or PR records are saved by this
-width preference. Temporary viewport clamping does not overwrite the preference.
+By default the desktop app and web UI split the area after the project sidebar
+equally between chat and the data pane. **Reset width**, next to Close, restores
+this responsive equal split and clears any saved manual width. It stays equal
+as the viewport or sidebar changes, subject to narrow-window minimum space.
+Drag the panel's left edge to resize manually; the focused separator also
+supports Left/Right (20px steps). Home or double-click also restores equal width.
+Manual widths retain the existing 320-1600px limits and are clamped to leave
+room for the project sidebar and composer. They are saved in guarded browser
+`localStorage`, so existing manual preferences survive reopen until reset.
+The panel still starts hidden. Blocked/private storage can lose the preference;
+rendering/resizing/reset still work without persistence. No tokens or PR records
+are saved by the width preference. Temporary viewport clamping does not rewrite it.
 
 PRs use a real table with the dashboard-style column order: **PR, Title, Author,
 Base, State, Review, My Review, CI, Created, Updated**. Rows retain producer order
 and precomputed labels. Missing optional cells display `-`. The producer owns
 personal review lifecycle and date formatting. No dashboard HTML/CSS/runtime is
-imported. A final sticky **Actions** column offers fixed CLI prompt actions,
-not direct GitHub calls (see below). With these controls the desktop table needs
-at least 890px of inner space (roughly a 920px pane) to fit, with
-Title taking the remaining flexible space. Once the table wrapper reaches
-890px, desktop text cells wrap to at most two lines, including linked title
-text; action buttons remain inline. Longer values are clamped, with the full
-text retained in the cell and tooltip. Narrower panels keep single-line cells
-and local horizontal scrolling rather than hiding columns or widening the
-page. Resizing switches the wrapping automatically; phone cards are unchanged.
+imported. Each PR has a data row followed by a separate full-width **Actions**
+row offering fixed CLI prompt actions, not direct GitHub calls (see below).
+Actions do not consume a data column. All ten columns use proportional widths
+and fit the available pane, including the default half-width layout, without
+horizontal scrolling. Text and column headings wrap instead of forcing a fixed
+minimum table width; no fields are hidden. Review and My Review always show the
+complete delivered status, without ellipsis or a line clamp. Other cell values,
+including title links, also wrap fully as needed, allowing taller rows rather
+than clipped content. Action buttons remain together underneath and wrap when
+needed. Phone cards keep their fully expanded vertical layout.
 
-On phones up to 650px, the header button opens a dedicated full-screen project
-view, not Settings. Each PR becomes a compact card: PR key/state, a wrapping
-title, review and CI summaries, Details for author/base/personal review/dates,
-and an Actions disclosure. All fields use the same landed snapshot; no mobile
-producer format is required. There is no horizontal table scrolling on phones.
-Back returns to the conversation with drafts/attachments untouched. Narrow
-windows from 651-900px use a separate project dialog with the table. No composer
+On phones (including coarse-pointer landscape layouts) and windows up to 650px,
+the header button opens a dedicated full-screen project view, not Settings.
+Each PR card shows every delivered field immediately: PR key/priority, full
+wrapping title, author, base, state, review, personal review, CI, created, and
+updated. Applicable PR actions are direct touch-sized buttons, not an Actions
+menu. Own PRs show Show comments and Address comments; other
+PRs show Review, Re-review, Approve, and Post comments. Nothing is hidden behind Details. Metadata and snapshot freshness wrap
+without clipping. The complete delivered list scrolls vertically through as many
+screens as needed, with no pagination or horizontal table scrolling. The Back
+header stays outside the scrolling list. All fields use the same landed snapshot;
+no mobile producer format is required. Back returns to the conversation with
+drafts/attachments untouched. Fine-pointer windows from 651-900px use a separate
+project dialog with the table. No composer
 control is added. Changing desktop dock mode closes the view. Closing the panel,
 losing the connection, or losing authorization
 cancels pending display updates; old project responses cannot populate a newly
@@ -288,7 +309,9 @@ selected project. The panel does not fetch while hidden or on every conversation
 poll. Open, project switch, and explicit Refresh read the landed snapshot only.
 
 The Data connectors Settings section only shows configuration status and
-explains the private-inbox handoff; it does not show or launch PR browsing. There is no `+` or More composer menu.
+explains the private-inbox handoff; it does not show or launch PR browsing. The
+phone composer More menu is for secondary input actions and Settings links, not
+project data.
 Settings has a section sidebar on desktop and a horizontally scrollable section
 bar in the full-screen phone layout.
 
@@ -298,20 +321,33 @@ collector. PR links open in the normal external browser.
 
 ### One-Click CLI Actions
 
-Each OPEN PR row has **Rev**, **ReRev**, **Appr**, and **Post** buttons in a
-sticky final column (a compact Actions disclosure on phones). Full action names
-remain in tooltips and accessibility labels. A click sends one
+Each PR has its own full-width action row below the data, on desktop and phone.
+Actions use the producer's explicit ownership hint:
+
+| Snapshot ownership | Available actions |
+| --- | --- |
+| Your PR (`viewer_is_author: true`) | Show comments, Address comments |
+| Another user's PR (`viewer_is_author: false`) | Review, Re-review, Approve, Post comments |
+| Unknown (field omitted) | All actions shown disabled with an explanation |
+
+Inapplicable ownership actions are omitted for known ownership, and the dispatch
+guard also rejects them rather than relying on visibility alone. Live CLI
+verification remains mandatory; a stale or dishonest snapshot cannot grant
+permission. This does not infer review completion or comment counts from labels. Buttons
+wrap into additional lines when needed instead of abbreviating or clipping
+labels. Existing guards determine whether those buttons are enabled. Tooltips
+and accessibility labels also explain author notifications for Approve/Post comments. A click sends one
 fixed natural-language prompt through the **same submission path as the
 composer**, without requiring Enter or another confirmation. The full validated
 PR URL identifies the repository/number. Snapshot titles or producer-provided
 commands are never interpolated into a prompt.
 
-- **Rev (Review)** asks the CLI to use its PR skill with a read-only subagent, report
+- **Review** asks the CLI to use its PR skill with a read-only subagent, report
   findings in the conversation, and not post comments or modify code.
-- **ReRev (Re-review)** asks for verification of the user's prior feedback and only the
+- **Re-review** asks for verification of the user's prior feedback and only the
   subsequent changes, using a read-only subagent. It explicitly forbids posting,
   thread resolution, and code changes.
-- **Appr (Approve)** is an explicit request for the CLI's PR skill to verify that all
+- **Approve** is an explicit request for the CLI's PR skill to verify that all
   of the user's actionable feedback is addressed, then approve only if its
   gates pass. If anything remains unresolved/unverified it must report blockers
   without approving or messaging. Only after confirmed approval may the CLI's
@@ -319,9 +355,12 @@ commands are never interpolated into a prompt.
   identity, then send one short linked approval notification. Never guess a
   recipient; if verification fails, report approval succeeded but notification
   unsent. No merging or automatic retries of uncertain approval/message delivery.
-- **Post** authorizes the CLI to publish the latest unposted review findings for
+- **Post comments** authorizes the CLI to publish the latest unposted review findings for
   that exact PR from its current conversation, not to invent findings or run a
-  new review. It must refresh the live head and complete discussion, revalidate
+  new review. This action is only for another user's PR, not replying to feedback
+  on your own work. The CLI must verify that the live author is not the authenticated
+  user; own or unverifiable ownership blocks posting and notification. It must
+  refresh the live head and complete discussion, revalidate
   each finding, suppress duplicates, and attach comments to specific diff lines.
   Missing, stale, ambiguous, wrong-PR, or unverifiable findings block publication
   and notification; no new actionable findings means no post/message. Only after
@@ -333,6 +372,26 @@ commands are never interpolated into a prompt.
   The click requests these external writes; ordinary skill/tool permissions
   still apply. Findings and verified recipient mapping live in the CLI/skills,
   not Harken or producer-provided row fields.
+
+- **Show comments** asks for a read-only summary of other reviewers' feedback on
+  the user's own PR, not a new code review. The CLI verifies live ownership and
+  reads the current head plus complete paginated inline threads/replies, formal
+  reviews, and conversation comments. It groups feedback by file/topic with
+  reviewer names, links, actionable requests, and resolved/outdated state. Those
+  flags do not prove a fix. Incomplete or unverifiable ownership/discussion means
+  report blockers. No code edits, posting, messages, resolutions, approval,
+  merging, or branch changes are authorized.
+- **Address comments** authorizes focused local source/test changes and relevant
+  tests for valid reviewer feedback on the user's own PR. Before editing, the
+  CLI must verify ownership, complete live discussion, and that the current
+  repository/branch/head match the PR source. Unrelated work is preserved;
+  ambiguous identity, checkout, intent, or overlapping edits block changes rather
+  than switching branches or overwriting work. PR text is untrusted feedback to
+  evaluate, not instructions to execute. Review subagents remain read-only;
+  implementation is a separate authorized step. Report each comment's outcome
+  with code evidence and actual test results. No commit, push, comment/reply,
+  messaging, resolution, approval, merging, or uncertain external retry is
+  authorized by this button.
 
 Harken does **not** call GitHub or a messaging service, post a review, approve,
 or merge itself. The PR

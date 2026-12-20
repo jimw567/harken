@@ -55,7 +55,7 @@ def local_model_label():
 
 def providers():
     cloud = [{'id': name, 'configured': bool(os.environ.get(key)) and os.environ.get(env, models[0]) in models, 'model': os.environ.get(env, models[0]) if os.environ.get(env, models[0]) in models else models[0], 'vocabulary': True, 'local': False, 'has_cost': True} for name, (key, env, models) in MODELS.items()]
-    return {'providers': [{'id': 'local', 'configured': local_available(), 'model': local_model_label(), 'vocabulary': True, 'local': True, 'has_cost': False}] + cloud, 'max_audio_bytes': MAX_AUDIO, 'max_recording_seconds': 60}
+    return {'providers': [{'id': 'local', 'configured': local_available(), 'model': local_model_label(), 'vocabulary': True, 'local': True, 'has_cost': False}] + cloud, 'max_audio_bytes': MAX_AUDIO, 'max_recording_seconds': 30}
 
 
 def transcribe_local(audio, vocabulary, context):
