@@ -492,8 +492,15 @@ class JournalTests(unittest.TestCase):
         self.send()
         notification = '<system-reminder>\nThe user named this session "llm". This may indicate the session\'s focus or intent.\n</system-reminder>'
         with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', isMeta=True, uuid='wrong-rename-meta', message={'content': notification.replace('"llm"', '"other"')})) + '\n')
+        self.assertNotIn('command_ack', self.journal.status(self.agent['id']))
+        with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='user', isMeta=True, uuid='rename-meta', message={'content': notification})) + '\n')
-        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'observed')
+        result = self.journal.status(self.agent['id'])
+        self.assertEqual(result['state'], 'observed')
+        self.assertEqual(result['command_ack'], 'Session renamed to: llm')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.journal.status(self.agent['id'])['command_ack'], 'Session renamed to: llm')
         self.assertEqual(self.dispatches, 1)
 
     def test_rename_name_validation_and_receipt(self):
@@ -508,7 +515,28 @@ class JournalTests(unittest.TestCase):
         self.assertFalse(server.command_envelope(envelope.replace('My project thread', 'Other'), self.request['text']))
         with self.source.open('a') as stream:
             stream.write(json.dumps(dict(type='user', uuid='rename-receipt', message={'content': envelope})) + '\n')
-        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'observed')
+        result = self.journal.status(self.agent['id'])
+        self.assertEqual(result['state'], 'observed')
+        self.assertNotIn('command_ack', result, 'Receipt alone cannot confirm a rename')
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', uuid='rename-output', parentUuid='rename-receipt', message={'content': '<local-command-stdout>Session renamed to: My project thread</local-command-stdout>'})) + '\n')
+        result = self.journal.status(self.agent['id'])
+        self.assertEqual(result['command_ack'], 'Session renamed to: My project thread')
+        self.assertEqual(result['observed_uuid'], 'rename-receipt')
+        self.assertEqual(self.dispatches, 1)
+
+    def test_rename_receipt_does_not_confirm_wrong_name_or_cross_user_turn(self):
+        self.request['text'] = '/rename wanted'
+        self.send()
+        envelope = '<command-name>/rename</command-name><command-message>rename</command-message><command-args>wanted</command-args>'
+        self.source.write_text(json.dumps(dict(type='user', uuid='command', message={'content': envelope})) + '\n')
+        self.assertNotIn('command_ack', self.journal.status(self.agent['id']))
+        with self.source.open('a') as stream:
+            for item in [dict(type='user', uuid='next', message={'content': 'Another user prompt'}),
+                         dict(type='user', uuid='stdout', parentUuid='command', message={'content': '<local-command-stdout>Session renamed to: wanted</local-command-stdout>'})]:
+                stream.write(json.dumps(item) + '\n')
+        self.assertNotIn('command_ack', self.journal.status(self.agent['id']))
+        self.assertEqual(self.dispatches, 1)
 
     def test_busy_plain_prompts_forward_directly_and_commands_stay_idle_only(self):
         for state in ('working', 'running'):

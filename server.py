@@ -431,6 +431,16 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             continue
         # Presentation only: the transcript and receipt matcher keep raw text.
         text = display_text(text)
+        # Expose only an exact rename confirmation paired with its preceding
+        # user command. Other local stdout stays hidden (including hook output).
+        if row.get('type') == 'user' and messages:
+            previous = messages[-1]
+            name = rename_argument(previous['text']) if previous.get('kind') == 'command' else None
+            if (name is not None and by_id.get(previous['id'], {}).get('type') == 'user'
+                    and text.strip() == '<local-command-stdout>Session renamed to: ' + name + '</local-command-stdout>'
+                    and row.get('parentUuid') == previous['id']):
+                previous['command_ack'] = 'Session renamed to: ' + name
+                continue
         command = parse_command_envelope(text)
         if command:
             name, arguments = command['command-name'], command['command-args']
@@ -970,7 +980,8 @@ class SubmissionJournal:
 
     def reconcile_one(self, db, row, *, reserve_expired=False):
         rename = rename_argument(json.loads(row['payload'])['text']) if row else None
-        if not row or (row['state'] not in ('accepted', 'submitted', 'unknown') and not reserve_expired):
+        awaiting_rename_ack = row and row['state'] == 'observed' and rename is not None and not row['command_ack']
+        if not row or (row['state'] not in ('accepted', 'submitted', 'unknown') and not reserve_expired and not awaiting_rename_ack):
             return row
         if row['provider'] == 'codex' and rename is not None:
             try:
@@ -1064,9 +1075,23 @@ class SubmissionJournal:
                         name = rename_argument(json.loads(row['payload'])['text'])
                         expected_notice = '<system-reminder>\nThe user named this session ' + json.dumps(name, ensure_ascii=False) + ". This may indicate the session's focus or intent.\n</system-reminder>" if name else None
                         if expected_notice and content == expected_notice and item.get('uuid'):
-                            db.execute("UPDATE requests SET state='observed', detail='Matching session rename notification observed', observed_uuid=? WHERE request_id=?", (item['uuid'], row['request_id']))
+                            db.execute("UPDATE requests SET state='observed', detail='Matching session rename notification observed', observed_uuid=COALESCE(observed_uuid,?), command_ack=? WHERE request_id=?", (item['uuid'], 'Session renamed to: ' + name, row['request_id']))
                             return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
                         continue
+                    if awaiting_rename_ack:
+                        output = content
+                        if isinstance(output, list) and output and all(isinstance(block, dict) and block.get('type') == 'text' for block in output):
+                            output = '\n'.join(block.get('text', '') for block in output)
+                        if (isinstance(output, str) and display_text(output).strip() == '<local-command-stdout>Session renamed to: ' + rename + '</local-command-stdout>'
+                                and item.get('parentUuid') == row['observed_uuid']):
+                            db.execute("UPDATE requests SET command_ack=?, detail='Matching CLI rename confirmation observed' WHERE request_id=?", ('Session renamed to: ' + rename, row['request_id']))
+                            return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
+                        # A command envelope proves receipt only. Continue past
+                        # that exact row to await the CLI's metadata confirmation,
+                        # but never cross another ordinary user turn.
+                        if item.get('uuid') == row['observed_uuid']:
+                            continue
+                        return row
                     if isinstance(content, list) and content and all(isinstance(b, dict) and b.get('type') == 'text' for b in content):
                         content = '\n'.join(b.get('text', '') for b in content)
                     if not isinstance(content, str):

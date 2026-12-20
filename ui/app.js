@@ -3285,6 +3285,7 @@ function voiceReadyLabel(kind = voiceReadyKind()) {
 function showVoiceReady() { voiceState(voiceReadyLabel()); }
 function voiceCaptureBlock() {
   const thread = threads.find(item => item.id === selected);
+  if (handsfree && !supportsThreadAction('handsfree', thread)) return 'Hands-free is unavailable for this session; use dictation and explicit Send.';
   if (!supportsThreadAction('dictation', thread)) return 'Dictation is unavailable for this session.';
   if (!thread || !connectionReady || !statusReady.has(selected) || (desktop && !desktopConnected) || browserTokenUpdating) return 'Microphone paused: waiting for session verification.';
   if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) return 'Microphone paused: action in progress.';
@@ -3389,6 +3390,11 @@ function acknowledgeVoiceCommand(kind) {
 function syncVoiceCapture(allowResume, listingTurn = null) {
   if (!voiceInitialized) return;
   const thread = threads.find(item => item.id === selected), record = submissions.get(selected);
+  if (handsfree && !supportsThreadAction('handsfree', thread)) {
+    stopHandsfree();
+    voiceResult('Hands-free stopped: this session no longer supports it. Use dictation and explicit Send.', true);
+    return;
+  }
   if (voiceTurn?.thread === selected) {
     if(record?.request_id===voiceTurn.requestId&&['accepted','observed'].includes(record.state))voiceTurn.acknowledged=true;
     if (['working','running'].includes(thread?.status)) voiceTurn.sawBusy = true;

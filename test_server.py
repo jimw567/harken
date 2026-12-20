@@ -29,6 +29,22 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(result['messages'][0]['kind'], 'command')
         self.assertEqual(result['messages'][0]['role'], 'system')
 
+    def test_rename_ack_requires_exact_paired_local_stdout(self):
+        name = 'My project'
+        command = '<command-name>/rename</command-name><command-message>rename</command-message><command-args>' + name + '</command-args>'
+        cmd = self.row('rename', None, 'user', command)
+        stdout = '<local-command-stdout>Session renamed to: ' + name + '</local-command-stdout>'
+        result = self.parse([cmd, self.row('output', 'rename', 'user', stdout)])
+        self.assertEqual(len(result['messages']), 1)
+        self.assertEqual(result['messages'][0]['command_ack'], 'Session renamed to: My project')
+        for role, output, parent in [('assistant', stdout, 'rename'), ('user', stdout.replace(name, 'Other'), 'rename'),
+                                     ('user', stdout + ' extra', 'rename'), ('user', stdout, 'wrong')]:
+            with self.subTest(role=role, output=output, parent=parent):
+                self.assertTrue(all('command_ack' not in message for message in self.parse([cmd, self.row('output', parent, role, output)])['messages']))
+        self.assertEqual(self.parse([self.row('output', None, 'user', stdout)])['messages'], [])
+        assistant = dict(cmd, type='assistant')
+        self.assertTrue(all('command_ack' not in message for message in self.parse([assistant, self.row('output', 'rename', 'user', stdout)])['messages']))
+
     def test_command_envelope_tag_orders_and_strict_boundaries(self):
         from itertools import permutations
         fields = ['<command-message>pr</command-message>', '<command-name>/pr</command-name>',

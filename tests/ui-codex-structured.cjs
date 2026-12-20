@@ -70,6 +70,24 @@ async function scenario(browser,base,native,mobile){
  submission={...submission,state:'observed',model_change_state:'confirmed'};await refresh();assert.match(await page.locator('#picker-status').textContent(),/Confirmed by saved Codex/);await page.keyboard.press('Escape');
  contextClear={thread:id,request_id:'clear-fixture',state:'context-clear-requested',command:'/clear'};await refresh();await page.locator('#prompt').fill('After clear draft');assert.equal(await page.locator('#send-button').isDisabled(),true,'Stale clear conversation blocks input');
  contextClear={...contextClear,state:'context-changed'};await refresh();assert.equal(await page.locator('#send-button').isEnabled(),true,'Verified transition unblocks normal input');
+ // Losing structured support on the same thread must end an active capture,
+ // discard its clip, abort transcription and release the warm microphone.
+ const beforeDowngrade=posts.length;
+ await page.evaluate(()=>{
+  window.captureStopped=0;window.trackStopped=0;
+  const track={enabled:true,stop(){window.trackStopped++;}};
+  handsfree=true;voiceThread=selected;voiceEpoch++;voiceTurn=null;
+  handsfreeStream=dictStream={getTracks:()=>[track]};
+  dictRecorder={state:'recording',stop(){window.captureStopped++;dictRecorder=null;}};
+  dictClip=new Blob(['fixture']);dictAbort=new AbortController();window.captureAbort=dictAbort;
+ });
+ capabilities.handsfree=false;capabilities.structured_messages=false;await refresh();
+ assert.equal(await page.evaluate(()=>handsfree),false,'Capability downgrade ends hands-free');
+ assert.equal(await page.evaluate(()=>window.captureStopped),1,'Recorder stopped exactly once');
+ assert(await page.evaluate(()=>window.trackStopped>0&&!handsfreeStream&&!dictStream&&!dictClip&&window.captureAbort.signal.aborted),'Capture/transcription discarded and microphone released');
+ assert.equal(posts.length,beforeDowngrade,'Capability downgrade sends nothing');
+ assert.equal(await page.locator('#handsfree').isDisabled(),true);
+ assert.equal(await page.evaluate(()=>voiceCaptureBlock()),null,'Explicit manual dictation remains available');
  assert.deepEqual(errors,[]);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Phone layout remains bounded');await page.close();console.log('PASS: structured Codex history, model, readback opt-in, receipt pairing and exact hands-free turn gates ('+(native?'native':mobile?'mobile':'browser')+')');
 }
