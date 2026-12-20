@@ -266,9 +266,16 @@ provider determines whether audio is sent to an external STT service.
 Keep Safari in the foreground while recording. iOS can suspend background tabs,
 lock-screen capture, timers, audio, hands-free loops, and SSH/VPN apps;
 uninterrupted background listening or tunnel connectivity is not promised.
-Stop recording before switching apps. No wake lock or keep-awake setting is
-required or enabled. The mobile Threads button opens navigation; selecting a
-thread or Close threads closes it. Desktop sidebar resizing remains available.
+Stop recording before switching apps. Enabling hands-free requests a Screen Wake
+Lock while the page is visible and shows whether keep-awake is active. It remains
+requested during transcription, CLI work, and readback; Stop/thread change/
+disconnect/page exit release it. Backgrounding releases it, and returning requests
+it again only while hands-free remains enabled. Unsupported/blocked/revoked locks
+show a screen-may-lock notice without disabling hands-free or retrying every poll.
+This does not change iPhone Auto-Lock settings or override manual lock, battery
+policy, device management, or browser rejection. Keep-awake is not background
+execution. The mobile Threads button opens navigation; selecting a thread or
+Close threads closes it. Desktop sidebar resizing remains available.
 
 No live network endpoint, real iPhone microphone capture, or certificate
 installation is part of the repository's automated tests. Validate your own

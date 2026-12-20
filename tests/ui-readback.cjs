@@ -7,11 +7,12 @@ const root = path.resolve(__dirname, '../ui'), thread = 'a'.repeat(64);
 async function scenario(browser, base, native) {
   const context = await browser.newContext();
   const errors = [], mutations = [];
+  let status = 'idle';
   let messages = [{id:'old',role:'assistant',text:'Historical response'}];
   const fixture = url => {
     const endpoint = new URL(url, base).pathname;
     if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
-    if (endpoint === '/api/threads') return {threads:[{id:thread,title:'Readback fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+    if (endpoint === '/api/threads') return {threads:[{id:thread,title:'Readback fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
     if (endpoint === '/api/submission') return {submission:null};
     if (endpoint === '/api/models') return {options:[]};
     if (endpoint === '/api/dictation/providers') return {providers:[{id:'local',configured:true,local:true,has_cost:false,model:'fixture'}]};
@@ -154,6 +155,38 @@ async function scenario(browser, base, native) {
   assert.equal(await page.locator('#voice-state').textContent(),'Speaking');
   await page.locator('#speech-stop').click();
   assert.equal(await page.evaluate(()=>speechStartTimer),null,'Explicit Stop cancels the startup watchdog');
+  // Readback starts with the first saved assistant block, not turn completion.
+  status='working';await refresh(page);
+  messages.push({id:'early-response',role:'assistant',text:'First available sentence.'});await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'First available sentence.');
+  assert.equal(await page.evaluate(()=>threads.find(thread=>thread.id===selected).status),'working');
+  const beforeGrowth=await page.evaluate(()=>window.spoken.length);
+  messages.at(-1).text='First available sentence. Appended detail.';await refresh(page);
+  messages.push({id:'next-block',role:'assistant',text:'Second available block.'});await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.length),beforeGrowth,'New text waits behind current playback');
+  await page.evaluate(()=>window.utterance.onend());
+  assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'Appended detail.\nSecond available block.','Playback end drains only unread text immediately in order');
+  await page.evaluate(()=>window.utterance.onend());
+  const afterEarly=await page.evaluate(()=>window.spoken.length);
+  await refresh(page);status='done';await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.length),afterEarly,'Idle transition and polls never replay spoken blocks');
+  status='running';messages.push({id:'code-only',role:'assistant',text:'```js\nsecretCode()\n```'});await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.length),afterEarly,'Code-only blocks remain silent while working');
+  messages.push({id:'stopped-progress',role:'assistant',text:'Stop this progress.'});await refresh(page);
+  await page.locator('#speech-stop').click();const afterStop=await page.evaluate(()=>window.spoken.length);
+  await refresh(page);assert.equal(await page.evaluate(()=>window.spoken.length),afterStop,'Stop never replays the interrupted text');
+  await changeReadback(page,false);
+  messages.push({id:'off-partial',role:'assistant',text:'Already present prefix.'});await refresh(page);
+  await changeReadback(page,true);messages.at(-1).text+=' New text after opt-in.';await refresh(page);
+  assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'New text after opt-in.','Enabling establishes spoken-prefix baseline without backfill');
+  await page.evaluate(()=>window.utterance.onend());status='idle';
+  // A completed utterance cannot drain pending text into another selected thread.
+  messages.push({id:'switch-source',role:'assistant',text:'Current thread speech.'});await refresh(page);
+  messages.push({id:'switch-pending',role:'assistant',text:'Do not speak in another thread.'});await refresh(page);
+  const beforeSwitch=await page.evaluate(()=>window.spoken.length);
+  await page.evaluate(()=>{const id=selected;selected='different-thread';window.utterance.onend();selected=id;});
+  assert.equal(await page.evaluate(()=>window.spoken.length),beforeSwitch,'Thread identity guards queued playback drain');
+  await changeReadback(page,false);
   // A reload/reconnect must never silently restore an enabled audio mode.
   await changeReadback(page,true);
   await page.reload();

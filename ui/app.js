@@ -2740,9 +2740,9 @@ function dictStop() {
   pauseOrReleaseDictStream(stream);
   clearInterval(dictTimer);
 }
-$('dict-provider').onchange = () => { if (handsfree) stopHandsfree(); else cancelVoiceCue(true); dictState(); };
+$('dict-provider').onchange = () => { if (handsfree) stopHandsfree(); else cancelVoiceCue(); dictState(); };
 $('dict-delete').onclick = () => {
-  if (handsfree) stopHandsfree(); else cancelVoiceCue(true);
+  if (handsfree) stopHandsfree(); else cancelVoiceCue();
   dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null; clearCaptureReview(); $('dict-results').replaceChildren();
   $('dict-status').textContent = 'Audio and results deleted from this tab.'; dictState();
 };
@@ -2768,7 +2768,6 @@ async function startDictation() {
   }
   if (!selected || $('prompt').disabled) { $('dict-status').textContent = 'Select an editable thread draft before recording.'; return; }
   dictTarget = selected;
-  if(!handsfree)void primeVoiceCue().catch(()=>{});
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     $('dict-status').textContent = 'Recording unavailable: this browser/WebView needs a secure context, MediaRecorder and getUserMedia. Check microphone permissions or use a supported localhost browser.'; return;
   }
@@ -2980,13 +2979,53 @@ function loadDictationProviders() {
 if (!desktop) void loadDictationProviders();
 // Opt-in voice loop shared by browser and native WebView. Every async continuation is bound to an epoch/thread.
 let handsfree = false, voiceEpoch = 0, voiceThread = null, speechEpoch = 0, speaking = false;
-let voiceTurn = null, voiceNeedsReady = false, voiceCueCancel = null, voiceCueContext = null, voiceCuePending = false, voiceCueKind = null, voiceCueGeneration = 0;
+let voiceTurn = null, voiceNeedsReady = false, voiceCueCancel = null, voiceCueUtterance = null, voiceCuePending = false, voiceCueKind = null, voiceCueGeneration = 0;
+let voiceWakeLock = null, voiceWakeRequest = null, voiceWakeGeneration = 0;
+function screenAwakeStatus(message) {
+  const status = $('screen-awake-status');
+  status.textContent = message; status.hidden = !handsfree;
+}
+function releaseHandsfreeWakeLock() {
+  voiceWakeGeneration++; voiceWakeRequest = null;
+  const lock = voiceWakeLock; voiceWakeLock = null;
+  if (lock) { try { void lock.release().catch(() => {}); } catch {} }
+  screenAwakeStatus('');
+}
+async function requestHandsfreeWakeLock() {
+  if (!handsfree || document.visibilityState !== 'visible' || voiceWakeLock || voiceWakeRequest) return;
+  if (!navigator.wakeLock?.request) { screenAwakeStatus('Screen may lock: keep-awake is unavailable.'); return; }
+  const request = {epoch:voiceEpoch, generation:++voiceWakeGeneration};
+  voiceWakeRequest = request;
+  const current = () => handsfree && request.epoch === voiceEpoch && request.generation === voiceWakeGeneration && document.visibilityState === 'visible';
+  screenAwakeStatus('Requesting screen keep-awake...');
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (!current()) { try { await lock.release(); } catch {} return; }
+    if (lock.released) { screenAwakeStatus('Screen may lock: keep-awake was released.'); return; }
+    voiceWakeLock = lock;
+    lock.addEventListener('release', () => {
+      if (voiceWakeLock !== lock) return;
+      voiceWakeLock = null;
+      screenAwakeStatus('Screen may lock: keep-awake was released.');
+      // No timer/poll retries when the OS revokes a lock (for example low battery).
+    });
+    screenAwakeStatus('Screen kept awake while hands-free is on.');
+  } catch {
+    if (current()) screenAwakeStatus('Screen may lock: keep-awake was blocked.');
+  } finally {
+    if (voiceWakeRequest === request) voiceWakeRequest = null;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') releaseHandsfreeWakeLock();
+  else if (handsfree) void requestHandsfreeWakeLock();
+});
 const voiceSnapshots = new Map();
 function voiceSnapshotKey(id) { return scope() + ':' + connectionGeneration + ':' + id; }
 function voiceReplySignature(messages) { return JSON.stringify([...(messages || [])]); }
 function voiceReadyKind() { return $('prompt').value.trim() ? 'draft' : 'prompt'; }
 function voiceReadyLabel(kind = voiceReadyKind()) {
-  return kind === 'draft' ? 'Draft ready - add more or say "over and out"' : 'Ready for voice prompt';
+  return kind === 'draft' ? 'Draft ready - add more or say "over and out"' : 'Ready for prompt';
 }
 function showVoiceReady() { voiceState(voiceReadyLabel()); }
 function voiceCaptureBlock() {
@@ -3002,23 +3041,13 @@ function voiceCaptureBlock() {
 function pauseVoiceCapture() {
   if (dictRecorder || dictStarting) { dictCaptureTicket++; dictStop(); }
 }
-function cancelVoiceCue(releaseContext = false) {
+function cancelVoiceCue() {
   if (handsfree && voiceCuePending) voiceNeedsReady=true;
   voiceCueGeneration++; voiceCuePending=false;voiceCueKind=null;
   voiceCueCancel?.();
-  // Cancel the scheduled tone, not the activation earned by the opt-in tap.
-  // Safari may block a replacement context created later by a poll/receipt.
-  if (releaseContext) {
-    const context=voiceCueContext;voiceCueContext=null;
-    if(context){try{void context.close().catch(()=>{});}catch{}}
-  }
 }
-function primeVoiceCue() {
-  try {
-    const Context=window.AudioContext||window.webkitAudioContext;
-    if(!voiceCueContext||voiceCueContext.state==='closed')voiceCueContext=new Context();
-    return voiceCueContext.resume();
-  }catch{return Promise.reject(new Error('Ready tone unavailable'));}
+function voiceCueWords(kind) {
+  return kind === 'sent' ? 'Over and out' : kind === 'draft' ? 'Draft ready' : 'Ready for prompt';
 }
 function localReadbackVoice() {
   try {
@@ -3031,39 +3060,45 @@ function reportVoiceCueFailure(message) {
   voiceResult(existing&&!existing.includes(message)?existing+' '+message:message,true);
 }
 function playVoiceReadyCue(valid = () => true, kind = 'prompt') {
-  // Readiness tones are local WebAudio, independent of speech voices/readback.
+  // Short, local-only announcements share the response speech engine, but own
+  // their callbacks separately so response readback can safely preempt them.
   return new Promise(resolve=>{
     if(!valid()||speaking){resolve(false);return;}
-    let tone=null,gain=null,timer=null,settled=false;
+    let utterance=null,timer=null,settled=false;
     const finish=(ok,message=null)=>{
       if(settled)return;
       settled=true;clearTimeout(timer);
       if(voiceCueCancel===cancel)voiceCueCancel=null;
-      try{tone?.stop();}catch{}
-      try{tone?.disconnect();gain?.disconnect();}catch{}
+      if(voiceCueUtterance===utterance && utterance){
+        voiceCueUtterance=null;
+        utterance.onstart=null;utterance.onend=null;utterance.onerror=null;
+        if(!ok){try{window.speechSynthesis.cancel();}catch{}}
+      }
       if(message&&valid())reportVoiceCueFailure(message);
       resolve(ok);
     };
     const cancel=()=>finish(false);
     voiceCueCancel=cancel;
     const failureMessage=kind==='sent'
-      ? 'Sent to CLI, but the confirmation chime is unavailable or blocked. Check device volume/output; stop and start hands-free to reactivate audio. Do not resend.'
-      : 'Ready sound unavailable or blocked. Watch the voice-ready indicator.';
-    timer=setTimeout(()=>finish(false,failureMessage),750);
-    void (async()=>{
-      try{
-        await primeVoiceCue();
+      ? 'Sent to CLI, but the spoken confirmation is unavailable or blocked. Check device volume/output and local speech voices; stop and start hands-free to reactivate audio. Do not resend.'
+      : 'Spoken readiness unavailable or blocked. Watch the voice-ready indicator; check device volume/output and local speech voices.';
+    const voice=localReadbackVoice();
+    if(!voice||!window.SpeechSynthesisUtterance){finish(false,failureMessage);return;}
+    try{
+      utterance=new SpeechSynthesisUtterance(voiceCueWords(kind));
+      utterance.voice=voice;utterance.volume=1;utterance.rate=1;utterance.pitch=1;
+      voiceCueUtterance=utterance;
+      utterance.onstart=()=>{
         if(settled)return;
         if(!valid()){finish(false);return;}
-        const context=voiceCueContext,now=context.currentTime,draft=kind==='draft',sent=kind==='sent';
-        tone=context.createOscillator();gain=context.createGain();tone.type='sine';
-        tone.frequency.setValueAtTime(sent?880:draft?1040:520,now);
-        gain.gain.setValueAtTime(0,now);gain.gain.linearRampToValueAtTime(0.08,now+0.01);gain.gain.linearRampToValueAtTime(0,now+0.11);
-        if(!draft){tone.frequency.setValueAtTime(sent?660:780,now+0.16);gain.gain.setValueAtTime(0,now+0.16);gain.gain.linearRampToValueAtTime(0.08,now+0.17);gain.gain.linearRampToValueAtTime(0,now+0.28);}
-        tone.connect(gain);gain.connect(context.destination);
-        tone.onended=()=>finish(valid());tone.start(now);tone.stop(now+(draft?0.14:0.30));
-      }catch{finish(false,failureMessage);}
-    })();
+        clearTimeout(timer);timer=setTimeout(()=>finish(false,failureMessage),6000);
+      };
+      utterance.onend=()=>finish(valid());
+      utterance.onerror=()=>finish(false,failureMessage);
+      timer=setTimeout(()=>finish(false,failureMessage),5000);
+      window.speechSynthesis.resume?.();
+      window.speechSynthesis.speak(utterance);
+    }catch{finish(false,failureMessage);}
   });
 }
 function syncVoiceCapture(allowResume, listingTurn = null) {
@@ -3099,6 +3134,8 @@ $('handsfree').after($('speech-stop'));
 const readSnapshots = new Map(), readSpoken = new Map();
 const voiceReadiness = document.createElement('div'); voiceReadiness.id='voice-readiness'; voiceReadiness.hidden=true;
 voiceReadiness.setAttribute('role','status'); document.querySelector('.composer').before(voiceReadiness);
+const screenAwakeStatusNode = document.createElement('div'); screenAwakeStatusNode.id = 'screen-awake-status'; screenAwakeStatusNode.hidden = true;
+screenAwakeStatusNode.setAttribute('role', 'status'); document.querySelector('.composer').before(screenAwakeStatusNode);
 const voiceFeedback = document.createElement('div'); voiceFeedback.id = 'voice-feedback';
 voiceFeedback.setAttribute('role', 'status'); voiceFeedback.hidden = true;
 document.querySelector('.composer').before(voiceFeedback);
@@ -3153,38 +3190,48 @@ function observeReadback(id, status, messages) {
   const current = new Map(messages.filter(m => m.role === 'assistant' && typeof m.id === 'string').map(m => [m.id, messageSpeech(m)]));
   voiceSnapshots.set(voiceSnapshotKey(id),current);
   const prior = readSnapshots.get(id); readSnapshots.set(id, current);
-  if (!autoReadEnabled || !$('auto-read')?.checked || !prior) return;
+  if (!autoReadEnabled || !$('auto-read')?.checked) return;
+  if (!prior) {
+    // A newly selected thread establishes a silent baseline, never a backlog.
+    for (const [key, text] of current) readSpoken.set(id + key, text);
+    return;
+  }
   const pending = readPending.get(id) || new Map();
   for (const [key, text] of current) if (prior.get(key) !== text) pending.set(key, text);
   readPending.set(id, pending);
-  if (!['idle', 'done'].includes(status) || speaking || readbackNeedsGesture) return;
-  // Filter the chronological transcript once. Never put the newest response
-  // before older progress records accumulated while the session was working.
-  const fresh = [...current].filter(([key, text]) => text &&
-    readSpoken.get(id + key) !== text &&
-    (prior.get(key) !== text || pending.get(key) === text));
-  if (fresh.length) {
-    const recent = readRecentText.get(id) || new Map();
-    const unique = [];
-    const batchSeen = new Set();
-    for (const entry of fresh) {
-      const fingerprint = speechFingerprint(entry[1]);
-      if ((recent.get(fingerprint) || 0) > Date.now() - 120000 || batchSeen.has(fingerprint)) {
-        readSpoken.set(id + entry[0], entry[1]); pending.delete(entry[0]);
-      } else { unique.push(entry); batchSeen.add(fingerprint); }
+  startPendingReadback(id);
+}
+function startPendingReadback(id) {
+  if (id !== selected || !connectionReady || !autoReadEnabled || !$('auto-read')?.checked || speaking || readbackNeedsGesture) return false;
+  const pending = readPending.get(id), current = readSnapshots.get(id);
+  if (!pending || !current) return false;
+  const recent = readRecentText.get(id) || new Map(), batchSeen = new Set();
+  const entries = [], chunks = [];
+  // Read saved assistant blocks in transcript order, even while the CLI works.
+  // A growing message contributes only its appended prose, not its spoken prefix.
+  for (const [key, text] of current) {
+    if (!text || pending.get(key) !== text) continue;
+    const spoken = readSpoken.get(id + key) || '';
+    const chunk = (text.startsWith(spoken) ? text.slice(spoken.length) : text).trim();
+    const fingerprint = speechFingerprint(text);
+    if (!chunk || (recent.get(fingerprint) || 0) > Date.now() - 120000 || batchSeen.has(fingerprint)) {
+      readSpoken.set(id + key, text); pending.delete(key); continue;
     }
-    if (!unique.length) return;
-    const started = speakText(unique.map(([, text]) => text).join('\n'), () => {
-      for (const [key, text] of fresh) readSpoken.set(id + key, text);
-      const remaining = readPending.get(id);
-      for (const [key, text] of fresh) if (remaining?.get(key) === text) remaining.delete(key);
-      // Queuing speech is not proof it played. Do not suppress failed playback.
-      for (const [, text] of unique) recent.set(speechFingerprint(text), Date.now());
-      for (const [text, time] of recent) if (time < Date.now() - 120000) recent.delete(text);
-      readRecentText.set(id, recent);
-    });
-    if (started && speaking) automaticSpeech = {id, entries:unique};
+    entries.push([key, text]); chunks.push(chunk); batchSeen.add(fingerprint);
   }
+  if (!entries.length) return false;
+  const started = speakText(chunks.join('\n'), () => {
+    for (const [key, text] of entries) {
+      readSpoken.set(id + key, text);
+      if (readPending.get(id)?.get(key) === text) readPending.get(id).delete(key);
+      recent.set(speechFingerprint(text), Date.now());
+    }
+    // Queuing speech is not proof it played. Failure does not enter this cache.
+    for (const [text, time] of recent) if (time < Date.now() - 120000) recent.delete(text);
+    readRecentText.set(id, recent);
+  });
+  if (started && speaking) automaticSpeech = {id, entries};
+  return started;
 }
 const readPending = new Map();
 const readRecentText = new Map();
@@ -3205,7 +3252,11 @@ function setAutoRead(enabled) {
   readPending.clear(); readSnapshots.clear(); readbackNeedsGesture = false;
   // Existing output is the baseline at the gesture, not the next poll. Otherwise
   // a fast first reply after enabling is silently mistaken for old history.
-  if (enabled && selected && voiceSnapshots.has(voiceSnapshotKey(selected))) readSnapshots.set(selected,new Map(voiceSnapshots.get(voiceSnapshotKey(selected))));
+  if (enabled && selected && voiceSnapshots.has(voiceSnapshotKey(selected))) {
+    const baseline = new Map(voiceSnapshots.get(voiceSnapshotKey(selected)));
+    readSnapshots.set(selected, baseline);
+    for (const [key, text] of baseline) readSpoken.set(selected + key, text);
+  }
   if (!enabled && automaticSpeech) stopSpeech(false);
 }
 function activateReadbackFromGesture() {
@@ -3222,7 +3273,7 @@ $('auto-read').onchange = () => {
   if(enabled)activateReadbackFromGesture();
 };
 function stopSpeech(resume = true) {
-  cancelVoiceCue(!handsfree);
+  cancelVoiceCue();
   clearSpeechStartTimer();
   activeUtterance = null;
   if (automaticSpeech) {
@@ -3267,7 +3318,11 @@ function speakText(text, onComplete = null) {
     if (!current()) return;
     clearSpeechStartTimer();
     speaking = false; $('speech-stop').hidden = true; activeUtterance = null;
+    const completedAutomatic = automaticSpeech;
     onComplete?.(); automaticSpeech = null;
+    // Drain text observed during playback immediately, rather than waiting for
+    // idle/done or another poll. Playback end is not CLI-turn completion.
+    if (completedAutomatic?.id === thread && selected === thread && startPendingReadback(thread)) return;
     if (selected === thread) setTimeout(() => resumeHandsfree(epoch), 300);
   };
   const fail = message => {
@@ -3293,7 +3348,8 @@ $('speech-stop').onclick = () => stopSpeech();
 function stopHandsfree() {
   dictCancelled = true;
   handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null;
-  cancelVoiceCue(true);
+  releaseHandsfreeWakeLock();
+  cancelVoiceCue();
   if (autoReadBeforeHandsfree !== null) {
     const restore = autoReadBeforeHandsfree; autoReadBeforeHandsfree = null;
     setAutoRead(restore);
@@ -3316,7 +3372,7 @@ function resumeHandsfree(epoch) {
     voiceNeedsReady=false; voiceCuePending=true;
     const generation=++voiceCueGeneration, target=selected, kind=voiceReadyKind();voiceCueKind=kind;
     const valid=()=>handsfree&&voiceEpoch===epoch&&selected===target&&voiceThread===target&&generation===voiceCueGeneration&&!speaking&&!dictPending&&!voiceCaptureBlock();
-    voiceState((kind==='draft'?'Draft-ready chirp':'New-prompt chime')+' / microphone muted');
+    voiceState(voiceCueWords(kind)+' / microphone muted');
     void playVoiceReadyCue(valid,kind).then(()=>{if(generation!==voiceCueGeneration)return;voiceCuePending=false;voiceCueKind=null;if(valid())listen();else if(handsfree&&voiceEpoch===epoch){voiceNeedsReady=true;setTimeout(()=>syncVoiceCapture(true),0);}});
   } else listen();
 }
@@ -3326,13 +3382,13 @@ $('handsfree').onclick = () => {
     voiceState('Hands-free requires an idle microphone, selected thread, configured LOCAL provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false;
+  void requestHandsfreeWakeLock();
   // Include playback only for this hands-free session; never persist the grant.
   autoReadBeforeHandsfree = autoReadEnabled;
   setAutoRead(true);
   $('handsfree').setAttribute('aria-pressed', 'true'); $('handsfree').innerHTML = controlIcon('handsfree');
   voiceResult('Hands-free ON. Speak your prompt, pause, review the draft, then say "over and out" separately.');
   activateReadbackFromGesture();
-  void primeVoiceCue().catch(()=>{});
   resumeHandsfree(voiceEpoch);
 };
 function normalizeVoiceCommand(text) {

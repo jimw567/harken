@@ -7,9 +7,14 @@ only fills a draft. Hands-free voice commands require separate explicit opt-in
 and a configured local transcription provider. In development 0.4.0, an explicit
 `over and out` forwards ordinary text once to the same CLI only while idle/done
 and after the preceding voice turn finishes. Capture pauses during transcription,
-CLI work, and readback; local WebAudio cues signal draft readiness (one chirp)
-or new-prompt readiness (rising two-note chime) before listening resumes.
-Readiness tones do not need speech voices; blocked audio gets a visible fallback.
+CLI work, and readback. Local speech says "Draft ready" after transcription,
+"Ready for prompt" after work/readback, and "Over and out" once after a matching
+accepted/observed voice-send receipt. No tones or cloud speech are used; missing
+local voices or blocked audio gets a visible fallback.
+Auto-read starts with new saved assistant prose on the next transcript poll, even
+while the CLI works. Later blocks follow current playback in order; growing
+messages contribute only appended text. This is not token streaming, and early
+speech completion never permits microphone capture before CLI-turn completion.
 There is no Harken
 scheduler or queue, and voice cannot send screenshots, commands, skills, model
 changes, or agent Stop. Matching 0.4.x components are required; published 0.2.3
@@ -33,8 +38,8 @@ Stopping, switching threads, disconnecting, closing the page, or losing the
 input device releases it. Manual dictation still releases each clip's stream.
 On iPhone/iPad, enabling hands-free or Auto-read speaks a short local "Read aloud
 enabled" confirmation in the enabling gesture to activate Safari speech synthesis
-before later poll-driven response playback. WebAudio chimes have separate
-activation. Mocked gesture-gate regression covers the call ordering, not actual
+before later readiness/delivery announcements and poll-driven response playback.
+Mocked gesture-gate regression covers the call ordering, not actual
 Safari audio delivery. Browser rejection/permissions remain authoritative.
 Browser/OS permission retention is not bypassed or guaranteed. Windows privacy
 settings, device availability, WebView2 version and installed voices still need

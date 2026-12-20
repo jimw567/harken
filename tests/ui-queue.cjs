@@ -112,8 +112,8 @@ async function scenario(browser, base, native, mobile) {
     await input.fill(text); await input.press('Enter'); assert.match(await page.locator('.send-rejection').last().textContent(),/Commands and personal skills require an idle session/);
     assert.equal(await input.inputValue(),text); assert.equal(sends.length,2);
   }
-  if (mobile) await page.evaluate(section=>openSettings(section), 'session');
-  await page.locator('#model-trigger').click(); await page.locator('.model-choice').click();
+  assert.equal(await page.locator('.composer #model-trigger').isVisible(),true,'Model picker stays directly reachable on every client');
+  await page.locator('.composer #model-trigger').click(); await page.locator('.model-choice').click();
   assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
   await page.keyboard.press('Escape');
   if (mobile && await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();

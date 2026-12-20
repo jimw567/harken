@@ -63,7 +63,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       await page.addInitScript(()=>{
         window.__TAURI__={core:{invoke:(command,args)=>window.nativeFixture(command,args)}};
         window.spoken=[];
-        Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){window.spoken.push(u.text);}}});
+        Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else window.spoken.push(u.text);}}});
         window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
       });
     }

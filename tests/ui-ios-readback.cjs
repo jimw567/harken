@@ -10,13 +10,14 @@ async function scenario(browser,base,tablet=false){
   Object.defineProperty(navigator,'userAgent',{value:tablet?'Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1'});
   Object.defineProperty(navigator,'platform',{value:tablet?'MacIntel':'iPhone'});Object.defineProperty(navigator,'maxTouchPoints',{value:5});
   window.insideGesture=false;
-  window.spoken=[];window.confirmations=[];window.denied=0;window.speechUnlocked=false;window.micOpens=0;window.micEnabled=false;
+  window.spoken=[];window.confirmations=[];window.announcements=[];window.denied=0;window.speechUnlocked=false;window.micOpens=0;window.micEnabled=false;
   window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US',voiceURI:'fixture'}],addEventListener(){},cancel(){},resume(){},speak(utterance){
    if(window.insideGesture)window.speechUnlocked=true;
    if(!window.speechUnlocked){window.denied++;return;}
    window.utterance=utterance;utterance.onstart?.();
    if(utterance.text==='Read aloud enabled.'){window.confirmations.push({text:utterance.text,gesture:window.insideGesture,mic:window.micEnabled});setTimeout(()=>utterance.onend?.(),30);}
+   else if(['Draft ready','Ready for prompt','Over and out'].includes(utterance.text)){window.announcements.push({text:utterance.text,mic:window.micEnabled});setTimeout(()=>utterance.onend?.(),20);}
    else window.spoken.push(utterance.text);
   }}});
   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{window.micOpens++;const track={get enabled(){return window.micEnabled;},set enabled(on){window.micEnabled=on;},stop(){window.micEnabled=false;},readyState:'live'};return{getTracks:()=>[track]};}});
@@ -40,7 +41,16 @@ async function scenario(browser,base,tablet=false){
  messages.push({id:'new',role:'assistant',text:'Automatic Safari response'});await refresh();
  assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'Automatic Safari response','A later timer/poll can speak without a separate Read aloud tap');
  assert.equal(await page.evaluate(()=>window.denied),0);assert.equal(await page.evaluate(()=>window.micEnabled),false,'Capture mutes while automatic response plays');
- await page.evaluate(()=>window.utterance.onend());await page.waitForFunction(()=>dictRecorder?.state==='recording');await page.locator('#handsfree').tap();
+ await page.evaluate(()=>{voiceNeedsReady=true;window.utterance.onend();});await page.waitForFunction(()=>dictRecorder?.state==='recording');
+ assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Ready for prompt',mic:false},'Readiness is spoken locally with the mic muted');
+ await page.evaluate(()=>{
+  voiceSendTracking={thread:selected,requestId:'ios-confirmation',epoch:voiceEpoch,generation:connectionGeneration,endpoint:scope()};
+  voiceDelivery(selected,{thread:selected,request_id:'ios-confirmation',state:'accepted'});
+ });
+ await page.waitForFunction(()=>!voiceCuePending);
+ assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Over and out',mic:false},'Accepted delivery speaks Over and out using the activated iOS engine');
+ assert.equal(await page.evaluate(()=>window.denied),0);
+ await page.locator('#handsfree').tap();
  assert.equal(await page.locator('#auto-read').isChecked(),false);
  // The separate Auto-read opt-in also supplies the speech gesture on iOS.
  await page.evaluate(()=>window.speechUnlocked=false);await page.locator('#settings-trigger').tap();await page.locator('#settings-tab-voice').tap();await page.locator('#auto-read').check();await page.locator('#settings-close').tap();

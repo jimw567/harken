@@ -151,11 +151,11 @@ Hands-free is explicitly enabled and local-provider only. Review your draft, the
 say exactly `over and out`. Enable it from the composer on desktop or phones. Say `discard` to clear the draft or `stop listening`
 to turn the mode off. No wake phrase is required. Auto-read starts off after
 refresh/reconnect; hands-free enables it only temporarily. Capture pauses while
-transcribing, while the CLI is working, and during readback. A single high chirp
-means **Draft ready** after transcription: add more or say `over and out`.
-A rising two-note chime means **Ready for voice prompt** after CLI/readback
-finishes. A falling two-note chime acknowledges **Sent to CLI** after `over and
-out`, not processing completion; rejected/uncertain sends stay silent. The mic
+transcribing, while the CLI is working, and during readback. Local speech says
+**Draft ready** after transcription: add more or say `over and out`.
+**Ready for prompt** is spoken after CLI/readback finishes. **Over and out** is
+spoken once for **Sent to CLI** after a matching voice-send acknowledgment, not
+processing completion; rejected/uncertain sends stay silent. The mic
 stays muted until the cue ends; if audio is unavailable,
 the visible readiness state is the fallback. The readiness line stays beside the
 composer; voice turns are not queued ahead. Real speech can be misrecognized. See [Dictation](dictation.md), [Hands-free](handsfree.md), and

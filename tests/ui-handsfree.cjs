@@ -16,7 +16,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
   window.MediaRecorder=class { static isTypeSupported(){return true;} start(){this.state='recording';} stop(){this.state='inactive';this.ondataavailable({data:new Blob(['synthetic'])});setTimeout(()=>this.onstop(),0);} };
   window.AudioContext=class {constructor(){this.state='running';this.currentTime=0;this.destination={};}createAnalyser(){return {fftSize:256,getByteTimeDomainData(a){a.fill(128+window.level);}};}createMediaStreamSource(){return {connect(){}};}createGain(){return{gain:{setValueAtTime(){},linearRampToValueAtTime(){}},connect(){},disconnect(){}};}createOscillator(){return{frequency:{setValueAtTime(){}},connect(){},disconnect(){},start(){},stop(){setTimeout(()=>this.onended?.(),10);}};}resume(){return Promise.resolve();}close(){return Promise.resolve();}};
   window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
-  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){window.spoken.push(u.text);window.utterance=u;}}});
+  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else{window.spoken.push(u.text);window.utterance=u;}}}});
  });
  await page.route('**/api/**',async route=>{
       if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
@@ -42,12 +42,14 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  assert(! (await page.evaluate(()=>window.spoken[0])).includes('secretCode'));
  await page.locator('#speech-stop').click();
  await page.evaluate(() => {
-   observeReadback('ordered-test', 'working', [{id:'baseline',role:'assistant',text:'Old'}]);
-   observeReadback('ordered-test', 'working', [{id:'baseline',role:'assistant',text:'Old'}, {id:'progress',role:'assistant',text:'First progress'}]);
-   observeReadback('ordered-test', 'idle', [{id:'baseline',role:'assistant',text:'Old'}, {id:'progress',role:'assistant',text:'First progress'}, {id:'final',role:'assistant',text:'Then final'}]);
+   readSnapshots.delete(selected);readPending.delete(selected);
+   observeReadback(selected, 'working', [{id:'baseline',role:'assistant',text:'Old'}]);
+   observeReadback(selected, 'working', [{id:'baseline',role:'assistant',text:'Old'}, {id:'progress',role:'assistant',text:'First progress'}]);
+   observeReadback(selected, 'idle', [{id:'baseline',role:'assistant',text:'Old'}, {id:'progress',role:'assistant',text:'First progress'}, {id:'final',role:'assistant',text:'Then final'}]);
  });
- const ordered = await page.evaluate(()=>window.spoken.at(-1));
- assert(ordered.indexOf('First progress') < ordered.indexOf('Then final'));
+ assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'First progress','Readback starts while working');
+ await page.evaluate(()=>window.utterance.onend());
+ assert.equal(await page.evaluate(()=>window.spoken.at(-1)),'Then final','Later blocks follow immediately without repeating progress');
  await page.locator('#speech-stop').click();
  await page.locator('#handsfree').click();
  await page.waitForFunction(()=>dictRecorder?.state==='recording');

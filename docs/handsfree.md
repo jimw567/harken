@@ -7,7 +7,7 @@ the `+` More button opens secondary actions and Settings links. Browser micropho
 requires the explicit Start hands-free click. For that active hands-free session,
 Harken retains the granted stream and reuses it between phrases instead of
 requesting access again each time. While transcription, CLI work, readback, or
-a readiness tone is in progress, its audio tracks are disabled (muted) and no
+a spoken status announcement is in progress, its audio tracks are disabled (muted) and no
 MediaRecorder runs. The browser/OS may still show a microphone-use indicator
 because the stream remains granted. Stop hands-free, thread selection changes,
 disconnect, page closure, and capture errors release the stream. A disconnected
@@ -17,6 +17,24 @@ persistence remains browser-controlled; this does not bypass permission prompts.
 Cloud providers remain available for manual dictation only: a continuous loop could
 otherwise make repeated paid calls. Local audio still travels to the Harken server host.
 No transcript rewriting or additional model service is used.
+
+### Screen keep-awake
+
+Enabling hands-free also requests a local browser Screen Wake Lock while Harken
+is visible, including pauses for transcription, CLI work, and response readback.
+The composer shows whether the screen is kept awake or may lock. Stop, a thread
+change, disconnect, page exit, and capture failure release the lock. Backgrounding
+Harken releases it; returning requests it again only if the same hands-free
+session is still on. An OS revocation is not retried on a timer or every poll.
+
+This does not change iPhone Settings > Display & Brightness > Auto-Lock, unlock
+the phone, prevent a manual side-button lock, or enable background listening.
+The API needs a secure context and browser support; Safari added support in 16.4,
+with Home Screen web-app limitations on older iOS versions. Battery-saving mode,
+low battery, browser policy, or device management may deny or revoke it. If the
+status says the screen may lock, keep Harken foreground and use the device's
+Auto-Lock setting if your device policy permits. No silent video/audio workaround
+or device configuration change is used.
 
 Utterances append to the selected draft. Review the visible draft before saying
 exactly `over and out` as a separate utterance. That command uses the existing
@@ -62,25 +80,26 @@ not transcribed. Noise, soft speech, and microphone processing can confuse this
 simple detector. Missing WebAudio fails closed for hands-free, not manual dictation.
 States indicate listening, transcribing, draft ready, speaking, waiting for the
 CLI, or stopped. Recording ends and tracks mute before transcription; no next
-recording starts during that request. Readiness uses local tone cues and a
-persistent composer status line, not spoken announcements:
+recording starts during that request. Local speech replaces the tones, alongside
+an unchanged persistent composer status line:
 
-- **Draft ready**: one high chirp after transcription. Review the draft, add
-  more text, or say `over and out` as a separate utterance to send it.
-- **Ready for voice prompt**: a rising two-note chime after CLI work and readback
-  finish, when there is no unsent draft. Speak the next prompt.
-- **Sent to CLI**: a falling two-note chime after `over and out` receives a
-  matching `accepted`/`observed` transport acknowledgment. It means the draft was
-  forwarded, not that the CLI started or finished processing it. Rejected,
-  uncertain, or merely submitted receipts stay silent. Each exact voice-send
-  request can chime once; later receipt polls do not replay it. Stop, thread or
-  connection changes invalidate late acknowledgments. Typed sends and PR actions
-  do not trigger this voice-command acknowledgment chime.
+- **"Draft ready"** after transcription. Review the draft, add more text, or say
+  `over and out` as a separate utterance to send it.
+- **"Ready for prompt"** after CLI work and readback finish, when there is no
+  unsent draft. Speak the next prompt.
+- **"Over and out"** after the send command receives a matching
+  `accepted`/`observed` transport acknowledgment. It means the draft was forwarded,
+  not that the CLI started or finished processing it. Rejected, uncertain, or
+  merely submitted receipts stay silent. Each exact voice-send request can be
+  announced once; later receipt polls do not replay it. Stop, thread or connection
+  changes invalidate late acknowledgments. Typed sends and PR actions do not
+  trigger this voice-command acknowledgment. The send command remains
+  `over and out`.
 
 The microphone stays muted throughout every cue. An unsent draft survives a
 CLI/readback pause and returns to Draft ready, not the new-prompt state. VAD
 silence updates keep this distinction visible. A successful send command does
-not emit a draft-ready cue; only the separate delivery chime can acknowledge it.
+not emit a draft-ready cue; only the separate spoken delivery confirmation can acknowledge it.
 After sending, transport acceptance alone does not reopen the mic: the client waits for a fresh post-send
 idle/done listing
 after seeing work or a changed assistant transcript, then confirms status again
@@ -97,22 +116,18 @@ produce assistant output; restart the mode when ready. Nothing is resent automat
 The mic also mutes when a poll observes external CLI work, and any in-progress
 clip is discarded rather than queued. A late browser permission grant is retained
 muted only if the same hands-free session is still active; a canceled session's
-late grant is stopped without recording. Tone readiness signals when listening
+late grant is stopped without recording. Spoken readiness signals when listening
 can resume after work/readback, not merely that input transport was acknowledged.
-Cues are synthesized locally with WebAudio and need no speech voice, downloaded
-asset, or external service. Draft ready uses a 1040 Hz chirp; prompt ready uses
-520 Hz then 780 Hz over 0.30 seconds. Sent to CLI uses a distinct falling
-880 Hz then 660 Hz chime over 0.30 seconds. The microphone stays muted until the tone
-ends. Response readback takes priority and cancels an overlapping cue, but keeps
-the WebAudio context activated by the original hands-free tap for later chimes.
-Canceling a tone must not recreate its playback context outside a user gesture.
-Stop, thread change, disconnect and Delete release that context, cancel owned
-tones and ignore late callbacks.
-Blocked or stalled audio has a bounded timeout and visible fallback, and permits
-listening when otherwise ready without retrying every poll. A blocked delivery
-chime explicitly says Sent to CLI and Do not resend; check device volume/output
-and stop/start hands-free to reactivate audio. Keep Stop/Escape
-available while paused. Actual cue playback and browser/device audio policy remain
+Announcements use the same local-only speech voices as response readback, with
+no downloaded assets, tones, or external TTS service. The microphone stays muted
+until speech ends. Response readback takes priority and cancels an overlapping
+announcement. Stop, thread change, disconnect and Delete cancel owned speech and
+ignore late callbacks without restarting capture.
+Missing local voices or blocked/stalled speech get a visible fallback with bounded
+start/completion timeouts, and permit listening when otherwise ready without
+retrying every poll. A blocked delivery announcement explicitly says Sent to CLI
+and Do not resend; check device volume/output and installed local speech voices,
+and stop/start hands-free to reactivate audio. Keep Stop/Escape available while paused. Actual cue playback and browser/device audio policy remain
 unverified by synthetic tests; three-second polling can delay CLI change detection.
 
 Assistant messages have Read aloud buttons. Code (including inline code) is omitted;
@@ -138,21 +153,26 @@ enable automatic playback. It is not persisted to localStorage or sessionStorage
 Starting hands-free enables playback temporarily, restoring the previous
 page-local choice when hands-free stops. On iPhone/iPad, the enabling tap also
 speaks a short local "Read aloud enabled" confirmation before opening the mic.
-Safari requires a speech-synthesis call inside a user gesture; WebAudio chimes
-alone do not activate that separate engine. The Auto-read checkbox's enabling
-gesture does the same. This opt-in confirmation is separate from the unchanged
-readiness tones and never reads historical conversation. Browser rejection is
+Safari requires a speech-synthesis call inside a user gesture. The Auto-read
+checkbox's enabling gesture does the same. This opt-in confirmation activates
+the engine used by later readiness/delivery announcements and response readback;
+it never reads historical conversation. Browser rejection is
 still honored and actual physical-device behavior needs validation. Changing Auto-read explicitly while
 hands-free is active updates that choice. Turning auto-read off cancels any
 active automatic speech and clears pending playback.
 
 Enabling auto-read uses the already observed transcript as its baseline at the
 gesture, not the next poll, so a fast first reply is not silently skipped. It
-never backfills that observed history, and reads new/updated assistant message
-IDs only while the session reports
-idle/done. Transcripts often have progress snippets without a final marker:
-idle is not proof that a snippet is a definitive final answer. Updated IDs can
-be read again when their visible prose changes.
+never backfills that observed history. New assistant prose starts reading as soon
+as it appears in a transcript poll, including while the CLI reports working or
+running; it does not wait for the entire turn to finish. Additional blocks wait
+behind current playback in transcript order and start as soon as it ends. If the
+same message grows, only the newly appended readable text is spoken; rewritten
+(non-prefix) text may be read again. Unchanged polls and the final idle transition
+do not replay it. This is saved-message readback with the existing polling delay,
+not token streaming or proof that a progress update is a final answer. Code/tool
+content remains excluded. Completing early readback does not reopen the mic:
+normal CLI-turn completion and hands-free readiness checks still apply.
 
 Browser and native Tauri share capture logic with separate authenticated
 transports; actual Windows microphone/playback remains runtime-unverified.
