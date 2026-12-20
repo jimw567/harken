@@ -29,7 +29,7 @@ async function scenario(browser,base,native,mobile){
   }
   throw Error('Unexpected route '+p);
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',async route=>{
   if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}
   try{return await route.fulfill({json:await read(route.request().url())});}

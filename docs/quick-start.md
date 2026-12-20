@@ -29,6 +29,8 @@ The old Windows 0.2.3 installer remains on the same
 [release page](https://github.com/jimw567/harken/releases/tag/v0.2.3) and requires
 a 0.2.x server, not this development server.
 
+Harken lists only Claude sessions that Herdr reports with a session ID, which needs the Herdr Claude integration. Run `herdr integration install claude` once, then restart or resume existing Claude sessions. The server prints a warning at startup if the integration is missing.
+
 Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, replace `--allow-session SESSION_UUID` with `--discover` to explicitly authorize discovery and selected-thread access to supported sessions for your account; keep the required `--state-dir`.
 
 Default startup prints only the loopback base URL, without a credential. For

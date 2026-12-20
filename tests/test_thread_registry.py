@@ -448,6 +448,7 @@ def running_server(directory, rows, allowed=(), discover_all=False):
     with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
          patch.object(original, 'serve_forever', serving), \
          patch.object(server, 'discover', side_effect=lambda: registry_module.Discovery(rows, complete=getattr(rows, 'complete', True))), \
+         patch.object(server, 'claude_integration_installed', return_value=True), \
          patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
          patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
          contextlib.redirect_stdout(io.StringIO()):

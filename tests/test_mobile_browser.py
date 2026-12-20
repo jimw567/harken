@@ -129,6 +129,7 @@ class OriginTests(unittest.TestCase):
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server, 'discover', return_value=[]), \
                  patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
+                 patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  contextlib.redirect_stdout(io.StringIO()):
                 worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'state_dir':directory})
@@ -198,6 +199,7 @@ class OriginTests(unittest.TestCase):
                  patch.object(server, 'transcript', return_value=source), \
                  patch.object(server, 'run', side_effect=query), \
                  patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
+                 patch.object(server, 'claude_integration_installed', return_value=True), \
                  contextlib.redirect_stdout(io.StringIO()):
                 worker = threading.Thread(target=server.serve, args=(0, {agent['session']}), kwargs={'state_dir':directory})
                 worker.start(); self.assertTrue(ready.wait(5))
@@ -223,6 +225,69 @@ class OriginTests(unittest.TestCase):
                     captured[0].shutdown(); worker.join(5)
                     self.assertFalse(worker.is_alive())
 
+    def test_voice_gateway_is_explicit_and_speech_endpoint_keeps_http_policy(self):
+        from email.message import Message
+        from unittest.mock import Mock
+        captured = []
+        class FakeServer:
+            server_port = 4317
+            def __init__(self, address, handler):
+                captured.append(handler)
+            def serve_forever(self):
+                pass
+            def server_close(self):
+                pass
+        gateway = {'url': 'wss://gateway.example.com/v1/realtime', 'key': 'private-fixture-key', 'model': 'm-1'}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(server, 'ThreadingHTTPServer', FakeServer), \
+             patch.object(server, 'claude_integration_installed', return_value=True), \
+             patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
+             patch.object(server.dictation, '_gateway', None), \
+             patch.object(server.dictation, 'speak') as speak, \
+             contextlib.redirect_stdout(io.StringIO()):
+            server.serve(4317, set(), state_dir=directory)
+            self.assertIsNone(server.dictation._gateway)
+            config = Path(directory) / 'config.json'
+            config.write_text(json.dumps({'voice_gateway': gateway})); config.chmod(0o600)
+            server.serve(4317, set(), state_dir=directory)
+            self.assertEqual(server.dictation._gateway['url'], gateway['url'])
+            self.assertEqual(server.dictation._gateway['model'], gateway['model'])
+            token = (Path(directory) / 'auth-token').read_text().strip()
+            payload = {'provider': 'gateway', 'text': 'Synthetic read-back only'}
+            encoded = json.dumps(payload).encode()
+            def request(auth=True, origin=None, body=encoded, content_type='application/json'):
+                handler = captured[-1].__new__(captured[-1])
+                handler.path = '/api/speech'
+                handler.headers = Message()
+                handler.headers['Host'] = 'localhost:4317'
+                handler.headers['Content-Type'] = content_type
+                handler.headers['Content-Length'] = str(len(body))
+                if auth:
+                    handler.headers['Authorization'] = 'Bearer ' + token
+                if origin is not None:
+                    handler.headers['Origin'] = origin
+                handler.connection = Mock()
+                handler.rfile = io.BytesIO(body)
+                replies = []
+                handler.reply = lambda status, data: replies.append((status, data))
+                handler.do_POST()
+                return replies[0]
+            self.assertEqual(request(auth=False)[0], 401)
+            self.assertEqual(request(origin='https://foreign.example')[0], 403)
+            self.assertEqual(request(content_type='text/plain')[0], 400)
+            self.assertEqual(request(body=b'x' * (server.dictation.SPEECH_MAX_BODY + 1))[0], 400)
+            speak.assert_not_called()
+            speak.return_value = {'provider': 'gateway', 'mime': 'audio/wav', 'audio_base64': 'fixture'}
+            self.assertEqual(request(origin='http://localhost:4317'), (200, speak.return_value))
+            speak.assert_called_once_with(payload)
+            speak.side_effect = server.dictation.Unavailable('Private provider failure')
+            status, data = request()
+            self.assertEqual(status, 503)
+            self.assertNotIn('Private provider failure', json.dumps(data))
+            config.unlink()
+            server.serve(4317, set(), state_dir=directory)
+            self.assertIsNone(server.dictation._gateway)
+
     def test_real_http(self):
         original = server.ThreadingHTTPServer
         original_serve = original.serve_forever
@@ -240,6 +305,7 @@ class OriginTests(unittest.TestCase):
                  patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server.secrets, 'token_urlsafe', return_value='t' * 43), \
+                 patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  patch.object(server.dictation, 'transcribe', side_effect=AssertionError('No audio')), \
                  contextlib.redirect_stdout(io.StringIO()) as output:

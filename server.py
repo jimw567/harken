@@ -13,6 +13,7 @@ import secrets
 import subprocess
 import sqlite3
 import stat
+import sys
 import threading
 import uuid
 import time
@@ -63,13 +64,16 @@ def validate_allowed_skills(values):
     return frozenset(values)
 
 
-def load_allowed_skills(directory):
-    """Optional owner-only config; startup fails closed on unsafe/invalid files."""
+CONFIG_ERROR = 'Invalid state-dir/config.json: use an owner-only JSON object with an allowed_skills list of at most 64 exact personal skill names (built-in commands/wildcards are forbidden) and an optional voice_gateway object (16 KiB maximum)'
+
+
+def read_config(directory):
+    """Optional owner-only config; None when absent. Startup fails closed on unsafe/invalid files."""
     path = Path(directory) / 'config.json'
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return frozenset()
+        return None
     except OSError:
         raise ValueError('Cannot read state-dir/config.json safely') from None
     try:
@@ -88,11 +92,32 @@ def load_allowed_skills(directory):
                 result[key] = value
             return result
         config = json.loads(data, object_pairs_hook=unique_keys)
-        if not isinstance(config, dict) or set(config) - {'allowed_skills'} or not isinstance(config.get('allowed_skills', []), list):
+        if not isinstance(config, dict) or set(config) - {'allowed_skills', 'voice_gateway'} or not isinstance(config.get('allowed_skills', []), list):
             raise ValueError('Expected allowed_skills list')
-        return validate_allowed_skills(config.get('allowed_skills', []))
+        return config
     except (ValueError, UnicodeError, OSError):
-        raise ValueError('Invalid state-dir/config.json: use an owner-only JSON object with an allowed_skills list of at most 64 exact personal skill names; built-in commands/wildcards are forbidden (16 KiB maximum)') from None
+        raise ValueError(CONFIG_ERROR) from None
+
+
+def load_allowed_skills(directory):
+    config = read_config(directory)
+    if config is None:
+        return frozenset()
+    try:
+        return validate_allowed_skills(config.get('allowed_skills', []))
+    except ValueError:
+        raise ValueError(CONFIG_ERROR) from None
+
+
+def load_voice_gateway(directory):
+    """The optional voice_gateway settings (URL, key, models) from state-dir/config.json, or None."""
+    config = read_config(directory)
+    if config is None or 'voice_gateway' not in config:
+        return None
+    try:
+        return config['voice_gateway'] if dictation.validate_gateway(config['voice_gateway']) else None
+    except ValueError as error:
+        raise ValueError('Invalid voice_gateway in state-dir/config.json: ' + str(error)) from None
 
 
 def skill_invocation(text, allowed_skills):
@@ -196,6 +221,21 @@ def run(*args):
     if result.returncode:
         raise RuntimeError('Herdr query failed')
     return json.loads(result.stdout)['result']
+
+
+def claude_integration_installed():
+    """True/False from `herdr integration status`; None when it cannot be determined."""
+    try:
+        result = subprocess.run(['herdr', 'integration', 'status'], capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    for line in result.stdout.splitlines():
+        name, _, state = line.partition(':')
+        if name.strip() == 'claude':
+            return not state.strip().startswith('not installed')
+    return None
 
 
 def discover():
@@ -1294,6 +1334,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     project_prs = connectors.ProjectPRs(connectors_config)
     journal = SubmissionJournal(state_dir)
     registry = thread_registry.ThreadRegistry(state_dir)
+    dictation.configure_gateway(load_voice_gateway(state_dir))
     def live_agents():
         discovered = discover()
         agents = journal.bind_discovered(discovered)
@@ -1319,6 +1360,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     token = None
     conversation_search = ConversationSearch(secrets.token_bytes(32))
     dictation_slot = threading.BoundedSemaphore(1)
+    speech_slot = threading.BoundedSemaphore(2)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass  # Never log URLs, tokens, or conversation data.
@@ -1391,6 +1433,24 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(400, {'error': 'Invalid dictation payload (10 MiB audio; vocabulary 1000 bytes / 80 words)'})
                 except (dictation.Unavailable, OSError):
                     return self.reply(503, {'error': 'Transcription unavailable; check host configuration or provider status. No automatic retry.'})
+            if self.path == '/api/speech':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= dictation.SPEECH_MAX_BODY or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+                        return self.reply(400, {'error': 'Bounded JSON body required'})
+                    self.connection.settimeout(15)
+                    payload = json.loads(self.rfile.read(length))
+                    if not speech_slot.acquire(blocking=False):
+                        return self.reply(429, {'error': 'Read-back is busy. No request queued.'})
+                    try:
+                        result = dictation.speak(payload)
+                    finally:
+                        speech_slot.release()
+                    return self.reply(200, result)
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Invalid speech payload (1500 characters)'})
+                except (dictation.Unavailable, OSError):
+                    return self.reply(503, {'error': 'Read-back unavailable; check host configuration or gateway status. No automatic retry.'})
             if self.path == '/api/attachments':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -1569,6 +1629,9 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         elif qr_module:
             terminal_qr(private_url, qr_module)
         print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + ' Coordinated control: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.', flush=True)
+        if claude_integration_installed() is False:
+            print('WARNING: the Herdr Claude integration is not installed, so Herdr reports no session IDs and Harken will list no threads. '
+                  'Run "herdr integration install claude", then restart or resume your Claude sessions.', file=sys.stderr, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -1586,7 +1649,7 @@ def main():
     access = parser.add_mutually_exclusive_group(required=True)
     access.add_argument('--allow-session', action='append', default=[], help='Exact Claude session UUID; repeat to allow more')
     access.add_argument('--discover', action='store_true', help='Authorize discovery and selected-thread reading for this user\'s live Herdr Claude sessions')
-    parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for the submission journal; optional config.json sets allowed_skills')
+    parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for credentials and the submission journal; optional config.json sets allowed_skills and voice_gateway')
     parser.add_argument('--connectors-config', help='Private 0600 JSON with Harken inbox and project mappings; reads externally landed PR snapshots only')
     parser.add_argument('--rotate-token', action='store_true', help='Explicitly replace the persistent bearer token on this startup; all clients must pair again')
     parser.add_argument('--show-token', action='store_true', help='Print the private fragment-token pairing URL explicitly; never use in shared logs')

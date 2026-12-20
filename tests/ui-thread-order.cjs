@@ -60,6 +60,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
  }
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
+   if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
    calls.push({command,args});
    if(command==='app_info')return{version:'0.4.0',protocol_version:1};
    if(command==='connect'){control.host=args.target;return{};}

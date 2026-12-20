@@ -106,10 +106,16 @@ settingsDialog.addEventListener('click', event => {
 });
 const desktop = Boolean(window.__TAURI__?.core?.invoke);
 const invoke = (command, args) => {
-  if (!['app_info', 'connect', 'disconnect', 'get_json', 'open_external'].includes(command) && (!compatibilityChecked || compatibilityError)) return Promise.reject(new Error(compatibilityError || 'Verify matching Harken versions first.'));
+  // The native_stt_* commands run entirely on this Mac and never touch the Harken server, so they
+  // are not gated on the server version check.
+  if (!['app_info', 'connect', 'disconnect', 'get_json', 'open_external', 'native_stt_status', 'native_stt_prepare', 'native_stt_start', 'native_stt_stop', 'native_stt_transcribe', 'native_stt_wav', 'native_stt_level', 'native_stt_devices', 'native_stt_set_device', 'native_stt_keep_warm', 'native_stt_discard', 'native_voices', 'native_speak', 'native_speak_stop'].includes(command) && (!compatibilityChecked || compatibilityError)) return Promise.reject(new Error(compatibilityError || 'Verify matching Harken versions first.'));
   return window.__TAURI__.core.invoke(command, args);
 };
 let desktopConnected = false, connectedTarget = '';
+let nativeProvider = null;
+// True when the macOS app can record from the Mac microphone itself, for any provider. It avoids the web
+// view's MediaRecorder, which starts seconds late and clips the beginning of what you say.
+let nativeRecorder = false;
 let connectionGeneration = 0;
 // Release identity of these bundled UI assets; checked against package metadata in tests.
 const UI_VERSION = '0.4.0', PROTOCOL_VERSION = 1;
@@ -2588,7 +2594,8 @@ function clearConnectionView() {
   updateAllowedSkills([]);
   $('about-server').textContent = 'Server: not connected';
   $('about-compatibility').textContent = '';
-  stopHandsfree(); stopSpeech(false); dictProviders = []; $('dict-provider').replaceChildren();
+  stopHandsfree(); stopSpeech(false); dictProviders = []; $('dict-provider').replaceChildren(); updateSpeechEngine();
+  if (nativeProvider) fillDictationProviders([], false); // on-device dictation needs no server
   for (const shot of screenshotDrafts.values()) URL.revokeObjectURL(shot.url);
   screenshotDrafts.clear(); attachmentsEnabled = false;
   threads = []; selected = null; previous = ''; connectionReady = false; statusReady.clear(); submissions.clear(); drafts.clear(); $('prompt').value = ''; composer();
@@ -2687,7 +2694,7 @@ captureAudio.addEventListener('play', () => {
   if (handsfree) stopHandsfree(); else { dictDeleted++; dictStop(); }
   stopSpeech(false);
 });
-let dictClip = null, dictRecorder = null, dictStream = null, dictPending = false, dictTimer = null, dictStarting = false, dictDeleted = 0, dictCancelled = false;
+let dictClip = null, dictRecorder = null, dictStream = null, dictPending = false, dictTimer = null, dictStarting = false, dictStopping = false, dictDeleted = 0, dictCancelled = false;
 const MAX_RECORDING_SECONDS = 30;
 let dictCaptureTicket = 0;
 // Only an explicitly enabled hands-free session may retain a granted stream.
@@ -2716,29 +2723,74 @@ function retainHandsfreeStream(stream, owner) {
   }, {once:true});
 }
 let dictProviders = [];
+// Hands-free listens continuously, so it is limited to local providers plus any provider the server explicitly
+// marks as allowed for it (the configured voice gateway). OpenAI and Deepgram stay manual-only.
+function handsfreeProvider(p) { return p?.local === true || p?.handsfree === true; }
 function dictProvider() { return dictProviders.find(p => p.id === $('dict-provider').value); }
+// A retained clip belongs to the recorder that made it: a Mac-recorded clip lives in the Rust process and
+// can go to the on-device model or (as WAV) to a server provider, but a browser clip cannot be handed to
+// the on-device model.
+function clipMatchesProvider() {
+  return !dictClip || !dictProvider()?.native || Boolean(dictClip.native);
+}
+function dropIncompatibleClip() {
+  if (clipMatchesProvider()) return false;
+  const wasNative = Boolean(dictClip.native);
+  dictDeleted++; dictAbort?.abort(); dictClip = null; clearCaptureReview(); $('dict-results').replaceChildren();
+  if (desktop && wasNative) void invoke('native_stt_discard').catch(() => {});
+  $('dict-status').textContent = 'Provider changed: the previous recording was discarded because it cannot be sent to this provider. Record again.';
+  return true;
+}
 function dictState() {
   const local = dictProvider()?.local === true;
+  const onDevice = dictProvider()?.native === true;
   const hasCost = dictProvider()?.has_cost !== false;
   $('dict-transcribe').textContent = hasCost ? 'Transcribe (1 paid call)' : 'Transcribe (1 local run)';
   $('dict-compare').textContent = hasCost ? 'Compare hints off/on (2 paid calls)' : 'Compare hints off/on (2 local runs)';
-  $('dict-consent-label').textContent = local ? 'For this tab, allow recordings and optional vocabulary to the Harken server host / VDI for local processing. Stop transcribes once and appends to the original draft, never Send.' : 'For this selected cloud provider, allow audio and optional vocabulary upload. Stop (including the 30-second limit) makes one billed transcription call and appends to the original draft, never Send.';
-  $('dict-privacy').textContent = local ? 'Local CPU processing: no service charge, no cloud audio upload. Audio travels to the Harken server host / VDI through your localhost connection.' : 'Cloud processing: provider pricing and retention policies apply. Stop or the 30-second limit makes one billed request after consent.';
+  $('dict-consent-label').textContent = onDevice ? 'Audio is recorded and transcribed on this Mac only. It is never sent anywhere and never saved to disk. Stop transcribes once and appends to the original draft, never Send.' : local ? 'For this tab, allow recordings and optional vocabulary to the Harken server host / VDI for local processing. Stop transcribes once and appends to the original draft, never Send.' : 'For this selected cloud provider, allow audio and optional vocabulary upload. Stop (including the 30-second limit) makes one billed transcription call and appends to the original draft, never Send.';
+  $('dict-privacy').textContent = onDevice ? 'On-device processing: Mac microphone and a local Whisper model. Audio never goes to a server or the cloud, and there is no service charge. The text is added to the selected thread\'s draft, so a thread must be selected.' : local ? 'Local CPU processing: no service charge, no cloud audio upload. Audio travels to the Harken server host / VDI through your localhost connection.' : 'Cloud processing: provider pricing and retention policies apply. Stop or the 30-second limit makes one billed request after consent.';
   // Cancellation stays available during startup/transcription and while the
   // hands-free loop is between recordings. Never disable the only visible Stop.
   const blocked = voiceCaptureBlock();
-  $('dict-record').disabled = Boolean(blocked || voiceCuePending) && !handsfree && !dictStarting && !dictPending && !dictRecorder;
+  $('dict-record').disabled = Boolean(blocked || voiceCuePending) && !handsfree && !dictStarting && !dictStopping && !dictPending && !dictRecorder;
   const recording = Boolean(dictRecorder);
-  const cancellable = handsfree || dictStarting || dictPending;
-  const label = dictCancelled && (dictStarting || dictPending) ? 'Voice stopped; finishing cancellation' : handsfree ? 'Stop hands-free' : dictStarting ? 'Cancel microphone startup' : dictPending ? 'Cancel transcription' : recording ? 'Stop recording and transcribe' : 'Start dictation';
+  const cancellable = handsfree || dictStarting || dictStopping || dictPending;
+  const label = dictCancelled && (dictStarting || dictStopping || dictPending) ? 'Voice stopped; finishing cancellation' : handsfree ? 'Stop hands-free' : dictStarting ? 'Cancel microphone startup' : dictStopping || dictPending ? 'Cancel transcription' : recording ? 'Stop recording and transcribe' : 'Start dictation';
   dictMic.setAttribute('aria-label', label);
   dictMic.title = (blocked && !cancellable && !recording ? blocked : label) + ' (Ctrl/Cmd+Shift+D)' + (recording ? '; Escape discards' : '');
-  dictMic.setAttribute('aria-busy', String(dictStarting || dictPending));
+  dictMic.setAttribute('aria-busy', String(dictStarting || dictStopping || dictPending));
   dictMic.classList.toggle('recording', recording);
   dictMic.innerHTML = cancellable || recording ? '<span class="dict-stop" aria-hidden="true"></span>' : dictMicGlyph;
-  for (const id of ['dict-transcribe', 'dict-compare']) $(id).disabled = dictPending || !dictClip || Boolean(dictRecorder) || !$('dict-provider').value;
-  $('dict-provider').disabled = dictPending || dictStarting || Boolean(dictRecorder);
+  for (const id of ['dict-transcribe', 'dict-compare']) $(id).disabled = dictPending || !dictClip || Boolean(dictRecorder) || !$('dict-provider').value || !clipMatchesProvider();
+  $('dict-provider').disabled = dictPending || dictStarting || dictStopping || Boolean(dictRecorder);
   $('dict-delete').disabled = false;
+}
+// Hands-free pause detection, fed one microphone level (RMS, 0..1) every ~50 ms by either recorder.
+function vadStep(rms, native = false) {
+  const now = Date.now();
+  const elapsed = Math.min(150, Math.max(0, now - vadSampleAt)); vadSampleAt = now;
+  let threshold, speech;
+  if (native) {
+    // Laptop microphones sit at a steady room-noise level (RMS ~0.01-0.02) that the browser path's fixed floor
+    // read as speech forever, so a pause was never found. Track the noise floor as a lower envelope (falls
+    // fast, rises slowly) and call it speech only when the level stays well above that floor for two readings.
+    if (vadFrames++ === 0) vadNoise = Math.min(0.02, rms); // the first reading may already be speech: never seed the floor above room-noise level
+    vadNoise = rms < vadNoise ? vadNoise * 0.9 + rms * 0.1 : Math.min(0.02, vadNoise * 1.002);
+    threshold = Math.max(0.012, Math.min(0.06, vadNoise * 3));
+    vadHot = rms > threshold ? vadHot + 1 : 0;
+    speech = vadHot >= 2;
+    if (speech) { vadVoice += elapsed; vadLast = now; }
+  } else {
+    threshold = Math.max(0.008, Math.min(0.025, vadNoise * 2));
+    speech = rms > threshold;
+    if (speech) { vadVoice += elapsed; vadLast = now; }
+    else if (rms < threshold * 0.7) vadNoise = vadNoise * 0.98 + rms * 0.02;
+  }
+  const heard = vadVoice >= 100;
+  voiceState(speech ? 'Hearing speech' : heard ? 'Waiting for pause / ' + Math.min(1.2, (now - vadLast) / 1000).toFixed(1) + 's' : voiceReadyLabel());
+  recordingProgress.title = (speech ? 'Hearing speech' : heard ? 'Waiting for pause' : 'Listening') + ' (level ' + rms.toFixed(3) + ', speech threshold ' + threshold.toFixed(3) + ')';
+  if (heard && now - vadLast >= 1200) dictStop();
+  if (selected !== voiceThread) stopHandsfree();
 }
 function dictStop() {
   stopInputMeter();
@@ -2750,23 +2802,91 @@ function dictStop() {
   pauseOrReleaseDictStream(stream);
   clearInterval(dictTimer);
 }
-$('dict-provider').onchange = () => { if (handsfree) stopHandsfree(); else cancelVoiceCue(); dictState(); };
+$('dict-provider').onchange = () => { if (handsfree) stopHandsfree(); else cancelVoiceCue(); dropIncompatibleClip(); dictState(); };
 $('dict-delete').onclick = () => {
   if (handsfree) stopHandsfree(); else cancelVoiceCue();
   dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null; clearCaptureReview(); $('dict-results').replaceChildren();
+  if (desktop) void invoke('native_stt_discard').catch(() => {});
   $('dict-status').textContent = 'Audio and results deleted from this tab.'; dictState();
 };
 $('dict-record').onclick = () => {
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
-  if (dictPending || dictStarting) {
+  if (dictPending || dictStarting || dictStopping) {
     dictCancelled = true;
     dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null; dictState();
     $('dict-status').textContent = 'Voice capture/transcription canceled. Draft preserved.'; return;
   }
   return startDictation();
 };
+// On-device dictation (macOS app): the Rust side records from the Mac microphone and runs a local
+// Whisper model. The webview never touches the microphone, so no audio leaves this Mac.
+async function startNativeDictation() {
+  dictCancelled = false; dictStarting = true; dictState();
+  const revision = dictDeleted;
+  try {
+    captureAudio.pause();
+    await invoke('native_stt_discard');
+    $('dict-status').textContent = 'Starting microphone...';
+    await invoke('native_stt_start');
+    if (revision !== dictDeleted) { await invoke('native_stt_discard'); return; }
+    dictClip = null; clearCaptureReview(); $('dict-results').replaceChildren();
+    const started = Date.now();
+    const finish = async () => {
+      stopInputMeter(); clearInterval(dictTimer); dictRecorder = null;
+      // Stay busy until the Rust recorder has handed over this clip: a second Start in this window would discard or
+      // overwrite it, and this continuation could then transcribe the new (or deleted) capture.
+      dictStopping = true; dictState();
+      try {
+        if (revision !== dictDeleted) { await invoke('native_stt_discard'); return; }
+        const info = await invoke('native_stt_stop');
+        if (revision !== dictDeleted) { await invoke('native_stt_discard'); return; }
+        if (handsfree && vadVoice < 100) { await invoke('native_stt_discard'); dictClip = null; setTimeout(() => resumeHandsfree(voiceEpoch), 0); return; }
+        if (!(info.seconds > 0.3)) { $('dict-status').textContent = 'Recording empty; record again.'; return; }
+        dictClip = {native: true, type: 'native', size: 0};
+        captureDetails.textContent = JSON.stringify({source: 'Mac microphone (native recorder)', seconds: Math.round(info.seconds * 10) / 10, input_rate: info.input_rate, device: info.device, peak_level: Math.round(info.peak * 1000) / 1000}, null, 2);
+        $('dict-status').textContent = dictProvider()?.native ? 'Recorded on this Mac. Transcribing on-device...' : 'Recorded on this Mac. Sending to the Harken server...';
+        dictState();
+        void dictTranscribe(false, true);
+      } catch (error) {
+        const message = String(error.message || error || 'Recording failed.');
+        if (handsfree && revision === dictDeleted) { stopHandsfree(); voiceState('Hands-free stopped'); voiceResult('Hands-free OFF: ' + message); }
+        $('dict-status').textContent = message;
+      }
+      finally { dictStopping = false; dictState(); flushDeferredResume(); }
+    };
+    const recorder = {state: 'recording', stop() { if (recorder.state === 'recording') { recorder.state = 'inactive'; void finish(); } }};
+    dictRecorder = recorder;
+    recordingClock.textContent = '0:00'; recordingProgress.hidden = false;
+    document.querySelector('.composer').classList.add('is-recording');
+    $('dict-status').textContent = 'Microphone recording / 0s';
+    let polling = false;
+    dictTimer = setInterval(async () => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      recordingClock.textContent = '' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+      $('dict-status').textContent = 'Microphone recording / ' + seconds + 's (' + MAX_RECORDING_SECONDS + 's limit)';
+      if (seconds >= MAX_RECORDING_SECONDS) dictStop();
+      // Hands-free: the Rust recorder reports the live input level so pauses can end the phrase.
+      if (handsfree && voiceCaptureBlock()) { syncVoiceCapture(false); return; }
+      if (handsfree && !polling) {
+        polling = true;
+        try {
+          const rms = Number(await invoke('native_stt_level')) || 0;
+          if (handsfree && dictRecorder === recorder && revision === dictDeleted) vadStep(rms, true);
+        } catch { /* a missed level reading just counts as no new speech */ }
+        finally { polling = false; }
+      }
+    }, 50);
+  } catch (error) {
+    dictRecorder = null; stopInputMeter();
+    const message = String(error.message || error || 'Microphone unavailable.');
+    // Hands-free with no recorder would sit "listening" and miss everything: end it (and release the warm microphone)
+    // when this session's own startup failed, and say why. A start the user already cancelled is not a failure.
+    if (handsfree && revision === dictDeleted) { stopHandsfree(); voiceState('Hands-free stopped'); voiceResult('Hands-free OFF: ' + message); }
+    $('dict-status').textContent = message;
+  } finally { dictStarting = false; dictState(); flushDeferredResume(); }
+}
 async function startDictation() {
-  if (dictPending || dictStarting || voiceCuePending) return;
+  if (dictPending || dictStarting || dictStopping || voiceCuePending) return;
   if (dictRecorder) { dictStop(); return; }
   const blocked = voiceCaptureBlock();
   if (blocked) { $('dict-status').textContent = blocked; if (handsfree) voiceState(blocked); return; }
@@ -2778,6 +2898,7 @@ async function startDictation() {
   }
   if (!selected || $('prompt').disabled) { $('dict-status').textContent = 'Select an editable thread draft before recording.'; return; }
   dictTarget = selected;
+  if (dictProvider()?.native || nativeRecorder) return startNativeDictation();
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     $('dict-status').textContent = 'Recording unavailable: this browser/WebView needs a secure context, MediaRecorder and getUserMedia. Check microphone permissions or use a supported localhost browser.'; return;
   }
@@ -2863,19 +2984,7 @@ async function startDictation() {
         audioAnalyser.getByteTimeDomainData(audioSamples);
         const rms = Math.sqrt(audioSamples.reduce((sum, sample) => sum + ((sample - 128) / 128) ** 2, 0) / audioSamples.length);
         recordingMeter.value = Math.min(1, rms * 5);
-        if (handsfree) {
-          const now = Date.now();
-          const elapsed = Math.min(150, Math.max(0, now - vadSampleAt)); vadSampleAt = now;
-          const threshold = Math.max(0.008, Math.min(0.025, vadNoise * 2));
-          const speech = rms > threshold;
-          if (speech) { vadVoice += elapsed; vadLast = now; }
-          else if (rms < threshold * 0.7) vadNoise = vadNoise * 0.98 + rms * 0.02;
-          const heard = vadVoice >= 100;
-          voiceState(speech ? 'Hearing speech' : heard ? 'Waiting for pause / ' + Math.min(1.2, (now - vadLast) / 1000).toFixed(1) + 's' : voiceReadyLabel());
-          recordingProgress.title = speech ? 'Hearing speech' : heard ? 'Waiting for pause' : 'Listening';
-          if (heard && now - vadLast >= 1200) dictStop();
-          if (selected !== voiceThread) stopHandsfree();
-        }
+        if (handsfree) vadStep(rms);
       }
       $('dict-status').textContent = 'Microphone recording / ' + seconds + 's (' + MAX_RECORDING_SECONDS + 's limit)';
       if (seconds >= MAX_RECORDING_SECONDS) dictStop();
@@ -2889,7 +2998,7 @@ async function startDictation() {
 // Settings may close without ending capture. Escape discards, never transcribes.
 window.addEventListener('keydown', event => {
   if (event.isComposing) return;
-  if (event.key === 'Escape' && (dictStarting || dictRecorder || dictPending)) {
+  if (event.key === 'Escape' && (dictStarting || dictStopping || dictRecorder || dictPending)) {
     event.preventDefault(); event.stopImmediatePropagation(); $('dict-delete').click();
     $('dict-status').textContent = 'Recording discarded. Nothing transcribed or sent.'; return;
   }
@@ -2901,6 +3010,7 @@ window.addEventListener('keydown', event => {
 window.addEventListener('pagehide', () => { dictDeleted++; dictStop(); dictClip = null; });
 async function dictTranscribe(compare, autoAppend = false) {
   if (dictPending || !dictClip || dictRecorder) return;
+  if (!clipMatchesProvider()) { dropIncompatibleClip(); dictState(); return; }
   const clip = dictClip, provider = $('dict-provider').value, vocabulary = $('dict-vocab').value;
   const revision = dictDeleted, target = dictTarget, loopEpoch = voiceEpoch, loopCapture = handsfree;
   if (new TextEncoder().encode(vocabulary).length > 1000 || vocabulary.trim().split(/\s+/).filter(Boolean).length > 80) {
@@ -2921,17 +3031,26 @@ async function dictTranscribe(compare, autoAppend = false) {
   showProgress();
   const progressTimer = setInterval(showProgress, 1000);
   try {
-    const bytes = new Uint8Array(await clip.arrayBuffer()); let binary = '';
-    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    const audio_base64 = btoa(binary);
+    let audio_base64 = '', mime = clip.type;
+    const onDevice = dictProvider()?.native === true;
+    if (clip.native && !onDevice) {
+      // Recorded natively but transcribed by a server provider: hand the Rust-held audio over as 16 kHz WAV.
+      const wav = await invoke('native_stt_wav');
+      audio_base64 = wav.audio_base64; mime = wav.mime;
+    } else if (!clip.native) {
+      const bytes = new Uint8Array(await clip.arrayBuffer()); let binary = '';
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      audio_base64 = btoa(binary);
+    }
     for (const context of contexts) {
       comparisonPass = contexts.indexOf(context) + 1; showProgress();
       // Delete/Stop invalidates late native replies; IPC cannot cancel a POST
       // already processing. Never start a comparison's second call after discard.
       if (revision !== dictDeleted || controller.signal.aborted) return;
-      const payload = {provider, audio_base64, mime:clip.type, vocabulary:context ? vocabulary : '', context};
+      const payload = {provider, audio_base64, mime, vocabulary:context ? vocabulary : '', context};
       let result;
-      if (desktop) result = await invoke('dictation_transcribe', {payload});
+      if (clip.native && onDevice) result = await invoke('native_stt_transcribe', {vocabulary: context ? vocabulary : ''});
+      else if (desktop) result = await invoke('dictation_transcribe', {payload});
       else {
         const response = await mutationFetch('/api/dictation', {method:'POST', signal:controller.signal, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload)});
         result = await response.json();
@@ -2971,22 +3090,68 @@ async function dictTranscribe(compare, autoAppend = false) {
 }
 $('dict-transcribe').onclick = () => dictTranscribe(false);
 $('dict-compare').onclick = () => dictTranscribe(true);
-function loadDictationProviders() {
-  const generation = connectionGeneration;
-  return api('/api/dictation/providers').then(data => {
-    if (generation !== connectionGeneration) return;
-    $('dict-provider').replaceChildren();
-    dictProviders = Array.isArray(data.providers) ? data.providers : [];
-    for (const p of dictProviders) {
-      const option = document.createElement('option'); option.value = p.id;
-      option.textContent = p.id + ' / ' + p.model + (p.local ? ' / no service charge' : ' / paid') + (p.configured ? '' : ' (host setup missing)'); option.disabled = !p.configured;
-      $('dict-provider').append(option);
-    }
-    const configured = dictProviders.find(p => p.configured && p.local) || dictProviders.find(p => p.configured);
-    $('dict-provider').value = configured?.id || ''; dictState();
-  }).catch(() => { $('dict-status').textContent = 'Dictation provider configuration unavailable; check Harken server authentication.'; });
+// Microphone picker (macOS app). Automatic follows the system's default input. A Bluetooth headset microphone
+// (AirPods) needs a few seconds to come up the first time; hands-free keeps it open so only that first start waits.
+async function loadMicDevices() {
+  const select = $('mic-device'), label = $('mic-device-label');
+  if (!select || !desktop || !nativeRecorder) { if (label) label.hidden = true; return; }
+  try {
+    const info = await invoke('native_stt_devices');
+    let saved = ''; try { saved = localStorage.getItem('harken.micDevice') || ''; } catch {}
+    select.replaceChildren();
+    const auto = document.createElement('option'); auto.value = '';
+    auto.textContent = 'System default (' + (info.default || 'none') + ')';
+    select.append(auto);
+    for (const name of info.devices || []) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
+    const wanted = saved && (info.devices || []).includes(saved) ? saved : '';
+    select.value = wanted;
+    if ((info.selected || '') !== wanted) await invoke('native_stt_set_device', {name: wanted || null});
+    label.hidden = false;
+    const hint = $('mic-hint'); hint.hidden = !(info.default_is_bluetooth && !wanted);
+    hint.textContent = hint.hidden ? '' : ' Bluetooth microphone: the first recording can take a few seconds to start; hands-free keeps it open. Choose another microphone for a quicker start.';
+  } catch { label.hidden = true; }
 }
-if (!desktop) void loadDictationProviders();
+async function loadNativeProvider() {
+  nativeProvider = null; nativeRecorder = false;
+  if (!desktop) return;
+  void loadNativeVoices(); // system voices (Enhanced/Premium included); listing is slow, so never awaited here
+  try {
+    const status = await invoke('native_stt_status');
+    // Open the microphone ahead of time (paused, not capturing) so pressing record starts instantly.
+    nativeRecorder = status.recorder === true;
+    if (nativeRecorder) { void loadMicDevices(); void invoke('native_stt_prepare').catch(() => {}); } // listing inputs takes seconds: never hold up the provider list
+    nativeProvider = {id: 'mac', configured: Boolean(status.available), model: status.model || 'Whisper / model missing', vocabulary: true, local: true, native: true, has_cost: false, notice: status.reason || '', models_dir: status.models_dir || ''};
+  } catch { nativeProvider = null; nativeRecorder = false; }
+}
+function fillDictationProviders(serverProviders, serverFailed) {
+  $('dict-provider').replaceChildren();
+  dictProviders = [...(nativeProvider ? [nativeProvider] : []), ...serverProviders];
+  for (const p of dictProviders) {
+    const option = document.createElement('option'); option.value = p.id;
+    option.textContent = p.native ? 'mac (on-device) / ' + p.model + (p.configured ? ' / nothing leaves this Mac' : ' (add a Whisper model)')
+      : (p.name || p.id) + ' / ' + p.model + (p.local ? ' / no service charge' : ' / paid') + (p.configured ? '' : ' (host setup missing)');
+    option.disabled = !p.configured;
+    $('dict-provider').append(option);
+  }
+  const configured = dictProviders.find(p => p.configured && p.native) || dictProviders.find(p => p.configured && p.local) || dictProviders.find(p => p.configured);
+  updateSpeechEngine();
+  $('dict-provider').value = configured?.id || ''; const dropped = dropIncompatibleClip(); dictState();
+  if (dropped) return;
+  if (nativeProvider && !nativeProvider.configured) $('dict-status').textContent = nativeProvider.notice + (nativeProvider.models_dir ? ' Directory: ' + nativeProvider.models_dir : '');
+  else if (serverFailed && !configured) $('dict-status').textContent = 'Dictation provider configuration unavailable; check Harken server authentication.';
+}
+async function loadDictationProviders() {
+  const generation = connectionGeneration;
+  await loadNativeProvider();
+  let serverProviders = [], failed = false;
+  try {
+    const data = await api('/api/dictation/providers');
+    if (generation !== connectionGeneration) return;
+    serverProviders = Array.isArray(data.providers) ? data.providers : [];
+  } catch { failed = true; }
+  fillDictationProviders(serverProviders, failed);
+}
+void loadDictationProviders();
 // Opt-in voice loop shared by browser and native WebView. Every async continuation is bound to an epoch/thread.
 let handsfree = false, voiceEpoch = 0, voiceThread = null, speechEpoch = 0, speaking = false;
 let voiceTurn = null, voiceNeedsReady = false, voiceCueCancel = null, voiceCueUtterance = null, voiceCuePending = false, voiceCueKind = null, voiceCueGeneration = 0;
@@ -3049,7 +3214,13 @@ function voiceCaptureBlock() {
   return null;
 }
 function pauseVoiceCapture() {
-  if (dictRecorder || dictStarting) { dictCaptureTicket++; dictStop(); }
+  if (dictRecorder || dictStarting) {
+    dictCaptureTicket++;
+    // Native finalization uses the deletion revision, not the browser ticket.
+    // A CLI-work/readback pause must discard that capture rather than transcribe it.
+    if (nativeRecorder) dictDeleted++;
+    dictStop();
+  }
 }
 function cancelVoiceCue() {
   if (handsfree && voiceCuePending) voiceNeedsReady=true;
@@ -3058,12 +3229,6 @@ function cancelVoiceCue() {
 }
 function voiceCueWords(kind) {
   return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening'}[kind];
-}
-function localReadbackVoice() {
-  try {
-    const voices=window.speechSynthesis?.getVoices().filter(voice=>voice.localService===true)||[];
-    return voices.find(voice=>voice.voiceURI===readbackVoiceUri)||voices.find(voice=>/^en\b/i.test(voice.lang))||voices[0];
-  } catch { return undefined; }
 }
 function reportVoiceCueFailure(message) {
   const existing=voiceFeedback.hidden?'':voiceFeedback.textContent;
@@ -3081,8 +3246,11 @@ function playVoiceReadyCue(valid = () => true, kind = 'prompt') {
       if(voiceCueCancel===cancel)voiceCueCancel=null;
       if(voiceCueUtterance===utterance && utterance){
         voiceCueUtterance=null;
-        utterance.onstart=null;utterance.onend=null;utterance.onerror=null;
-        if(!ok){try{window.speechSynthesis.cancel();}catch{}}
+        if(utterance.native){if(!ok)void invoke('native_speak_stop').catch(()=>{});}
+        else{
+          utterance.onstart=null;utterance.onend=null;utterance.onerror=null;
+          if(!ok){try{window.speechSynthesis.cancel();}catch{}}
+        }
       }
       if(message&&valid())reportVoiceCueFailure(message);
       resolve(ok);
@@ -3094,7 +3262,18 @@ function playVoiceReadyCue(valid = () => true, kind = 'prompt') {
       : ['discard','stopped'].includes(kind)
         ? voiceCueWords(kind) + '. Spoken confirmation unavailable or blocked; check device volume/output and local speech voices.'
         : 'Spoken readiness unavailable or blocked. Watch the voice-ready indicator; check device volume/output and local speech voices.';
-    const voice=localReadbackVoice();
+    const choice=localVoiceChoice();
+    if(choice?.native){
+      utterance={native:true};voiceCueUtterance=utterance;
+      timer=setTimeout(()=>finish(false,failureMessage),11000);
+      void invoke('native_speak',{voice:choice.name,text:voiceCueWords(kind)}).then(result=>{
+        if(settled)return;
+        if(result?.ok===false||result?.stopped){finish(false,failureMessage);return;}
+        finish(valid());
+      },()=>finish(false,failureMessage));
+      return;
+    }
+    const voice=choice?.voice;
     if(!voice||!window.SpeechSynthesisUtterance){finish(false,failureMessage);return;}
     try{
       utterance=new SpeechSynthesisUtterance(voiceCueWords(kind));
@@ -3150,12 +3329,18 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
-let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0;
+let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0, vadFrames = 0, vadHot = 0;
 const voiceControls = document.createElement('div'); voiceControls.className = 'dictation-controls';
-voiceControls.innerHTML = '<button id="handsfree" type="button" aria-pressed="false">Start hands-free (local only)</button><button id="speech-stop" type="button">Stop readback</button><label><input id="auto-read" type="checkbox"> Auto-read new responses (this page, local voice)</label><span id="voice-state" role="status">Stopped</span>';
+voiceControls.innerHTML = '<button id="handsfree" type="button" aria-pressed="false">Start hands-free</button><button id="speech-stop" type="button">Stop readback</button><label><input id="auto-read" type="checkbox"> Auto-read new responses (this page, local voice)</label><label id="mic-device-label" hidden>Microphone <select id="mic-device"></select><small id="mic-hint" hidden></small></label><label>Read-back voice <select id="speech-engine"><option value="local">This device (local voice)</option><option value="gateway" disabled>Voice gateway (cloud: reply text is sent)</option></select></label><label id="speech-voice-label">Voice <select id="speech-voice"></select></label><button id="voice-sample" type="button">Play sample</button><span id="voice-state" role="status">Stopped</span>';
 dictationPanel.append(voiceControls);
 dictMic.after($('handsfree'));
 $('handsfree').after($('speech-stop'));
+$('mic-device').onchange = async () => {
+  const name = $('mic-device').value;
+  try { await invoke('native_stt_set_device', {name: name || null}); try { localStorage.setItem('harken.micDevice', name); } catch {} $('dict-status').textContent = name ? 'Microphone set to ' + name + '.' : 'Microphone set to automatic.'; }
+  catch (error) { $('dict-status').textContent = String(error.message || error || 'Cannot change the microphone.'); }
+};
+dictationPanel.addEventListener('toggle', () => { if (dictationPanel.open && !dictRecorder) void loadMicDevices(); if (dictationPanel.open && !speaking && !sampling) void loadNativeVoices(); });
 const readSnapshots = new Map(), readSpoken = new Map();
 const voiceReadiness = document.createElement('div'); voiceReadiness.id='voice-readiness'; voiceReadiness.hidden=true;
 voiceReadiness.setAttribute('role','status'); document.querySelector('.composer').before(voiceReadiness);
@@ -3200,10 +3385,11 @@ function voiceState(text) {
   $('voice-state').textContent = text;
   if (handsfree) { voiceReadiness.textContent=text; voiceReadiness.hidden=false; }
   else voiceReadiness.hidden=true;
-  $('handsfree').setAttribute('aria-label', handsfree ? 'Stop listening' : 'Start hands-free (local only)');
+  $('handsfree').setAttribute('aria-label', handsfree ? 'Stop listening' : 'Start hands-free');
   $('handsfree').innerHTML = controlIcon('handsfree');
   $('handsfree').title = text + '. ' + (handsfree ? 'Hands-free ON: speak, pause, review draft, then say "over and out".' : 'Hands-free OFF: ordinary dictation does not execute voice commands.');
   $('speech-stop').hidden = !speaking;
+  updateSampleButton();
 }
 function readableText(node) {
   const copy = node.cloneNode(true);
@@ -3289,7 +3475,7 @@ function activateReadbackFromGesture() {
   // Use a real, bounded confirmation in the opt-in tap, not an empty/muted
   // utterance that can leave Safari's speech queue waiting indefinitely.
   const ios=/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
-  if (ios && !speaking) speakText('Read aloud enabled.');
+  if (ios && !speaking) speakLocal('Read aloud enabled.');
 }
 $('auto-read').onchange = () => {
   const enabled = $('auto-read').checked;
@@ -3308,13 +3494,44 @@ function stopSpeech(resume = true) {
     }
     automaticSpeech = null;
   }
+  stopGatewayAudio();
   speechEpoch++; speaking = false; $('speech-stop').hidden = true; window.speechSynthesis?.cancel();
+  if (nativeVoiceList.length) void invoke('native_speak_stop').catch(() => {});
   const epoch = voiceEpoch;
   if (resume) setTimeout(() => resumeHandsfree(epoch), 300); else voiceState(handsfree ? 'Draft ready' : 'Stopped');
 }
-function speakText(text, onComplete = null) {
-  const voice = localReadbackVoice();
-  if (voice) readbackVoiceUri = voice.voiceURI;
+// Native system voice (macOS app): Enhanced/Premium voices the web view cannot see, spoken by the system through the
+// native bridge. Mirrors speakLocal's flow; stopSpeech() stops it.
+function speakNative(text, choice, onComplete) {
+  readbackNeedsGesture = false;
+  stopSpeech(false);
+  const epoch = voiceEpoch, speech = ++speechEpoch, thread = selected;
+  if (handsfree) { dictDeleted++; dictAbort?.abort(); dictStop(); }
+  speaking = true; voiceState('Speaking');
+  const failed = reason => {
+    if (speech !== speechEpoch) return;
+    speaking = false; $('speech-stop').hidden = true;
+    voiceResult('System voice failed (' + String(reason).slice(0, 80) + '). Trying this device\'s basic voice.');
+    // Continue with a basic voice if there is one; otherwise keep hands-free listening instead of stranding it.
+    if (!speakLocal(text, onComplete, false) && handsfree && selected === thread && epoch === voiceEpoch) setTimeout(() => resumeHandsfree(epoch), 300);
+  };
+  invoke('native_speak', {voice: choice.name, text}).then(result => {
+    if (speech !== speechEpoch) return;
+    // The bridge resolves with {ok:false} when the system speech tool exits with an error; an intentional stop is not a failure.
+    if (result && result.ok === false && !result.stopped) { failed('speech tool error'); return; }
+    speaking = false; $('speech-stop').hidden = true;
+    const completedAutomatic = automaticSpeech;
+    onComplete?.(); automaticSpeech = null;
+    if (completedAutomatic?.id === thread && selected === thread && startPendingReadback(thread)) return;
+    if (selected === thread) setTimeout(() => resumeHandsfree(epoch), 300);
+  }, error => failed(error?.message || error));
+  return true;
+}
+function speakLocal(text, onComplete = null, allowNative = true) {
+  const choice = localVoiceChoice(allowNative);
+  if (choice) readbackVoiceUri = choice.id;
+  if (choice?.native && text) return speakNative(text, choice, onComplete);
+  const voice = choice?.voice;
   if (!voice || !text || !window.SpeechSynthesisUtterance) {
     const reason = !text ? 'This response has no readable prose (code and tool output are skipped).' : 'No local read-aloud voice is available. Enable or download a local voice in this device\'s speech settings, then tap Read aloud again.';
     readbackNeedsGesture=true;
@@ -3366,11 +3583,208 @@ function speakText(text, onComplete = null) {
   try { window.speechSynthesis.speak(utterance); return current(); }
   catch { fail('Browser blocked read-back. Tap Read aloud on a response to start playback.'); return false; }
 }
+// Gateway read-back (cloud): the server's voice gateway provider turns reply text into speech. Only the text of
+// responses that are read aloud is sent; the local voice stays the default and the fallback.
+let speechEnginePref = 'local', gatewayAudio = null;
+try { speechEnginePref = localStorage.getItem('harken.speechEngine') === 'gateway' ? 'gateway' : 'local'; } catch {}
+function speechProvider() { return dictProviders.find(p => p.speech === true && p.configured); }
+function speechEngine() { return speechEnginePref === 'gateway' && speechProvider() ? 'gateway' : 'local'; }
+function updateSpeechEngine() {
+  const select = $('speech-engine'); if (!select) return;
+  select.querySelector('option[value="gateway"]').disabled = !speechProvider();
+  select.value = speechEngine();
+  fillVoices();
+}
+// Voice picker: lists this device's voices for the local engine, or the voices the server host allows for the
+// gateway engine. The choice is remembered per engine on this device.
+let localVoicePref = null, gatewayVoicePref = null, sampling = false;
+try { localVoicePref = localStorage.getItem('harken.localVoice') || null; gatewayVoicePref = localStorage.getItem('harken.gatewayVoice') || null; } catch {}
+const SAMPLE_TEXT = 'Hello, this is a sample of this voice.';
+// The system lists voices alphabetically, which puts novelty voices ("Albert", "Bad News", "Bells") first and made
+// read-back sound unnatural. Rank them instead: downloaded Premium/Enhanced/Siri voices, then well-known natural
+// English voices, then the rest; novelty and robotic voices last.
+const NATURAL_VOICES = /^(ava|allison|samantha|zoe|evan|nathan|tom|susan|serena|daniel|karen|moira|tessa|kate|oliver|stephanie|isha|lee|matilda|jamie|aaron|nicky|noelle)\b/i;
+const NOVELTY_VOICES = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|fred|good news|hysterical|jester|junior|kathy|organ|princess|ralph|superstar|trinoids|whisper|wobble|zarvox)\b/i;
+function voiceScore(v) {
+  const name = v.name || '';
+  let score = /^en[-_](US|GB)\b/i.test(v.lang) ? 10 : /^en\b/i.test(v.lang) ? 6 : 0;
+  if (/premium/i.test(name)) score += 40; else if (/enhanced/i.test(name)) score += 30; else if (/siri/i.test(name)) score += 35;
+  if (NATURAL_VOICES.test(name)) score += 15;
+  if (NOVELTY_VOICES.test(name)) score -= 60;
+  return score;
+}
+// In the macOS app the system lists every installed voice (including Enhanced and Premium ones the web view hides), so
+// those are used when available; otherwise the web view's own local voices.
+let nativeVoiceList = [];
+async function loadNativeVoices() {
+  if (!desktop) return;
+  try {
+    const result = await invoke('native_voices');
+    nativeVoiceList = Array.isArray(result?.voices) ? result.voices.filter(v => typeof v?.name === 'string' && typeof v?.lang === 'string') : [];
+  } catch { nativeVoiceList = []; }
+  fillVoices();
+}
+function localVoices(allowNative = true) {
+  const entries = allowNative && nativeVoiceList.length
+    ? nativeVoiceList.map(v => ({id: 'native:' + v.name, name: v.name, lang: v.lang, native: true}))
+    : (window.speechSynthesis?.getVoices() || []).filter(v => v.localService === true).map(v => ({id: v.voiceURI, name: v.name, lang: v.lang, voice: v}));
+  return entries.map((v, i) => ({v, i, score: voiceScore(v)})).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.v);
+}
+function localVoiceChoice(allowNative = true) {
+  const voices = localVoices(allowNative);
+  return voices.find(v => v.id === localVoicePref) || voices.find(v => v.id === readbackVoiceUri) || voices[0];
+}
+function gatewayVoiceChoice() {
+  const provider = speechProvider(), voices = provider?.voices || [];
+  return voices.includes(gatewayVoicePref) ? gatewayVoicePref : (provider?.voice || voices[0] || null);
+}
+function fillVoices() {
+  const select = $('speech-voice'); if (!select) return;
+  const gateway = speechEngine() === 'gateway';
+  const choices = gateway ? (speechProvider()?.voices || []).map(v => ({value: v, label: v})) : localVoices().map(v => ({value: v.id, label: v.name + ' (' + v.lang + ')'}));
+  select.replaceChildren(...choices.map(c => { const option = document.createElement('option'); option.value = c.value; option.textContent = c.label; return option; }));
+  const current = gateway ? gatewayVoiceChoice() : localVoiceChoice()?.id;
+  if (current) select.value = current;
+  $('speech-voice-label').hidden = !choices.length;
+  updateSampleButton();
+}
+function updateSampleButton() {
+  const button = $('voice-sample'); if (!button) return;
+  const gateway = speechEngine() === 'gateway';
+  button.disabled = sampling || handsfree || !$('speech-voice').options.length;
+  button.textContent = sampling ? 'Playing sample...' : 'Play sample';
+  button.title = handsfree ? 'Stop hands-free first: the microphone would hear the sample.'
+    : gateway ? 'Play a short sample in the selected voice (one gateway call: the sample text is sent to the voice gateway).' : 'Play a short sample in the selected voice on this device.';
+}
+window.speechSynthesis?.addEventListener?.('voiceschanged', () => fillVoices());
+function stopGatewayAudio() {
+  if (!gatewayAudio) return;
+  const {audio, url, cancel} = gatewayAudio; gatewayAudio = null;
+  audio.pause(); URL.revokeObjectURL(url); cancel();
+}
+// The server accepts 1500 characters per request and returns a piece only once it is fully generated (about 2.5 s
+// for a sentence, 8 s for 1,200 characters). So the first piece is small, to start playing quickly, and later
+// pieces are large (they are fetched while the previous one plays). At most ~6000 characters are read.
+const SPEECH_FIRST = 250, SPEECH_NEXT = 1200;
+function speechChunks(text) {
+  const out = []; let rest = text.replace(/[ \t]+\n/g, '\n').trim();
+  while (rest && out.length < 6) {
+    const limit = out.length ? SPEECH_NEXT : SPEECH_FIRST, floor = Math.min(400, limit / 3);
+    if (rest.length <= limit) { out.push(rest); break; }
+    let cut = Math.max(rest.lastIndexOf('\n', limit), rest.lastIndexOf('. ', limit) + 1, rest.lastIndexOf('? ', limit) + 1, rest.lastIndexOf('! ', limit) + 1);
+    if (cut < floor) cut = rest.lastIndexOf(' ', limit);
+    if (cut < floor) cut = limit;
+    out.push(rest.slice(0, cut).trim()); rest = rest.slice(cut).trim();
+  }
+  return out.filter(Boolean);
+}
+async function fetchSpeech(text, voice = null) {
+  const payload = {provider: speechProvider().id, text, ...(voice ? {voice} : {})};
+  let result;
+  if (desktop) result = await invoke('speech_synthesize', {payload});
+  else {
+    const response = await mutationFetch('/api/speech', {method:'POST', headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload), signal:AbortSignal.timeout(70000)});
+    result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Read-back failed');
+  }
+  if (result?.mime !== 'audio/wav' || typeof result.audio_base64 !== 'string') throw new Error('Invalid read-back response');
+  return new Blob([Uint8Array.from(atob(result.audio_base64), c => c.charCodeAt(0))], {type:'audio/wav'});
+}
+function playGatewayAudio(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob), audio = new Audio(url);
+    const entry = {audio, url, cancel: resolve}; gatewayAudio = entry;
+    const release = () => { if (gatewayAudio === entry) { gatewayAudio = null; URL.revokeObjectURL(url); } };
+    audio.onended = () => { release(); resolve(); };
+    audio.onerror = () => { release(); reject(new Error('Audio playback failed')); };
+    audio.play().catch(error => { release(); reject(error); });
+  });
+}
+function speakGateway(text, onComplete) {
+  const chunks = speechChunks(text);
+  if (!chunks.length) { voiceState('Read-back unavailable (no text)'); return false; }
+  readbackNeedsGesture = false;
+  stopSpeech(false);
+  const epoch = voiceEpoch, speech = ++speechEpoch, thread = selected;
+  if (handsfree) { dictDeleted++; dictAbort?.abort(); dictStop(); }
+  const voice = gatewayVoiceChoice();
+  speaking = true; voiceState('Speaking (gateway voice)');
+  void (async () => {
+    let played = 0;
+    try {
+      let next = fetchSpeech(chunks[0], voice); next.catch(() => {});
+      for (let i = 0; i < chunks.length; i++) {
+        const blob = await next;
+        if (speech !== speechEpoch) return;
+        next = i + 1 < chunks.length ? fetchSpeech(chunks[i + 1], voice) : null; next?.catch(() => {});
+        await playGatewayAudio(blob);
+        if (speech !== speechEpoch) return;
+        played = i + 1;
+      }
+      speaking = false; $('speech-stop').hidden = true;
+      const completedAutomatic = automaticSpeech;
+      onComplete?.(); automaticSpeech = null;
+      if (completedAutomatic?.id === thread && selected === thread && startPendingReadback(thread)) return;
+      if (selected === thread) setTimeout(() => resumeHandsfree(epoch), 300);
+    } catch (error) {
+      if (speech !== speechEpoch) return;
+      speaking = false; $('speech-stop').hidden = true; stopGatewayAudio();
+      voiceResult('Gateway voice failed (' + String(error?.message || error).slice(0, 80) + '). Using the local voice for this response.');
+      // Continue with the local voice from the piece that failed; never re-read what was already spoken.
+      if (!speakLocal(chunks.slice(played).join(' ') || text, onComplete) && handsfree && selected === thread && epoch === voiceEpoch) {
+        // No local voice to continue with: read-back stopped the microphone, so resume the same hands-free loop
+        // instead of leaving it on with nothing capturing.
+        voiceResult('Gateway voice failed and this device has no local voice, so the response was not read. Still listening.');
+        setTimeout(() => resumeHandsfree(epoch), 300);
+      }
+    }
+  })();
+  return true;
+}
+$('speech-voice').onchange = () => {
+  const value = $('speech-voice').value;
+  if (speechEngine() === 'gateway') { gatewayVoicePref = value; try { localStorage.setItem('harken.gatewayVoice', value); } catch {} }
+  else { localVoicePref = value; readbackVoiceUri = value; try { localStorage.setItem('harken.localVoice', value); } catch {} }
+};
+$('voice-sample').onclick = async () => {
+  if (handsfree || sampling) return;
+  const gateway = speechEngine() === 'gateway';
+  stopSpeech(false);
+  const sample = ++speechEpoch;
+  sampling = true; updateSampleButton();
+  try {
+    if (gateway) {
+      const blob = await fetchSpeech(SAMPLE_TEXT, gatewayVoiceChoice());
+      if (sample === speechEpoch) await playGatewayAudio(blob);
+    } else {
+      const choice = localVoiceChoice();
+      if (choice?.native) await invoke('native_speak', {voice: choice.name, text: SAMPLE_TEXT});
+      else {
+        if (!choice?.voice || !window.SpeechSynthesisUtterance) throw new Error('no local voice');
+        await new Promise(resolve => {
+          const utterance = new SpeechSynthesisUtterance(SAMPLE_TEXT); utterance.voice = choice.voice;
+          utterance.onend = utterance.onerror = resolve;
+          activeUtterance = utterance; window.speechSynthesis.speak(utterance);
+        });
+        activeUtterance = null;
+      }
+    }
+  } catch (error) { voiceResult('Sample failed (' + String(error?.message || error).slice(0, 80) + ').'); }
+  finally { sampling = false; updateSampleButton(); }
+};
+function speakText(text, onComplete = null) { return speechEngine() === 'gateway' ? speakGateway(text, onComplete) : speakLocal(text, onComplete); }
 $('speech-stop').innerHTML = controlIcon('stop');
 $('speech-stop').setAttribute('aria-label', 'Stop readback'); $('speech-stop').title = 'Stop readback';
 voiceState('Stopped');
 $('speech-stop').onclick = () => stopSpeech();
+$('speech-engine').onchange = () => {
+  speechEnginePref = $('speech-engine').value === 'gateway' ? 'gateway' : 'local';
+  try { localStorage.setItem('harken.speechEngine', speechEnginePref); } catch {}
+  stopSpeech(false); updateSpeechEngine();
+  if (speechEngine() === 'gateway') voiceResult('Gateway voice ON: the text of responses read aloud is sent to the voice gateway configured on the Harken server. Code blocks and tool output are skipped.');
+};
 function stopHandsfree() {
+  if (handsfree && nativeRecorder) void invoke('native_stt_keep_warm', {on: false}).catch(() => {});
   dictCancelled = true;
   handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null;
   releaseHandsfreeWakeLock();
@@ -3386,13 +3800,22 @@ function stopHandsfree() {
   if ($('voice-state')) voiceState('Stopped');
   dictState();
 }
+// A restart that arrives while a capture is still starting or being finalized would be dropped, and nothing else
+// schedules another one. Remember it and run it once that finishes (resumeHandsfree re-checks everything).
+let deferredResume = null;
+function flushDeferredResume() {
+  if (deferredResume === null) return;
+  const epoch = deferredResume; deferredResume = null;
+  setTimeout(() => resumeHandsfree(epoch), 0);
+}
 function resumeHandsfree(epoch) {
   if (!handsfree || epoch !== voiceEpoch || speaking || selected !== voiceThread) return;
-  if (dictProvider()?.local !== true || !dictProvider()?.configured) { stopHandsfree(); return; }
-  if (dictPending || dictStarting || dictRecorder || voiceCuePending) return;
+  if (!handsfreeProvider(dictProvider()) || !dictProvider()?.configured) { stopHandsfree(); return; }
+  if (dictStarting || dictStopping) { deferredResume = epoch; return; }
+  if (dictPending || dictRecorder || voiceCuePending) return;
   const blocked = voiceCaptureBlock();
   if (blocked) { voiceNeedsReady=true; voiceState(blocked); return; }
-  const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); void startDictation(); };
+  const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0; void startDictation(); };
   if (voiceNeedsReady) {
     voiceNeedsReady=false; voiceCuePending=true;
     const generation=++voiceCueGeneration, target=selected, kind=voiceReadyKind();voiceCueKind=kind;
@@ -3403,8 +3826,10 @@ function resumeHandsfree(epoch) {
 }
 $('handsfree').onclick = () => {
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !selected || !dictProvider()?.configured || dictProvider()?.local !== true || !(window.AudioContext || window.webkitAudioContext) || dictPending || dictStarting || dictRecorder) {
-    voiceState('Hands-free requires an idle microphone, selected thread, configured LOCAL provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
+  // The macOS app listens with its native recorder; browsers need secure capture plus WebAudio for levels.
+  const canCapture = nativeRecorder || (window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
+  if (!canCapture || !selected || !dictProvider()?.configured || !handsfreeProvider(dictProvider()) || dictPending || dictStarting || dictStopping || dictRecorder) {
+    voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   cancelVoiceCue(); // A new opt-in cancels any finishing "Stopped listening" acknowledgment.
   handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false;
@@ -3413,9 +3838,18 @@ $('handsfree').onclick = () => {
   autoReadBeforeHandsfree = autoReadEnabled;
   setAutoRead(true);
   $('handsfree').setAttribute('aria-pressed', 'true'); $('handsfree').innerHTML = controlIcon('handsfree');
-  voiceResult('Hands-free ON. Speak your prompt, pause, review the draft, then say "over and out" separately.');
+  voiceResult('Hands-free ON. ' + (dictProvider().local ? '' : 'Cloud provider: every phrase you speak is sent to the ' + dictProvider().id + ' service until you stop. ') + 'Speak your prompt, pause, review the draft, then say "over and out" separately.');
   activateReadbackFromGesture();
-  resumeHandsfree(voiceEpoch);
+  const epoch = voiceEpoch;
+  if (nativeRecorder) {
+    // Keep the Mac microphone open between phrases (nothing is stored then) so every phrase starts at once,
+    // even on a Bluetooth headset whose first start takes seconds.
+    voiceState('Opening microphone...');
+    invoke('native_stt_keep_warm', {on: true}).then(() => resumeHandsfree(epoch), error => {
+      if (epoch !== voiceEpoch) return;
+      stopHandsfree(); voiceState(String(error?.message || error || 'Microphone unavailable.'));
+    });
+  } else resumeHandsfree(epoch);
 };
 function normalizeVoiceCommand(text) {
   // Ignore only case, horizontal spacing and trailing punctuation. No wake

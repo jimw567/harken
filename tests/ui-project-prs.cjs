@@ -43,6 +43,7 @@ async function scenario(browser, base, {native = false, width = 1280}) {
   }
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command, args) => {
+      if (command === 'native_stt_status' || command === 'native_voices') throw Error('Native dictation and voices are outside this fixture');
       if (command === 'app_info') return {version:'0.4.0', protocol_version:1};
       if (command === 'connect' || command === 'disconnect') return {};
       if (command === 'open_external') { opened.push(args.url); return; }

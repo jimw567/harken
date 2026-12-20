@@ -14,8 +14,10 @@ disconnect, page closure, and capture errors release the stream. A disconnected
 or revoked device stops the mode; restarting requires an explicit click.
 Ordinary one-shot dictation still releases its stream after each clip. Permission
 persistence remains browser-controlled; this does not bypass permission prompts.
-Cloud providers remain available for manual dictation only: a continuous loop could
-otherwise make repeated paid calls. Local audio still travels to the Harken server host.
+OpenAI and Deepgram remain manual-only. The optional gateway provider can be
+marked hands-free capable by the server; enabling it explicitly warns that every
+phrase goes to that service until stopped. On-device Mac transcription stays on
+the Mac; the local server provider sends audio only to the Harken server host.
 No transcript rewriting or additional model service is used.
 
 ### Screen keep-awake
@@ -125,8 +127,9 @@ clip is discarded rather than queued. A late browser permission grant is retaine
 muted only if the same hands-free session is still active; a canceled session's
 late grant is stopped without recording. Spoken readiness signals when listening
 can resume after work/readback, not merely that input transport was acknowledged.
-Announcements use the same local-only speech voices as response readback, with
-no downloaded assets, tones, or external TTS service. The microphone stays muted
+Announcements always use local speech: the selected installed macOS system
+voice in the desktop app, or an exposed local browser voice. They never use
+response readback's optional voice gateway, downloaded assets, or tones. The microphone stays muted
 until speech ends. Response readback takes priority and cancels an overlapping
 announcement. Stop, thread change, disconnect and Delete cancel owned speech and
 ignore late callbacks without restarting capture.
@@ -139,9 +142,11 @@ unverified by synthetic tests; three-second polling can delay CLI change detecti
 
 Assistant messages have Read aloud buttons. Code (including inline code) is omitted;
 tool logs and hidden thinking are not included. Stop readback cancels speech.
-Only browser voices explicitly marked localService are used, with no cloud fallback.
-If none are available, a visible composer notice explains how to enable/download
-a local device voice; remote-only voices are not silently used. Blocked playback
+Local response readback uses installed macOS system voices in the desktop app,
+or browser voices explicitly marked localService. The optional configured voice
+gateway is available only through an explicit Voice-settings choice, which warns
+that response text is sent to that service; local speech remains the default and
+fallback. Missing local voices get a visible notice, never silent cloud fallback. Blocked playback
 also shows a visible notice and waits for a direct Read aloud gesture rather
 than retrying every poll. That tap resumes a paused speech engine and retries
 without marking the failed attempt as spoken or suppressing it for two minutes.
@@ -197,3 +202,37 @@ with identity checks/cooldown and no native queue cancellation promise. Avoid
 concurrent terminal typing or other controllers. Matching 0.4.x UI/server/native
 components are required; the published 0.2.3 packages remain unchanged. No real microphone, provider or paid call is used by
 the synthetic browser tests.
+
+## Gateway read-back voice
+
+Read-back normally uses local voices only. When the server has the `gateway`
+provider configured, a "Read-back voice" selector appears in Voice settings with an
+"Voice gateway (cloud: reply text is sent)" choice. With it, the text of each response
+that is read aloud (code blocks and tool output are still skipped, and long replies
+stop after about 6000 characters; the first sentence or two is sent on its own so audio starts after about 2.5 to 4 seconds, and the rest is fetched while it plays) is sent to the voice gateway, which returns spoken
+audio that plays in the page. The choice is remembered on this device; the local voice
+stays the default, and if the gateway call or playback fails Harken says so and reads
+that response with the local voice instead. Each call is paid gateway usage.
+
+## Choosing the read-back voice
+
+Voice settings has a "Voice" picker next to "Read-back voice". With the local engine it lists this
+device's voices (in the macOS app, every voice the system has, including Enhanced and Premium ones, which the web view cannot see; see below); with the gateway engine it lists the voices the server host allows
+(`voice` and `voices` in `state-dir/config.json`, see `docs/dictation.md`). The choice is remembered per
+engine on this device. Local voices are ranked, not listed alphabetically: downloaded Premium, Enhanced and Siri
+voices first, then well-known natural voices such as Samantha, and novelty and robotic voices (Albert, Bad News,
+Zarvox and the like) last, so the default sounds natural. On macOS, more natural voices can be downloaded in System
+Settings > Accessibility > Spoken Content > System Voice > Manage Voices; they appear in the picker after the app is
+restarted. "Play sample" speaks a short test sentence in the selected voice; with the
+gateway engine that is one gateway call (the sample sentence is sent to the gateway), and it is disabled
+while hands-free is on because the microphone would hear it.
+
+### Enhanced and Premium voices on macOS
+
+The macOS app asks the system for its installed voices and speaks with the system `say` tool, so voices you download
+in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices (for example "Nathan (Enhanced)")
+appear in the picker, ranked first. The list is refreshed when you open Voice settings, so a voice downloaded while the
+app is running shows up without a restart. The reply text goes to `say` on standard input; it never leaves the Mac and
+is not written to disk. If the system voice fails, Harken falls back to the web view's basic voice. Other platforms
+have no native bridge: they use the web view's own list (Windows' WebView2 already lists the installed Windows
+voices).

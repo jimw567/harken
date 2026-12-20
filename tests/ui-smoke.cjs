@@ -206,6 +206,7 @@ const fixtures = [
     await desktopPage.addInitScript(({fixtures})=>{
       window.desktopCalls=[];
       window.__TAURI__={core:{invoke:async(command,args)=>{
+        if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
         window.desktopCalls.push({command,args});
         if(command==='app_info') return {version:'0.4.0',protocol_version:1};
         if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};

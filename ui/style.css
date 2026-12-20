@@ -163,6 +163,7 @@ aside .thread .thread-number,#thread-switcher-results .thread-number{flex:0 0 3c
 #settings-nav button:hover{background:var(--panel);color:var(--text)}#settings-nav button[aria-selected=true]{background:#343439;color:var(--text)}
 #settings-content{min-width:0;min-height:0;overflow-y:auto;padding:26px 32px;overflow-wrap:anywhere}
 #settings-content>#settings-section-title{font-size:20px;font-weight:550;margin:0 0 24px;color:var(--text)}
+#settings-panel-voice .dictation-controls>label{min-width:0;max-width:100%}#settings-panel-voice select{min-width:0;max-width:100%}#settings-panel-voice audio{max-width:100%}
 #settings-content [role=tabpanel][hidden]{display:none!important}#settings-content section>h3:first-child{margin-top:0}#settings-content p{font-size:12px;color:var(--muted);line-height:1.7}#settings-content pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}
 #settings-content button{border:1px solid var(--edge);border-radius:7px;background:var(--bg);color:var(--text);padding:8px 12px;font-size:12px;min-height:36px}
 #settings-content button[hidden]{display:none!important}#settings-content .settings-help{margin-top:20px;color:var(--muted);font-size:12px}#settings-content .settings-help summary{cursor:pointer}
