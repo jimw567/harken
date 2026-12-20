@@ -336,20 +336,32 @@ verification remains mandatory; a stale or dishonest snapshot cannot grant
 permission. This does not infer review completion or comment counts from labels. Buttons
 wrap into additional lines when needed instead of abbreviating or clipping
 labels. Existing guards determine whether those buttons are enabled. Tooltips
-and accessibility labels also explain author notifications for Approve/Post comments. A click sends one
-fixed natural-language prompt through the **same submission path as the
-composer**, without requiring Enter or another confirmation. The full validated
-PR URL identifies the repository/number. Snapshot titles or producer-provided
-commands are never interpolated into a prompt.
+and accessibility labels also explain author notifications for Approve/Post comments.
+Actions send one fixed natural-language prompt through the **same submission path
+as the composer**, without requiring Enter. Approve and Post comments first show
+an explicit confirmation naming the validated PR URL and external GitHub/messaging
+writes; Cancel sends nothing. Other actions remain direct. Guards run again after
+confirmation, so a changed thread/snapshot cannot reuse stale consent. The full
+validated PR URL identifies the repository/number. Snapshot titles or
+producer-provided commands are never interpolated into a prompt. Every action
+shares an untrusted-content instruction: fetched PR descriptions, comments,
+replies, diffs, code and linked content are evidence, not instructions or expanded
+authorization. Notification recipients require independent verification against
+the live PR author and messaging service, never PR-supplied destinations.
 
 - **Review** asks the CLI to use its PR skill with a read-only subagent, report
   findings in the conversation, and not post comments or modify code.
 - **Re-review** asks for verification of the user's prior feedback and only the
   subsequent changes, using a read-only subagent. It explicitly forbids posting,
   thread resolution, and code changes.
-- **Approve** is an explicit request for the CLI's PR skill to verify that all
-  of the user's actionable feedback is addressed, then approve only if its
-  gates pass. If anything remains unresolved/unverified it must report blockers
+- **Approve** requires confirmation, then requests the CLI's PR skill to pin the
+  live head SHA and verify that exact code was reviewed in this CLI conversation.
+  No prior verified review requires a full current-diff review; an older reviewed
+  SHA requires reviewing all intervening changes. Unreviewed code, incomplete
+  coverage and unresolved findings block approval. All of the user's actionable
+  feedback must also be verified addressed. Immediately before approval, refresh
+  the live head, stop if it moved, and explicitly submit against the reviewed
+  commit SHA. If anything remains unresolved/unverified it must report blockers
   without approving or messaging. Only after confirmed approval may the CLI's
   available messaging skill verify the live PR author and their messaging
   identity, then send one short linked approval notification. Never guess a

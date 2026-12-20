@@ -96,8 +96,13 @@ Moves send the full desired order with a revision check. A concurrent reorder or
 
 ## Private thread lookup file
 
-Successful authenticated thread listings and order saves atomically publish
-`thread-map.json` inside the server's required state directory. Overlapping GETs
+Authenticated thread listings and order saves atomically publish
+`thread-map.json` inside the server's required state directory when the visible
+rows or order revision change. Unchanged polls do not update SQLite or rewrite/
+fsync the export. A partial Herdr discovery omits unavailable rows from the
+response/export but preserves their saved order slots and numbers; reorder is
+rejected until discovery is complete. Returning threads regain their prior slots.
+Only a complete discovery removes ended/absent identities from saved order. Overlapping GETs
 on one server share the same in-flight discovery/export result instead of each
 repeating slow discovery under the lock; later GETs discover afresh, and order
 saves always perform their own discovery and revision check. The file is owned
@@ -108,8 +113,9 @@ live `threads` in shared order, each with `number`, `id`, `title`, `project`,
 terminal ID, conversation text, or private configuration.
 
 Same-user local CLI sessions can read this file without a bearer token; file
-permissions provide access control. Check `updated_at`: it is the last successful
-lookup/export, not a heartbeat or guarantee a thread is still live. A stopped
+permissions provide access control. Check `updated_at`: it is the last changed
+snapshot's successful export, not the last poll, a heartbeat, or a guarantee a
+thread is still live. An unchanged active server can leave an old timestamp. A stopped
 server or no connected clients can leave a stale file. Revalidate live identity
 before sending anything; the map is discovery, not permission or a dispatch API.
 The HTTP API still requires its bearer token. No lookup skill or transcript scan

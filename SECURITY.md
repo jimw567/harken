@@ -8,7 +8,13 @@ against other processes running as the same operating-system user.
 - Keep the Harken server on loopback. Use SSH forwarding or an explicitly
   configured, VPN-reachable HTTPS reverse proxy with a trusted certificate.
 - Protect the persistent bearer token, pairing URL, and QR. Possession authorizes
-  reading allowed sessions and submitting work under the CLI account. Default
+  reading allowed sessions and coordinated control under the CLI account, including
+  prompt submission, interruption, and PR-action requests. Every server startup
+  enables these actions; there is no read-only mode or `--enable-send` switch.
+  Restarting does not revoke a leaked credential. If a token, pairing URL, or QR
+  is shared with anyone not authorized to control these sessions, stop the server
+  and restart with `--rotate-token`; all clients must pair with the new token.
+  Never rely on a routine restart for revocation. Default
   startup prints only the base URL without credentials; `--show-token`, `--qr`,
   and `--qr-file` are explicit credential-bearing pairing outputs.
 - Keep the required private durable host-local `--state-dir` outside HOME and
@@ -45,9 +51,10 @@ A screenshot or a lifecycle status is not proof of an empty input draft.
 
 Request IDs/digests remain durable after receipt expiry. Harken does not replay
 an uncertain request. Expiry releases the receipt gate after 30 seconds without
-proving delivery. Background queues can submit later work after expiry if the
-remaining identity/lifecycle gates pass. Disable background continuation or pause
-a queue when unattended submission is not appropriate.
+proving delivery. Legacy Harken queues remain retained but inert; no background
+queue dispatch or automatic resend occurs. A new explicit request still requires
+the remaining identity/lifecycle checks. Expired uncertain sends retain conservative
+receipt reservations, so one delayed record cannot confirm a different send.
 
 The normal CLI permission policy remains authoritative. Do not use Harken to
 bypass an approval. Hands-free command recognition is fallible and can misread

@@ -202,7 +202,7 @@ def discover():
     result = subprocess.run(['herdr', 'session', 'list'], capture_output=True, text=True, timeout=8)
     if result.returncode:
         raise RuntimeError('Herdr discovery failed')
-    agents = []
+    agents = thread_registry.Discovery()
     for line in result.stdout.splitlines()[1:]:
         fields = line.split()
         if len(fields) < 2 or fields[1] != 'running':
@@ -211,7 +211,8 @@ def discover():
         try:
             listed = run('--session', server, 'agent', 'list')['agents']
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
-            continue  # One stale server must not hide other running servers.
+            agents.complete = False
+            continue  # Show available servers without pruning the saved order.
         for agent in listed:
             identity = agent.get('agent_session') or {}
             sid = identity.get('value', '')
@@ -862,8 +863,10 @@ class SubmissionJournal:
             for candidate in unresolved:
                 if json.loads(candidate['payload'])['text'].strip() != text:
                     continue
-                if candidate['state'] != 'discarded' or candidate['forwarded_at'] <= 0:
-                    return row  # Unknown transport must never gain receipt evidence.
+                if candidate['state'] != 'discarded':
+                    return row  # Active uncertainty retains its first-turn rules.
+                # Expired timeouts may still arrive. Reserve one exact UUID for
+                # each, without reviving its state or claiming transport success.
                 reservations.append(candidate)
         if not row['source']:
             return row  # First-turn transcript did not exist; timeout clears uncertainty.
@@ -1292,16 +1295,21 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     journal = SubmissionJournal(state_dir)
     registry = thread_registry.ThreadRegistry(state_dir)
     def live_agents():
-        agents = journal.bind_discovered(discover())
-        return [a for a in agents if discover_all or a['session'] in allowed or any(
+        discovered = discover()
+        agents = journal.bind_discovered(discovered)
+        return thread_registry.Discovery((a for a in agents if discover_all or a['session'] in allowed or any(
             hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
-            for sid in allowed)]
+            for sid in allowed)), complete=getattr(discovered, 'complete', True))
 
     def ordered_threads(reorder=None):
         # Bind /clear and authorize before assigning/exporting. Discovery runs
         # under the registry's cross-process lock. Never route CLI work by number.
-        result = registry.lookup(lambda: [a for a in live_agents()
-            if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')], reorder=reorder)
+        def discover_ordered():
+            agents = live_agents()
+            return thread_registry.Discovery((a for a in agents
+                if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')),
+                complete=getattr(agents, 'complete', True))
+        result = registry.lookup(discover_ordered, reorder=reorder)
         return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
                 'project_prs_enabled': project_prs.enabled, 'order_revision': result['order_revision'],
                 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in result['threads']]}
@@ -1549,6 +1557,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         origin = public or f'http://127.0.0.1:{server.server_port}'
         private_url = f'{origin}/#token={token}'
         print(f'Harken server: {origin}/', flush=True)
+        print('Security: persistent token grants coordinated session control; no read-only mode. Restart does not revoke it. If a token, pairing URL, or QR is shared outside your authorized users, restart with --rotate-token and pair every client again.', flush=True)
         if show_token:
             print(f'Private pairing URL: {private_url}', flush=True)
         if qr_file:

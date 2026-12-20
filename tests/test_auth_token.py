@@ -97,6 +97,10 @@ class TokenTests(unittest.TestCase):
         self.assertIn('http://127.0.0.1:4317/', output.getvalue())
         self.assertNotIn(token, output.getvalue())
         self.assertNotIn('#token=', output.getvalue())
+        self.assertIn('persistent token grants coordinated session control', output.getvalue())
+        self.assertIn('no read-only mode', output.getvalue())
+        self.assertIn('Restart does not revoke it', output.getvalue())
+        self.assertIn('--rotate-token', output.getvalue())
         with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()) as output:
             server.serve(4317, set(), state_dir=self.root, show_token=True)
         self.assertIn('/#token=' + token, output.getvalue())

@@ -26,6 +26,13 @@ FIELDS = ('id', 'title', 'project', 'cli', 'status', 'server', 'pane')
 ID = re.compile(r'[a-f0-9]{64}')
 
 
+class Discovery(list):
+    """Available authorized rows plus whether all live servers were queried."""
+    def __init__(self, rows=(), *, complete=True):
+        super().__init__(rows)
+        self.complete = complete
+
+
 class RegistryError(RuntimeError):
     """Safe to surface without leaking paths, identities, or discovery content."""
 
@@ -175,10 +182,24 @@ class ThreadRegistry:
         return rows
 
     def _export(self, directory_fd, rows, revision):
-        snapshot = {'schema_version': 1,
-                    'updated_at': datetime.now(timezone.utc).isoformat(),
-                    'order_revision': revision,
-                    'threads': rows}
+        content = {'schema_version': 1, 'order_revision': revision, 'threads': rows}
+        try:
+            existing_fd = os.open(self.export_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(existing_fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                self._private(info)
+                # Bound reads even if the same-user file was replaced manually.
+                if info.st_size <= 64 * 1024 * 1024:
+                    try:
+                        previous = json.loads(stream.read(64 * 1024 * 1024 + 1))
+                        if isinstance(previous, dict) and set(previous) == set(content) | {'updated_at'} and all(previous[key] == value for key, value in content.items()):
+                            return
+                    except (ValueError, UnicodeError):
+                        pass
+        snapshot = dict(content, updated_at=datetime.now(timezone.utc).isoformat())
         body = (json.dumps(snapshot, ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii')
         temporary = '.thread-map-' + secrets.token_hex(16) + '.tmp'
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -239,8 +260,10 @@ class ThreadRegistry:
     def _lookup(self, discover_authorized, *, reorder=None):
         """Discover and return canonical order, or compare-and-swap that order.
 
-        Membership changes remove absent IDs and append new IDs in discovery
-        order. A metadata-only lookup keeps its revision. Export is serialized
+        Complete discovery removes absent IDs; partial discovery retains their
+        saved slots without returning stale rows and rejects order saves. New IDs
+        append in discovery order. Unchanged polls do not write SQLite or export;
+        metadata-only changes keep the order revision. Export is serialized
         with discovery across processes. Failed exports never report success;
         the prior snapshot may remain stale and a committed order may need a
         fresh GET to reconcile. No CLI actions or automatic retries occur.
@@ -250,10 +273,12 @@ class ThreadRegistry:
             with self._locked() as directory_fd:
                 self._check_files(directory_fd)
                 agents = discover_authorized()
+                complete = getattr(agents, 'complete', True)
+                if type(complete) is not bool:
+                    raise RegistryError('Invalid discovery completeness')
                 rows = self._rows(agents)
                 by_id = {row['id']: row for row in rows}
                 with self._connect(directory_fd) as db:
-                    db.execute('BEGIN IMMEDIATE')
                     saved = db.execute('SELECT ids,revision FROM thread_order WHERE singleton=1').fetchone()
                     if saved is None:
                         raise RegistryError('Invalid stored thread order')
@@ -262,20 +287,24 @@ class ThreadRegistry:
                         order_payload({'thread_ids': persisted, 'revision': revision})
                     except ValueError:
                         raise RegistryError('Invalid stored thread order') from None
-                    order = [identity for identity in persisted if identity in by_id]
+                    order = [identity for identity in persisted if not complete or identity in by_id]
                     known = set(order)
                     order.extend(row['id'] for row in rows if row['id'] not in known)
+                    if len(order) > MAX_THREADS:
+                        raise RegistryError('Oversized saved thread order')
+                    saved_revision = revision
                     if order != persisted:
                         revision = secrets.token_hex(16)
-                    conflict = desired is not None and (expected != revision or set(desired) != set(order))
+                    conflict = desired is not None and (not complete or expected != revision or set(desired) != set(order))
                     if desired is not None and not conflict and desired != order:
                         order = list(desired)
                         revision = secrets.token_hex(16)
-                    db.execute('UPDATE thread_order SET ids=?,revision=? WHERE singleton=1',
-                               (json.dumps(order, separators=(',', ':')), revision))
-                    db.commit()
+                    if order != persisted or revision != saved_revision:
+                        db.execute('UPDATE thread_order SET ids=?,revision=? WHERE singleton=1',
+                                   (json.dumps(order, separators=(',', ':')), revision))
+                        db.commit()
                 ordered_rows = [dict(by_id[identity], number=index)
-                                for index, identity in enumerate(order, 1)]
+                                for index, identity in enumerate(order, 1) if identity in by_id]
                 self._export(directory_fd, ordered_rows, revision)
                 if conflict:
                     raise OrderConflict('Thread order changed; reload current threads before reordering')

@@ -86,6 +86,62 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.snapshot()['threads'], [])
         self.assertEqual(self.lookup([agent(1)])[0]['number'], 1)
 
+    def test_partial_discovery_preserves_missing_slots_and_rejects_reorder(self):
+        original = self.registry.lookup(lambda: [agent(1), agent(2), agent(3)])
+        revision = original['order_revision']
+        partial = registry_module.Discovery([agent(1), agent(3)], complete=False)
+        visible = self.registry.lookup(lambda: partial)
+        self.assertEqual([(r['id'], r['number']) for r in visible['threads']], [(agent(1)['id'], 1), (agent(3)['id'], 3)])
+        self.assertEqual(visible['order_revision'], revision)
+        unavailable = self.registry.lookup(lambda: registry_module.Discovery([], complete=False))
+        self.assertEqual(unavailable['threads'], [])
+        self.assertEqual(unavailable['order_revision'], revision)
+        with sqlite3.connect(self.root / Registry.database_name) as db:
+            self.assertEqual(json.loads(db.execute('SELECT ids FROM thread_order').fetchone()[0]), [agent(i)['id'] for i in (1, 2, 3)])
+        with self.assertRaises(registry_module.OrderConflict):
+            self.registry.lookup(lambda: partial, reorder={'thread_ids': [agent(i)['id'] for i in (3, 1)], 'revision': revision})
+        self.registry = Registry(self.root)
+        returned = self.registry.lookup(lambda: [agent(3), agent(2), agent(1)])
+        self.assertEqual([r['id'] for r in returned['threads']], [agent(i)['id'] for i in (1, 2, 3)])
+        self.assertEqual(returned['order_revision'], revision)
+        self.assertEqual([r['number'] for r in self.lookup([agent(1), agent(3)])], [1, 2])
+
+    def test_unchanged_polls_do_not_update_database_or_rewrite_export_across_restart(self):
+        rows = [agent(1), agent(2)]
+        self.lookup(rows)
+        before = self.export.read_bytes(), self.export.stat().st_ino, self.export.stat().st_mtime_ns
+        queries = []
+        connect = self.registry._connect
+        @contextlib.contextmanager
+        def traced(fd):
+            with connect(fd) as db:
+                db.set_trace_callback(queries.append)
+                yield db
+        with patch.object(self.registry, '_connect', side_effect=traced), patch.object(registry_module.os, 'fsync', wraps=os.fsync) as fsync:
+            self.lookup(list(reversed(rows)))
+            self.assertFalse(any(sql.startswith(('UPDATE ', 'BEGIN ', 'COMMIT')) for sql in queries))
+            fsync.assert_not_called()
+        self.assertEqual((self.export.read_bytes(), self.export.stat().st_ino, self.export.stat().st_mtime_ns), before)
+        self.registry = Registry(self.root)
+        with patch.object(registry_module.os, 'replace', wraps=os.replace) as replace:
+            self.lookup(rows)
+            replace.assert_not_called()
+        revision = self.snapshot()['order_revision']
+        self.lookup([agent(1, title='Changed'), agent(2)])
+        self.assertEqual(self.snapshot()['threads'][0]['title'], 'Changed')
+        self.assertNotEqual(self.export.read_bytes(), before[0])
+        self.assertEqual(self.snapshot()['order_revision'], revision)
+        with patch.object(registry_module.os, 'fsync', wraps=os.fsync) as fsync:
+            self.registry.lookup(lambda: [agent(1, title='Changed'), agent(2)], reorder={
+                'thread_ids': [agent(1)['id'], agent(2)['id']], 'revision': revision})
+            fsync.assert_not_called()
+        self.export.unlink()
+        self.lookup([agent(1, title='Changed'), agent(2)])
+        self.assertEqual(self.snapshot()['threads'][0]['title'], 'Changed')
+        self.export.write_text('invalid JSON')
+        self.lookup([agent(1, title='Changed'), agent(2)])
+        self.assertEqual(self.snapshot()['order_revision'], revision)
+
     def test_shared_order_cas_persists_and_revisions_reject_stale_or_noncurrent_ids(self):
         current = self.registry.lookup(lambda: [agent(1), agent(2), agent(3)])
         revision = current['order_revision']
@@ -391,7 +447,7 @@ def running_server(directory, rows, allowed=(), discover_all=False):
             errors.append(exc); ready.set()
     with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
          patch.object(original, 'serve_forever', serving), \
-         patch.object(server, 'discover', side_effect=lambda: list(rows)), \
+         patch.object(server, 'discover', side_effect=lambda: registry_module.Discovery(rows, complete=getattr(rows, 'complete', True))), \
          patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
          patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
          contextlib.redirect_stdout(io.StringIO()):
@@ -422,6 +478,21 @@ def running_server(directory, rows, allowed=(), discover_all=False):
 
 
 class RegistryHTTPTests(unittest.TestCase):
+    def test_partial_discovery_completeness_survives_binding_authorization_and_filtering(self):
+        rows = registry_module.Discovery([agent(1), agent(2), agent(3)])
+        with tempfile.TemporaryDirectory() as directory:
+            with running_server(directory, rows, discover_all=True) as request:
+                original = request()[1]
+                rows[:] = [agent(1), agent(3)]
+                rows.complete = False
+                status, partial = request()
+                self.assertEqual(status, 200)
+                self.assertEqual([r['number'] for r in partial['threads']], [1, 3])
+                self.assertEqual(partial['order_revision'], original['order_revision'])
+                rows[:] = [agent(3), agent(2), agent(1)]
+                rows.complete = True
+                self.assertEqual([r['id'] for r in request()[1]['threads']], [agent(i)['id'] for i in (1, 2, 3)])
+
     def test_authenticated_lookup_authorization_ended_filter_and_restart(self):
         one, two, ended = agent(1), agent(2), agent(3, status='ended')
         rows = [two, ended, one]
