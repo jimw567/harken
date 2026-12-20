@@ -17,7 +17,7 @@ async function scenario(browser,base,tablet=false){
    if(!window.speechUnlocked){window.denied++;return;}
    window.utterance=utterance;utterance.onstart?.();
    if(utterance.text==='Read aloud enabled.'){window.confirmations.push({text:utterance.text,gesture:window.insideGesture,mic:window.micEnabled});setTimeout(()=>utterance.onend?.(),30);}
-   else if(['Draft ready','Ready for prompt','Over and out'].includes(utterance.text)){window.announcements.push({text:utterance.text,mic:window.micEnabled});setTimeout(()=>utterance.onend?.(),20);}
+   else if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(utterance.text)){window.announcements.push({text:utterance.text,mic:window.micEnabled});setTimeout(()=>utterance.onend?.(),20);}
    else window.spoken.push(utterance.text);
   }}});
   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{window.micOpens++;const track={get enabled(){return window.micEnabled;},set enabled(on){window.micEnabled=on;},stop(){window.micEnabled=false;},readyState:'live'};return{getTracks:()=>[track]};}});
@@ -50,7 +50,15 @@ async function scenario(browser,base,tablet=false){
  await page.waitForFunction(()=>!voiceCuePending);
  assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Over and out',mic:false},'Accepted delivery speaks Over and out using the activated iOS engine');
  assert.equal(await page.evaluate(()=>window.denied),0);
- await page.locator('#handsfree').tap();
+ await page.waitForFunction(()=>dictRecorder?.state==='recording');
+ await page.evaluate(()=>voiceTranscript('discard',voiceEpoch,selected));
+ await page.waitForFunction(()=>!voiceCuePending&&dictRecorder?.state==='recording');
+ assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Discarded',mic:false});
+ await page.evaluate(()=>voiceTranscript('stop listening',voiceEpoch,selected));
+ await page.waitForFunction(()=>!voiceCuePending&&!dictRecorder);
+ assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Stopped listening',mic:false});
+ assert.equal(await page.evaluate(()=>handsfree),false);
+ assert.equal(await page.evaluate(()=>window.denied),0);
  assert.equal(await page.locator('#auto-read').isChecked(),false);
  // The separate Auto-read opt-in also supplies the speech gesture on iOS.
  await page.evaluate(()=>window.speechUnlocked=false);await page.locator('#settings-trigger').tap();await page.locator('#settings-tab-voice').tap();await page.locator('#auto-read').check();await page.locator('#settings-close').tap();

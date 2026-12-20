@@ -44,7 +44,12 @@ blocked, unverified, or an earlier voice turn is still waiting. Typed/manual
 Send retains its existing busy-send behavior; no Harken scheduler or voice queue
 is added. Slash commands,
 whitelisted skills, screenshots, and markup-leading drafts cannot be voice-sent.
-Exactly `discard` clears the draft; exactly `stop listening` turns hands-free off.
+Exactly `discard` clears the draft and says **"Discarded"** before listening
+resumes. Exactly `stop listening` turns hands-free off, releases the microphone
+and screen wake lock, and says **"Stopped listening"** without restarting capture.
+The draft is preserved when stopping. Confirmations use local speech only, with
+visible fallback when speech is unavailable. These acknowledgments apply only
+to exact standalone commands, never words mentioned inside a longer prompt.
 No wake phrase is required. Case, horizontal spacing, and trailing sentence
 punctuation are ignored. No fuzzy matching, embedded commands, or partial
 phrases: `send it`, `submit`, `Hey Harken, over and out`, and
@@ -53,8 +58,10 @@ The retired `submit message`, its known misrecognition `summit message`, and
 explicit near-misses `over n out`, `over & out`, and `over and doubt` are ignored
 as standalone utterances with a visible NOT SENT notice. They neither send nor
 enter the draft. There are no fuzzy send aliases; other ordinary speech still
-appends verbatim. Repeated/ambiguous control speech pauses hands-free with the
-draft unchanged.
+appends verbatim. A longer prompt mentioning both `discard` and `stop listening`
+stays ordinary draft text and does not open Voice settings. Control-only sequences
+such as `over and out. over and out.` still pause hands-free with the draft
+unchanged.
 Recognition accuracy of the new phrase has not been measured. Recognition errors remain
 possible, including accidental recognition of a command; this is not guaranteed
 intent detection. There is no voice approval, model change, clear, or compact.

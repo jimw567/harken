@@ -29,7 +29,7 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>window.voiceAvailable?[{localService:true,lang:'en-US'}]:[],addEventListener(){},cancel(){window.speechCancels=(window.speechCancels||0)+1;},resume(){},speak(utterance){
    if(window.insideVoiceGesture)window.speechUnlocked=true;
    if(window.enforceCueGesture&&!window.speechUnlocked)throw Error('Speech requires opt-in gesture');
-   const cue=['Draft ready','Ready for prompt','Over and out'].includes(utterance.text);
+   const cue=['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(utterance.text);
    if(cue){
     if(window.failCue)throw Error('Fixture blocked speech');
     window.cues.push(utterance.text);window.cueMicCounts.push(window.activeTracks);window.cue=utterance;
@@ -96,7 +96,9 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  status='working';await refresh();status='idle';await refresh();await recording();
  assert.deepEqual(await page.evaluate(()=>window.cues.at(-1)),'Draft ready','CLI pause with an unsent draft returns to command-ready, not a fresh prompt');
  assert.match(await page.locator('#voice-readiness').textContent(),/Draft ready.*over and out/);
- await page.evaluate(()=>voiceTranscript('discard',voiceEpoch,selected));assert.equal(await page.locator('#voice-readiness').textContent(),'Ready for prompt');
+ await finishClip('discard');await resolveClip();await recording();
+ assert.equal(await page.locator('#voice-readiness').textContent(),'Ready for prompt');
+ assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Discarded');
  // Cancellation prevents late transcription, announcements and capture restart.
  await finishClip('Late ignored');const beforeCancel=await page.evaluate(()=>window.cues.length);await page.locator('#handsfree').click();await resolveClip();await page.waitForTimeout(80);
  assert.equal(await page.evaluate(()=>window.activeTracks),0);assert.equal(await page.evaluate(()=>window.grantedTracks),0,'Stop releases even a muted granted stream');assert.equal(await page.evaluate(()=>window.cues.length),beforeCancel);assert.equal(await page.locator('#prompt').inputValue(),'');
@@ -252,6 +254,39 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  await page.locator('#handsfree').click();
  assert.equal(await page.evaluate(()=>voiceCueUtterance),null,'Stop releases any spoken cue');
  await page.evaluate(()=>window.enforceCueGesture=false);
+ // Command names in a long prompt stay ordinary text and never pop Settings.
+ await page.locator('#prompt').fill('');
+ await page.locator('#handsfree').click();await recording();
+ const beforeEmbedded=await page.evaluate(()=>window.cues.length);
+ for(const embedded of ['Also add an acknowledgment for discard and stop listening in this long prompt.','Also add a acknowledgement for other commands. Discard and stop listening.','Explain discard, stop listening, and over and out.']){
+  await page.evaluate(()=>{const input=document.getElementById('prompt');input.value='';input.dispatchEvent(new Event('input'));});
+  await page.evaluate(text=>voiceTranscript(text,voiceEpoch,selected),embedded);
+  assert.equal(await page.locator('#prompt').inputValue(),embedded);
+  assert.equal(await page.locator('#settings-dialog').isVisible(),false);
+  assert.equal(await page.evaluate(()=>handsfree),true);
+ }
+ assert.equal(await page.evaluate(()=>window.cues.length),beforeEmbedded,'Embedded command words do not trigger acknowledgments');
+ // Acknowledgments mute capture until speech finishes; Stop never resumes it.
+ await page.evaluate(()=>{window.holdCue=true;voiceTranscript('discard',voiceEpoch,selected);});
+ await page.waitForFunction(()=>!dictRecorder&&voiceCueKind==='discard');
+ assert.equal(await page.evaluate(()=>window.activeTracks),0);
+ assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Discarded');
+ assert.equal(await page.locator('#prompt').inputValue(),'');
+ await page.evaluate(()=>{window.holdCue=false;window.cue.onend();});await recording();
+ await page.evaluate(()=>{const input=document.getElementById('prompt');input.value='Keep my draft';input.dispatchEvent(new Event('input'));window.holdCue=true;});
+ await finishClip('stop listening');await resolveClip();
+ await page.waitForFunction(()=>!handsfree&&!dictRecorder&&voiceCueKind==='stopped');
+ assert.equal(await page.evaluate(()=>window.grantedTracks),0);
+ assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Stopped listening');
+ assert.equal(await page.locator('#prompt').inputValue(),'Keep my draft');
+ const stoppedOpens=await page.evaluate(()=>window.opens);
+ await page.evaluate(()=>{window.holdCue=false;window.cue.onend();});await page.waitForTimeout(350);
+ assert.equal(await page.evaluate(()=>window.opens),stoppedOpens,'Stop acknowledgment never restarts microphone');
+ assert.equal(await page.evaluate(()=>voiceCueUtterance),null);
+ // Stale recognition cannot speak another acknowledgment.
+ const acknowledgmentCount=await page.evaluate(()=>window.cues.length);
+ await page.evaluate(()=>voiceTranscript('stop listening',voiceEpoch,selected));
+ assert.equal(await page.evaluate(()=>window.cues.length),acknowledgmentCount);
  // A typed no-response command exits hands-free instead of leaving a turn
  // gate that can never observe assistant output or a working state.
  await page.locator('#handsfree').click();await recording();
@@ -272,6 +307,6 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  assert.equal(await page.evaluate(()=>window.grantedTracks),0,'Disconnect clears retained microphone');
  assert.equal(await page.evaluate(()=>handsfree),false);
  assert.equal(await page.locator('#voice-readiness').isVisible(),false,'Readiness line disappears when hands-free ends');
- assert.equal(sends.length,4);assert.equal(await page.evaluate(()=>window.oscillators),0,'No tone fallback is synthesized');assert.deepEqual(await page.evaluate(()=>[...new Set(window.cues)].sort()),['Draft ready','Over and out','Ready for prompt'],'Only the requested local spoken cues are used');assert.deepEqual(errors,[]);await context.close();console.log('PASS: sequential voice turns, transcription/CLI mic exclusion, idle/ack gap, readback-before-announcement, canceled/late permission, blocked cue ('+JSON.stringify({native,mobile})+')');
+ assert.equal(sends.length,4);assert.equal(await page.evaluate(()=>window.oscillators),0,'No tone fallback is synthesized');assert.deepEqual(await page.evaluate(()=>[...new Set(window.cues)].sort()),['Discarded','Draft ready','Over and out','Ready for prompt','Stopped listening'],'Only the requested local spoken cues are used');assert.deepEqual(errors,[]);await context.close();console.log('PASS: sequential voice turns, transcription/CLI mic exclusion, idle/ack gap, readback-before-announcement, canceled/late permission, blocked cue ('+JSON.stringify({native,mobile})+')');
 }
 (async()=>{const server=http.createServer((req,res)=>{const name=new URL(req.url,'http://fixture').pathname.slice(1)||'index.html';if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name))return res.writeHead(404).end();res.setHeader('Content-Type',name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,name)));});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-voice-turns-'));const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',args:['--no-sandbox'],env:{...process.env,HOME:home}});try{const base='http://127.0.0.1:'+server.address().port;for(const options of [{},{mobile:true},{native:true}])await scenario(browser,base,options);}finally{await browser.close();await new Promise(resolve=>server.close(resolve));fs.rmSync(home,{recursive:true,force:true});}})().catch(error=>{console.error(error);process.exitCode=1;});

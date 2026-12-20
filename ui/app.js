@@ -3047,7 +3047,7 @@ function cancelVoiceCue() {
   voiceCueCancel?.();
 }
 function voiceCueWords(kind) {
-  return kind === 'sent' ? 'Over and out' : kind === 'draft' ? 'Draft ready' : 'Ready for prompt';
+  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening'}[kind];
 }
 function localReadbackVoice() {
   try {
@@ -3081,7 +3081,9 @@ function playVoiceReadyCue(valid = () => true, kind = 'prompt') {
     voiceCueCancel=cancel;
     const failureMessage=kind==='sent'
       ? 'Sent to CLI, but the spoken confirmation is unavailable or blocked. Check device volume/output and local speech voices; stop and start hands-free to reactivate audio. Do not resend.'
-      : 'Spoken readiness unavailable or blocked. Watch the voice-ready indicator; check device volume/output and local speech voices.';
+      : ['discard','stopped'].includes(kind)
+        ? voiceCueWords(kind) + '. Spoken confirmation unavailable or blocked; check device volume/output and local speech voices.'
+        : 'Spoken readiness unavailable or blocked. Watch the voice-ready indicator; check device volume/output and local speech voices.';
     const voice=localReadbackVoice();
     if(!voice||!window.SpeechSynthesisUtterance){finish(false,failureMessage);return;}
     try{
@@ -3099,6 +3101,19 @@ function playVoiceReadyCue(valid = () => true, kind = 'prompt') {
       window.speechSynthesis.resume?.();
       window.speechSynthesis.speak(utterance);
     }catch{finish(false,failureMessage);}
+  });
+}
+function acknowledgeVoiceCommand(kind) {
+  cancelVoiceCue();
+  pauseVoiceCapture();
+  const epoch=voiceEpoch, target=selected, generation=connectionGeneration, endpoint=scope();
+  const cue=++voiceCueGeneration, stopped=kind==='stopped';
+  voiceCuePending=true;voiceCueKind=kind;
+  const valid=()=>cue===voiceCueGeneration&&epoch===voiceEpoch&&target===selected&&generation===connectionGeneration&&endpoint===scope()&&!speaking&&(stopped?!handsfree:handsfree&&voiceThread===target);
+  void playVoiceReadyCue(valid,kind).finally(()=>{
+    if(cue!==voiceCueGeneration)return;
+    voiceCuePending=false;voiceCueKind=null;dictState();
+    if(valid()&&!stopped){voiceNeedsReady=false;setTimeout(()=>resumeHandsfree(epoch),0);}
   });
 }
 function syncVoiceCapture(allowResume, listingTurn = null) {
@@ -3121,7 +3136,7 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
         && (voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected)))))) voiceTurn = null;
   }
   const blocked = voiceCaptureBlock();
-  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&voiceCueKind!=='sent')cancelVoiceCue(); pauseVoiceCapture(); }
+  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
@@ -3381,6 +3396,7 @@ $('handsfree').onclick = () => {
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !selected || !dictProvider()?.configured || dictProvider()?.local !== true || !(window.AudioContext || window.webkitAudioContext) || dictPending || dictStarting || dictRecorder) {
     voiceState('Hands-free requires an idle microphone, selected thread, configured LOCAL provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
+  cancelVoiceCue(); // A new opt-in cancels any finishing "Stopped listening" acknowledgment.
   handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false;
   void requestHandsfreeWakeLock();
   // Include playback only for this hands-free session; never persist the grant.
@@ -3399,19 +3415,32 @@ function normalizeVoiceCommand(text) {
 function voiceTranscript(text, epoch, target) {
   if (!handsfree || epoch !== voiceEpoch || target !== selected || target !== voiceThread) return;
   const command = normalizeVoiceCommand(text);
-  if (command === 'stop listening') { stopHandsfree(); voiceResult('Heard: "stop listening". Hands-free OFF.'); return; }
+  if (command === 'stop listening') {
+    stopHandsfree();stopSpeech(false);
+    voiceResult('Heard: "stop listening". Hands-free OFF.');
+    acknowledgeVoiceCommand('stopped');return;
+  }
   const blocked = voiceCaptureBlock();
   if (blocked) { voiceResult(blocked + ' Nothing queued; draft unchanged.'); return; }
   const phrases = text.toLowerCase().split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
   const repeated = phrases.some((phrase, i) => phrase === phrases[i + 1] && phrase === phrases[i + 2]);
-  const ambiguousCommand = (text.toLowerCase().match(/\b(?:over[ \t]+and[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard)\b/g) || []).length > 1;
+  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard)\b/g;
+  const lower = text.toLowerCase();
+  // Mentioning several commands in prose is not an ambiguous command. Pause
+  // only a control-only sequence such as "over and out. over and out".
+  const ambiguousCommand = (lower.match(controlPhrase) || []).length > 1 &&
+    !lower.replace(controlPhrase, '').replace(/[\s.,!?;:]+/g, '');
   if (repeated || ambiguousCommand) {
     stopHandsfree();
     voiceState('Paused: ambiguous or repeated speech. Review the raw result; draft unchanged.');
     openVoiceSettings();
     return;
   }
-  if (command === 'discard') { $('prompt').value = ''; $('prompt').dispatchEvent(new Event('input')); showVoiceReady(); voiceResult('Heard: "discard". Draft cleared.'); return; }
+  if (command === 'discard') {
+    $('prompt').value = ''; $('prompt').dispatchEvent(new Event('input'));
+    showVoiceReady();voiceResult('Heard: "discard". Draft cleared.');
+    acknowledgeVoiceCommand('discard');return;
+  }
   if (['submit message', 'summit message', 'over n out', 'over & out', 'over and doubt'].includes(command)) {
     voiceResult('NOT SENT: unrecognized or retired send phrase. Draft unchanged. Say "over and out" separately, or use Send.');
     voiceState('Draft ready; not sent');

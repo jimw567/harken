@@ -25,7 +25,7 @@ async function scenario(browser,base,mobile){
   window.MediaRecorder=class{static isTypeSupported(){return true;}start(){this.state='recording';}stop(){this.state='inactive';this.ondataavailable({data:new Blob(['fixture'])});setTimeout(()=>this.onstop(),0);}};
   window.AudioContext=class{constructor(){this.state='running';this.currentTime=0;this.destination={};}resume(){return Promise.resolve();}close(){this.state='closed';return Promise.resolve();}createAnalyser(){return{fftSize:256,getByteTimeDomainData(values){values.fill(128);}};}createMediaStreamSource(){return{connect(){}};}createGain(){return{gain:{setValueAtTime(){},linearRampToValueAtTime(){}},connect(){},disconnect(){}};}createOscillator(){return{frequency:{setValueAtTime(){}},connect(){},disconnect(){},start(){},stop(){setTimeout(()=>this.onended?.(),10);}};}};
   window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
-  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],addEventListener(){},cancel(){},resume(){},speak(utterance){window.fixtureUtterance=utterance;if(['Draft ready','Ready for prompt','Over and out'].includes(utterance.text)){utterance.onstart?.();setTimeout(()=>utterance.onend?.(),10);}}}});
+  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],addEventListener(){},cancel(){},resume(){},speak(utterance){window.fixtureUtterance=utterance;if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(utterance.text)){utterance.onstart?.();setTimeout(()=>utterance.onend?.(),10);}}}});
  });
  await context.route('**/api/**',route=>{
   const req=route.request(),p=new URL(req.url()).pathname;
