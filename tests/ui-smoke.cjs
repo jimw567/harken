@@ -84,7 +84,7 @@ const fixtures = [
     assert.equal(await page.locator('#desktop-connect').isVisible(),false);
     await page.locator('#search').fill('connection'); assert.equal(await page.locator('.thread').count(),1);
     await page.locator('#search').fill('');
-    await page.locator('#cli-filter').selectOption('codex'); assert.match(await page.locator('#filter-status').textContent(),/not implemented/);
+    await page.locator('#cli-filter').selectOption('codex'); assert.match(await page.locator('#filter-status').textContent(),/No live Codex sessions/);
     assert.equal(await page.locator('.thread').count(),0); await page.locator('#cli-filter').selectOption('all');
     await page.screenshot({path:path.join(output,'t3-conversation.png')});
     await page.keyboard.press('Control+Shift+m');
@@ -94,7 +94,7 @@ const fixtures = [
     await page.keyboard.press('Control+Shift+ArrowUp');
     assert.equal(await page.locator('#picker-status').textContent(),'Configured CLI model choices. Select a model while the session is idle.');
     assert.match(await page.locator('#model-results').textContent(),/verified-session-model/);
-    await page.locator('#model-search').fill('codex'); assert.match(await page.locator('#model-results').textContent(),/not implemented/);
+    await page.locator('#model-search').fill('codex'); assert.match(await page.locator('#model-results').textContent(),/Model changes are unavailable/);
     await page.locator('#model-search').fill('not-a-real-model'); assert.match(await page.locator('#model-results').textContent(),/No matching/);
     await page.locator('#model-search').fill(''); await page.locator('[data-provider="claude"]').click();
     await page.waitForTimeout(3300);

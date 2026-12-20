@@ -38,6 +38,9 @@ _registry_spec.loader.exec_module(thread_registry)
 _token_spec = importlib.util.spec_from_file_location('harken_auth_token', ROOT / 'auth_token.py')
 auth_token = importlib.util.module_from_spec(_token_spec)
 _token_spec.loader.exec_module(auth_token)
+_codex_spec = importlib.util.spec_from_file_location('harken_codex', ROOT / 'codex_adapter.py')
+codex_adapter = importlib.util.module_from_spec(_codex_spec)
+_codex_spec.loader.exec_module(codex_adapter)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -136,6 +139,8 @@ MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,199}')
 
 def model_catalog(agent):
     """Configured picker rows, not a provider availability or billing probe."""
+    if agent.get('cli') == 'codex':
+        return codex_adapter.model_catalog(agent)
     paths = [Path.home() / '.claude/settings.json']
     project = agent.get('project')
     if isinstance(project, str) and Path(project).is_absolute():
@@ -254,6 +259,35 @@ def discover():
             agents.complete = False
             continue  # Show available servers without pruning the saved order.
         for agent in listed:
+            if agent.get('agent') == 'codex':
+                try:
+                    pane, terminal = agent['pane_id'], agent['terminal_id']
+                    session, current = codex_adapter.binding(run, server, pane, terminal)
+                    key = '\0'.join([server, pane, terminal, session])
+                    conversation = current.get('_codex_conversation')
+                    capabilities = dict(codex_adapter.CAPABILITIES)
+                    if conversation:
+                        try:
+                            rollout = codex_adapter.transcript(conversation, current.get('_codex_home'))
+                            info = rollout.stat()
+                            if current.get('_codex_rollout_identity') != (info.st_dev, info.st_ino):
+                                raise ValueError('Codex open rollout and saved conversation differ')
+                            capabilities.update(structured_messages=True, handsfree=True, commands=['/rename', '/compact', '/clear'], interrupt=True, send_while_busy=True)
+                            capabilities['change_model'] = bool(codex_adapter.model_catalog({'conversation': conversation, 'codex_home': current.get('_codex_home')})['options'])
+                        except (OSError, ValueError):
+                            pass  # A verified hook can precede rollout creation.
+                    agents.append({'id': hashlib.sha256(key.encode()).hexdigest(),
+                                   'server': server, 'pane': pane, 'terminal': terminal, 'session': session,
+                                   'project': current.get('cwd') or '(unknown)',
+                                   'title': current.get('terminal_title_stripped') or 'Codex session',
+                                   'status': current.get('agent_status', 'unknown'), 'cli': 'codex', 'model': None,
+                                   'capabilities': capabilities,
+                                   'conversation': conversation, 'codex_home': current.get('_codex_home'),
+                                   'read_only': False, 'codex_send': True,
+                                   'model_notice': 'Codex model is shown only when recorded by the verified conversation.'})
+                except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                    agents.complete = False
+                continue
             identity = agent.get('agent_session') or {}
             sid = identity.get('value', '')
             if agent.get('agent') != 'claude' or identity.get('kind') != 'id' or not re.fullmatch(r'[a-f0-9-]{36}', sid):
@@ -452,6 +486,15 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
 
 
 def transcript(agent):
+    if agent.get('cli') == 'codex':
+        if not agent.get('conversation'):
+            raise ValueError('Authoritative Codex conversation binding required')
+        current = codex_adapter.verified(run, agent)
+        path = codex_adapter.transcript(agent.get('conversation'), agent.get('codex_home'))
+        info = path.stat()
+        if current.get('_codex_rollout_identity') != (info.st_dev, info.st_ino):
+            raise ValueError('Codex open rollout and saved conversation differ')
+        return path
     paths = list((Path.home() / '.claude/projects').glob('*/' + agent['session'] + '.jsonl'))
     if len(paths) != 1:
         raise ValueError('Transcript unavailable or ambiguous')
@@ -575,6 +618,21 @@ class ConversationSearch:
                     if not isinstance(row, dict):
                         problem = 'Transcript contains an unreadable record'
                         continue
+                    if agent.get('cli') == 'codex':
+                        codex_adapter.history_guard(row)
+                        payload = row.get('payload')
+                        if (isinstance(payload, dict) and ((row.get('type') == 'session_meta' and payload.get('id') != agent.get('conversation'))
+                                or (payload.get('thread_id') is not None and payload['thread_id'] != agent.get('conversation')))):
+                            raise SearchError(409, 'Codex conversation changed during search')
+                        node = codex_adapter.message(row)
+                        if node is not None:
+                            uid = node['id']
+                            if uid in nodes:
+                                raise SearchError(409, 'Codex message identity is ambiguous')
+                            nodes[uid] = {**node, 'text': display_text(node['text']), 'parent': last,
+                                          'digest': hashlib.sha256(line).hexdigest()}
+                            last = uid
+                        continue
                     if not row.get('uuid'):
                         if (row.get('type') == 'api-request-blob'
                                 and 'uuid' not in row and 'parentUuid' not in row):
@@ -623,6 +681,8 @@ class ConversationSearch:
                 if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
                         or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
                     raise SearchError(409, 'Transcript changed during search')
+            if agent.get('cli') == 'codex':
+                codex_adapter.verified(run, agent)
             if problem:
                 raise SearchError(409, problem)
             chain, seen = [], set()
@@ -810,12 +870,26 @@ class SubmissionJournal:
             db.execute("UPDATE queues SET paused=1, reason='Legacy Harken queue retired; items retained, never dispatched', heartbeat=0")
             if 'forwarded_at' not in {r[1] for r in db.execute('PRAGMA table_info(requests)')}:
                 db.execute('ALTER TABLE requests ADD COLUMN forwarded_at REAL NOT NULL DEFAULT 0')
+            if 'command_ack' not in {r[1] for r in db.execute('PRAGMA table_info(requests)')}:
+                db.execute("ALTER TABLE requests ADD COLUMN command_ack TEXT NOT NULL DEFAULT ''")
+            columns = {r[1] for r in db.execute('PRAGMA table_info(requests)')}
+            if 'provider' not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude'")
+            if 'conversation_key' not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN conversation_key TEXT NOT NULL DEFAULT ''")
+            if 'provider_home' not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN provider_home TEXT NOT NULL DEFAULT ''")
 
         self.attachments = attachments.Store(self)
 
     @staticmethod
     def process_generation(agent):
-        """A terminal survives process replacement; require the same Claude process."""
+        """A terminal survives process replacement; require the same CLI process."""
+        if agent.get('cli') == 'codex':
+            key, current = codex_adapter.binding(run, agent['server'], agent['pane'], agent['terminal'])
+            if not current.get('_codex_conversation'):
+                raise ValueError('Verified Codex conversation required for clear continuation')
+            return ':'.join(key.split(':')[:3])
         info = run('--session', agent['server'], 'pane', 'process-info', '--pane', agent['pane'])['process_info']
         processes = [p for p in info.get('foreground_processes', []) if p.get('name') == 'claude']
         if info.get('pane_id') != agent['pane'] or len(processes) != 1:
@@ -845,6 +919,8 @@ class SubmissionJournal:
                         continue
                     if generation != row['generation']:
                         continue
+                    if agent.get('cli') == 'codex' and (not row['session'].startswith('codex:') or not agent.get('conversation')):
+                        continue
                     db.execute('UPDATE clear_bindings SET session=?,deadline=0 WHERE thread=?', (agent['session'], row['thread']))
                     db.execute("UPDATE requests SET state='context-changed', detail='Conversation changed after clear request; reset completion is not independently verified. Harken history retained.' WHERE thread=? AND session_key=? AND state='context-clear-requested'", (row['thread'], row['session']))
                 agent['id'] = row['thread']
@@ -871,7 +947,10 @@ class SubmissionJournal:
             result['command'] = '/clear'
             result['created_at'] = row['created_at']
         if text.startswith('/model '):
-            result.update(requested_model=text[7:], model_change_state='unverified')
+            result.update(requested_model=text[7:], model_change_state='confirmed' if row['state'] == 'observed' and row['detail'] == 'Matching Codex model settings observed' else 'unverified')
+        name = rename_argument(text)
+        if name is not None and row['state'] == 'observed' and row['command_ack'] == 'Session renamed to: ' + name:
+            result['command_ack'] = row['command_ack']
         return result
 
     def reconcile(self, db, row):
@@ -890,8 +969,21 @@ class SubmissionJournal:
         return self.reconcile_one(db, row)
 
     def reconcile_one(self, db, row, *, reserve_expired=False):
+        rename = rename_argument(json.loads(row['payload'])['text']) if row else None
         if not row or (row['state'] not in ('accepted', 'submitted', 'unknown') and not reserve_expired):
             return row
+        if row['provider'] == 'codex' and rename is not None:
+            try:
+                receipt = codex_adapter.rename_receipt(row['provider_home'], row['conversation_key'], json.loads(row['payload'])['text'])
+                from datetime import datetime
+                stamp = datetime.fromisoformat(receipt['updated_at'].replace('Z', '+00:00')).timestamp() if receipt else 0
+                if stamp >= row['created_at']:
+                    marker = 'codex-rename-' + hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
+                    db.execute("UPDATE requests SET state='observed',detail='Matching Codex rename metadata observed',observed_uuid=?,command_ack=? WHERE request_id=?", (marker, 'Session renamed to: ' + rename, row['request_id']))
+                    return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            return row  # A model/user message cannot confirm a rename command.
         acknowledged = row['state'] == 'accepted' or reserve_expired
         reservations = []
         if acknowledged:
@@ -924,6 +1016,41 @@ class SubmissionJournal:
                         item = json.loads(line)
                     except (ValueError, UnicodeDecodeError):
                         continue
+                    if row['provider'] == 'codex':
+                        if not isinstance(item, dict):
+                            continue
+                        payload = item.get('payload')
+                        if (isinstance(payload, dict) and payload.get('thread_id') is not None
+                                and payload['thread_id'] != row['conversation_key']):
+                            return row
+                        expected = json.loads(row['payload'])['text']
+                        if expected.startswith('/model '):
+                            settings = payload.get('thread_settings') if isinstance(payload, dict) else None
+                            if (item.get('type') == 'event_msg' and isinstance(payload, dict) and payload.get('type') == 'thread_settings_applied'
+                                    and payload.get('thread_id') == row['conversation_key'] and isinstance(settings, dict)
+                                    and settings.get('model') == expected[7:]):
+                                marker = 'codex-model-' + hashlib.sha256(line).hexdigest()
+                                if db.execute('SELECT 1 FROM requests WHERE session_key=? AND observed_uuid=? AND request_id!=?', (row['session_key'], marker, row['request_id'])).fetchone():
+                                    continue
+                                db.execute("UPDATE requests SET state='observed',detail='Matching Codex model settings observed',observed_uuid=? WHERE request_id=?", (marker, row['request_id']))
+                                return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
+                            if codex_adapter.message(item) is not None:
+                                return row
+                            continue
+                        if expected == '/compact':
+                            if item.get('type') == 'event_msg' and isinstance(payload, dict) and payload.get('type') == 'context_compacted':
+                                marker = 'codex-compact-' + hashlib.sha256(line).hexdigest()
+                                if db.execute('SELECT 1 FROM requests WHERE session_key=? AND observed_uuid=? AND request_id!=?', (row['session_key'], marker, row['request_id'])).fetchone():
+                                    continue
+                                db.execute("UPDATE requests SET state='observed',detail='Codex context compaction event observed',observed_uuid=? WHERE request_id=?", (marker, row['request_id']))
+                                return db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone()
+                            if codex_adapter.message(item) is not None:
+                                return row  # Do not attribute a later turn's auto-compaction.
+                            continue
+                        message = codex_adapter.message(item)
+                        if not message or message['role'] != 'user':
+                            continue
+                        item = {'type': 'user', 'uuid': message['id'], 'message': {'content': message['text']}}
                     if not isinstance(item, dict) or item.get('type') != 'user' or item.get('isSidechain') or item.get('isCompactSummary'):
                         continue
                     if item.get('sessionId', row['session_key']) != row['session_key']:
@@ -1097,17 +1224,23 @@ class SubmissionJournal:
                 session = agent['session'] if agent else ''
                 detail = 'Session changed, ended, ambiguous, or not working; Escape not sent'
                 ready = False
-                if agent and agent['status'] in ('working', 'running') and sum(a['session'] == session for a in agents) == 1:
+                if agent and (agent.get('cli') != 'codex' or agent.get('capabilities', {}).get('interrupt') is True) and agent['status'] in ('working', 'running') and sum(a['session'] == session for a in agents) == 1:
                     recent = db.execute("SELECT 1 FROM interrupts WHERE session_key=? AND state IN ('requested','unknown') AND created_at>?", (session, time.time() - 5)).fetchone()
                     if recent:
                         detail = 'Recent interrupt already attempted; Escape not repeated'
                     else:
                         try:
-                            current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
-                            identity = current.get('agent_session') or {}
-                            ready = (current.get('agent') == 'claude' and current.get('pane_id') == agent['pane']
-                                     and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id'
-                                     and identity.get('value') == session and current.get('agent_status') in ('working', 'running'))
+                            if agent.get('cli') == 'codex':
+                                codex_adapter.verified(run, agent, ('working', 'running'))
+                                data = codex_adapter.recent(transcript(agent), display_text, agent['conversation'])
+                                ready = bool(data['turn']['id'] and not data['turn']['complete'])
+                                codex_adapter.verified(run, agent, ('working', 'running'))
+                            else:
+                                current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
+                                identity = current.get('agent_session') or {}
+                                ready = (current.get('agent') == 'claude' and current.get('pane_id') == agent['pane']
+                                         and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id'
+                                         and identity.get('value') == session and current.get('agent_status') in ('working', 'running'))
                         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                             detail = 'Cannot verify current session; Escape not sent'
                 result = dict(request_id=rid, thread=thread, state='unknown' if ready else 'rejected',
@@ -1186,6 +1319,25 @@ class SubmissionJournal:
             dispatch_ready = False
             if pending and pending['state'] in ('accepted', 'submitted', 'unknown'):
                 detail = 'Unresolved request blocks this session'
+            elif agent and agent.get('cli') == 'codex':
+                detail = 'Codex input requires a verified process and a supported input capability'
+                clearing = db.execute("SELECT 1 FROM requests WHERE thread=? AND state='context-clear-requested'", (thread,)).fetchone()
+                command = agent.get('conversation') and ((text.split(' ', 1)[0] in agent.get('capabilities', {}).get('commands', []) and codex_adapter.command_allowed(text))
+                    or (_model_selection and agent.get('capabilities', {}).get('change_model') is True and text.startswith('/model ')))
+                busy = ordinary and agent.get('conversation') and agent.get('capabilities', {}).get('send_while_busy') is True
+                states = ('idle', 'done', 'working', 'running') if busy else ('idle', 'done')
+                if clearing:
+                    detail = 'Codex clear is awaiting a verified conversation transition; nothing sent'
+                if not clearing and not codex_adapter.input_is_shell_escape(text) and (ordinary or command) and agent.get('codex_send') is True and (ids is None or agent.get('capabilities', {}).get('attachments') is True) and agent['status'] in states and sum(a['session'] == session_key for a in agents) == 1:
+                    try:
+                        codex_adapter.ready(run, agent, busy=bool(busy))
+                        if agent.get('conversation'):
+                            source = transcript(agent)
+                            with source.open('rb') as baseline:
+                                info = os.fstat(baseline.fileno())
+                        dispatch_ready = True
+                    except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                        detail = 'Cannot verify Codex process/conversation readiness; nothing sent'
             elif agent and sum(a['session'] == session_key for a in agents) != 1:
                 detail = 'Claude session has multiple live bindings'
             elif agent and agent['status'] in allowed_states:
@@ -1212,6 +1364,7 @@ class SubmissionJournal:
                 detail = 'Agent is not ready; commands require idle/done'
             state = 'unknown' if dispatch_ready else 'rejected'
             db.execute('INSERT INTO requests (request_id,thread,digest,state,detail,payload,source,dev,inode,offset,observed_uuid,session_key,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?)', (rid, thread, digest, state, 'Dispatch outcome unknown; never retry' if dispatch_ready else detail, encoded, str(source) if source else None, info.st_dev if info else None, info.st_ino if info else None, info.st_size if info else None, session_key, time.time()))
+            db.execute('UPDATE requests SET provider=?,conversation_key=?,provider_home=? WHERE request_id=?', (agent.get('cli', 'claude') if agent else 'claude', (agent.get('conversation') or '') if agent else '', (agent.get('codex_home') or '') if agent else '', rid))
             db.commit()  # Durable unknown BEFORE subprocess, even if this process dies next.
             if dispatch_ready:
                 generation = None
@@ -1219,7 +1372,10 @@ class SubmissionJournal:
                     try:
                         generation = self.process_generation(agent)
                     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
-                        pass  # Clear still works; identity continuation fails closed.
+                        pass  # Claude clear still works; identity continuation fails closed.
+                    if agent.get('cli') == 'codex' and generation is None:
+                        db.execute("UPDATE requests SET state='rejected',detail='Cannot pin Codex process for clear continuation; nothing sent' WHERE request_id=?", (rid,))
+                        return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (rid,)).fetchone())
                 try:
                     run('--session', agent['server'], 'agent', 'prompt', agent['pane'], text)
                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
@@ -1230,7 +1386,8 @@ class SubmissionJournal:
                         if generation:
                             db.execute('INSERT INTO clear_bindings (thread,server,pane,terminal,session,generation,deadline) VALUES (?,?,?,?,?,?,?) ON CONFLICT(thread) DO UPDATE SET session=excluded.session,generation=excluded.generation,deadline=excluded.deadline', (thread, agent['server'], agent['pane'], agent['terminal'], agent['session'], generation, time.time() + 120))
                     elif ordinary:
-                        db.execute("UPDATE requests SET state='accepted', detail='Sent to CLI through Herdr; native queue acceptance and execution are not confirmed',forwarded_at=? WHERE request_id=?", (time.time(), rid))
+                        detail = ('Sent to Codex through Herdr; terminal receipt, execution and conversation identity are not confirmed' if agent.get('cli') == 'codex' else 'Sent to CLI through Herdr; native queue acceptance and execution are not confirmed')
+                        db.execute("UPDATE requests SET state='accepted', detail=?,forwarded_at=? WHERE request_id=?", (detail, time.time(), rid))
                     else:
                         db.execute("UPDATE requests SET state='submitted', detail='Command forwarded; receipt and completion not confirmed',forwarded_at=? WHERE request_id=?", (time.time(), rid))
             return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (rid,)).fetchone())
@@ -1338,9 +1495,10 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     def live_agents():
         discovered = discover()
         agents = journal.bind_discovered(discovered)
-        return thread_registry.Discovery((a for a in agents if discover_all or a['session'] in allowed or any(
-            hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
-            for sid in allowed)), complete=getattr(discovered, 'complete', True))
+        return thread_registry.Discovery((a for a in agents if discover_all or (a.get('cli') != 'codex' and (
+            a['session'] in allowed or any(
+                hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
+                for sid in allowed)))), complete=getattr(discovered, 'complete', True))
 
     def ordered_threads(reorder=None):
         # Bind /clear and authorize before assigning/exporting. Discovery runs
@@ -1353,7 +1511,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         result = registry.lookup(discover_ordered, reorder=reorder)
         return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
                 'project_prs_enabled': project_prs.enabled, 'order_revision': result['order_revision'],
-                'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal')} for a in result['threads']]}
+                'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home')} for a in result['threads']]}
 
     # Load/create credentials only after the listener binds successfully below.
     # A failed duplicate-port start must never rotate the running server's token.
@@ -1459,6 +1617,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     self.connection.settimeout(15)
                     payload = json.loads(self.rfile.read(length))
                     agents = live_agents()
+                    if isinstance(payload, dict) and any(a['id'] == payload.get('thread') and a.get('cli') == 'codex' and a.get('capabilities', {}).get('attachments') is not True for a in agents):
+                        return self.reply(403, {'error': 'Screenshots are unavailable for this Codex session'})
                     return self.reply(200, journal.attachments.upload(payload, agents))
                 except (ValueError, UnicodeError) as exc:
                     return self.reply(400, {'error': str(exc)})
@@ -1475,6 +1635,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 self.connection.settimeout(10)
                 payload = json.loads(self.rfile.read(length))
                 agents = live_agents()
+                if self.path != '/api/send' and isinstance(payload, dict) and any(a['id'] == payload.get('thread') and a.get('cli') == 'codex' and not ((self.path == '/api/interrupt' and a.get('capabilities', {}).get('interrupt') is True) or (self.path == '/api/model' and a.get('capabilities', {}).get('change_model') is True)) for a in agents):
+                    return self.reply(403, {'error': 'This operation is unavailable for Codex; no input sent'})
                 if self.path == '/api/interrupt':
                     return self.reply(200, journal.interrupt(payload, agents))
                 if self.path == '/api/model':
@@ -1553,9 +1715,12 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         return self.reply(200, {'evidence': journal.reconciliation_evidence(query['thread'][0], agents)})
                     if parsed.path == '/api/submission':
                         key = parse_qs(parsed.query).get('thread', [''])[0]
-                        if not any(a['id'] == key for a in agents):
+                        agent = next((a for a in agents if a['id'] == key), None)
+                        if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
-                        return self.reply(200, {'submission': journal.status(key, next(a['session'] for a in agents if a['id'] == key)), 'context_clear': journal.context_clear_status(key)})
+                        if agent.get('cli') == 'codex':
+                            return self.reply(200, {'submission': journal.status(key, agent['session']), 'context_clear': journal.context_clear_status(key), 'codex_send': agent.get('codex_send') is True})
+                        return self.reply(200, {'submission': journal.status(key, agent['session']), 'context_clear': journal.context_clear_status(key)})
                     if parsed.path == '/api/messages':
                         query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
                         if (set(query) - {'thread', 'revision'} or 'thread' not in query
@@ -1566,6 +1731,37 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         agent = next((a for a in agents if a['id'] == key), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        if agent.get('cli') == 'codex' and agent.get('capabilities', {}).get('structured_messages') is True:
+                            path = transcript(agent)
+                            info = path.stat()
+                            result = codex_adapter.recent(path, display_text, agent['conversation'])
+                            codex_adapter.verified(run, agent)
+                            after = path.stat()
+                            if (info.st_dev, info.st_ino) != (after.st_dev, after.st_ino) or after.st_size < info.st_size:
+                                raise ValueError('Codex rollout replaced or truncated while reading')
+                            if agent['status'] in ('blocked', 'unknown'):
+                                screen, _ = codex_adapter.preview(run, agent)
+                                result['terminal_preview'] = display_text(screen)
+                                result['notice'] = 'Codex requires attention in its original terminal. This screen is display-only; no approval will be sent.'
+                            if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                                stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, agent['status'], result.get('terminal_preview'), int(time.time() // 60))
+                                revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
+                                if query.get('revision') == [revision]:
+                                    return self.reply(200, {'unchanged': True, 'revision': revision})
+                                result['revision'] = revision
+                            return self.reply(200, result)
+                        if agent.get('cli') == 'codex':
+                            text, bounded = codex_adapter.preview(run, agent)
+                            text = display_text(text)
+                            if not any((a['id'], a.get('project')) == (agent['id'], agent.get('project')) for a in live_agents()):
+                                return self.reply(404, {'error': 'Codex terminal ended or changed'})
+                            revision = hmac.new(conversation_search.secret, (key + '\0' + text).encode(), hashlib.sha256).hexdigest()
+                            if query.get('revision') == [revision]:
+                                return self.reply(200, {'unchanged': True, 'revision': revision})
+                            return self.reply(200, {'messages': [], 'model': None, 'model_source': None,
+                                'activity': None, 'bounded': bounded, 'read_only': agent.get('codex_send') is not True,
+                                'terminal_preview': text, 'revision': revision,
+                                'notice': ('Codex live terminal preview. ' + ('Ordinary text and screenshot file references can be sent only while idle; PR buttons send ordinary prompts and dictation edits your local draft. ' if agent.get('codex_send') is True else 'Sending is unavailable on this server. ') + 'Herdr acceptance is not receipt or execution proof. Conversation ID and terminal draft state are not exposed. Avoid simultaneous terminal input. Structured history, automatic readback, hands-free, commands, model changes and interruption remain unavailable.')})
                         paths = list((Path.home() / '.claude/projects').glob('*/' + agent['session'] + '.jsonl'))
                         if not paths:
                             return self.reply(200, {'messages': [], 'model': None, 'model_source': None, 'activity': None, 'bounded': False, 'notice': '', 'transcript_pending': True})
@@ -1630,7 +1826,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             terminal_qr(private_url, qr_module)
         print(('Discovery enabled for this user: select a thread to read its transcript.' if discover_all else 'Only explicitly allowed sessions are exposed.') + ' Coordinated control: NOT fully safe; no atomic identity/draft guard. Avoid terminal typing and other controllers.', flush=True)
         if claude_integration_installed() is False:
-            print('WARNING: the Herdr Claude integration is not installed, so Herdr reports no session IDs and Harken will list no threads. '
+            print('WARNING: the Herdr Claude integration is not installed, so Claude conversations will not be listed. Codex terminal previews are independent. '
                   'Run "herdr integration install claude", then restart or resume your Claude sessions.', file=sys.stderr, flush=True)
         try:
             server.serve_forever()
@@ -1648,7 +1844,7 @@ def main():
     parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; Harken server remains on loopback')
     access = parser.add_mutually_exclusive_group(required=True)
     access.add_argument('--allow-session', action='append', default=[], help='Exact Claude session UUID; repeat to allow more')
-    access.add_argument('--discover', action='store_true', help='Authorize discovery and selected-thread reading for this user\'s live Herdr Claude sessions')
+    access.add_argument('--discover', action='store_true', help='Authorize discovery and coordinated control of this user\'s live Herdr Claude and Codex sessions')
     parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for credentials and the submission journal; optional config.json sets allowed_skills and voice_gateway')
     parser.add_argument('--connectors-config', help='Private 0600 JSON with Harken inbox and project mappings; reads externally landed PR snapshots only')
     parser.add_argument('--rotate-token', action='store_true', help='Explicitly replace the persistent bearer token on this startup; all clients must pair again')

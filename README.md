@@ -46,10 +46,16 @@ packages linked below remain old and unmodified; installing them does not provid
 the architecture described here. No 0.4.0 release download is published here.
 
 Harken presents existing Herdr-hosted coding sessions in a browser or Windows
-client. It does not start a replacement agent. The current session adapter
-supports Claude Code; Codex and arbitrary standalone terminals are not yet
-implemented. Phone use requires a working local SSH forward or a separately
-configured trusted HTTPS endpoint.
+client. It does not start a replacement agent. Claude Code supports structured
+conversation reads and coordinated control. Codex sessions with a trusted Herdr
+conversation binding and `--no-daemon` support structured history/search, receipts,
+readback, hands-free, rename, clear, compaction and best-effort Stop. Other Codex sessions use labeled
+**live terminal previews** with idle-only Send, screenshot references, PR prompts
+and dictation. Verified Codex busy Send follows native steering/buffering; model
+switching requires an explicit native catalog and saved settings confirmation.
+Phone use requires
+a working local SSH forward or a separately configured trusted HTTPS endpoint.
+See [Codex capabilities and parity gaps](docs/codex.md).
 
 Start with [Quick Start](docs/quick-start.md) and read
 [Known Limitations](docs/known-limitations.md) before starting the server.

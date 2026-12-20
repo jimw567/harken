@@ -21,6 +21,13 @@ sessions only, not the Harken product or favicon. Claude and its mark belong
 to Anthropic; this use does not imply endorsement. The upstream repository
 is MIT-licensed as reproduced below; trademark rights are not granted by MIT.
 
+The OpenAI knot inline SVG used to identify attached Codex sessions is adapted
+from apps/marketing/public/harnesses/openai_dark.svg at the same pinned revision
+(viewBox 100 100 411 411). The path is unchanged; white fill becomes currentColor,
+and display/accessibility/data attributes are adapted. The mark belongs to
+OpenAI and identifies the attached CLI only; it is not Harken branding or an
+endorsement. Trademark rights are not granted by the upstream MIT license.
+
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.

@@ -4,6 +4,8 @@ let voiceInitialized = false;
 // Only trusted static SVG enters innerHTML; labels remain text/attributes.
 // Claude starburst: pinned T3 asset; see ui/THIRD_PARTY_NOTICES.
 const claudeProviderIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" aria-hidden="true" focusable="false" data-provider-icon="claude" preserveAspectRatio="xMidYMid" viewBox="0 0 256 257"><path fill="#D97757" d="m50.228 170.321 50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758 7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42 0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426 5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157-3.434 4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z"></path></svg>';
+// OpenAI mark for attached Codex sessions; pinned T3 asset, see THIRD_PARTY_NOTICES.
+const codexProviderIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" aria-hidden="true" focusable="false" data-provider-icon="codex" preserveAspectRatio="xMidYMid" viewBox="100 100 411 411"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z"/></svg>';
 const controlPaths = {
   send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   pending: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
@@ -15,6 +17,9 @@ const controlPaths = {
 };
 function controlIcon(name) {
   return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + controlPaths[name] + '</svg>';
+}
+function providerIcon(cli) {
+  return cli === 'claude' ? claudeProviderIcon : cli === 'codex' ? codexProviderIcon : controlIcon('model').replace('<svg ', '<svg data-provider-icon="generic" ');
 }
 $('model-trigger').insertAdjacentHTML('afterbegin', controlIcon('model'));
 const modelCliLabel = document.createElement('span'); modelCliLabel.id = 'model-cli-label';
@@ -324,11 +329,15 @@ function normalizeTranscriptMessage(message) {
   }
   return message;
 }
-function displayTranscriptMessages(messages) {
+function displayTranscriptMessages(messages, entries = []) {
+  // A local command stays in history even if /clear replaces the transcript.
+  // Suppress only its distinctly matched transcript copy, never lifecycle status.
+  const echoedCommands = new Set(entries.filter(entry => entry.text.trimStart().startsWith('/') && entry.transcriptSeen && entry.transcriptId).map(entry => entry.transcriptId));
   const displayed = [];
   const transcriptClear = message => message?.commandSource === 'transcript' && message.command === '/clear';
   const clearStatus = message => message?.command === '/clear' && ['context-clear-requested','context-changed','context-cleared'].includes(message.state);
   for (const message of messages) {
+    if (echoedCommands.has(message.id) && (message.kind === 'command' || message.role === 'user') && !clearStatus(message)) continue;
     // Coalesce adjacent copies of the same CLI envelope and prefer a structured
     // status in that run. Keep separate requests and intervening conversation.
     if (transcriptClear(message) && (transcriptClear(displayed.at(-1)) || clearStatus(displayed.at(-1)))) continue;
@@ -461,9 +470,15 @@ const screenshotPicker = document.createElement('input'); screenshotPicker.type 
 const screenshotButton = document.createElement('button'); screenshotButton.type = 'button'; screenshotButton.id = 'attach-screenshot'; screenshotButton.setAttribute('aria-label', 'Attach screenshot'); screenshotButton.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9M6 15l9-9"/></svg>'; screenshotButton.title = 'PNG/JPEG, 5 MiB. Uploaded to Harken server host only when you Send. File reference, not native attachment.';
 $('prompt').before(screenshotButton, screenshotPicker);
 screenshotButton.onclick = () => screenshotPicker.click();
+function supportsThreadAction(action, thread = threads.find(item => item.id === selected)) {
+  if (!thread || thread.read_only === true || thread.capabilities?.[action] === false) return false;
+  if (thread.cli !== 'codex') return true;
+  if (action === 'send') return thread.codex_send === true;
+  return thread.codex_send === true && thread.capabilities?.[action] === true;
+}
 function renderScreenshot() {
   screenshotStrip.replaceChildren();
-  screenshotButton.disabled = !selected || !attachmentsEnabled || uploadingScreenshot || sending;
+  screenshotButton.disabled = !selected || !attachmentsEnabled || uploadingScreenshot || sending || !supportsThreadAction('attachments');
   const shot = screenshotDrafts.get(selected);
   if (!shot) return;
   const img = document.createElement('img'); img.src = shot.url; img.alt = 'Unsent screenshot preview';
@@ -473,7 +488,7 @@ function renderScreenshot() {
   screenshotStrip.append(img, label, remove);
 }
 function addScreenshot(file) {
-  if (!selected || !attachmentsEnabled || sending || uploadingScreenshot) { $('notice').textContent = 'Screenshot upload unavailable. Check the connection and install Pillow on the Harken server.'; return; }
+  if (!selected || !attachmentsEnabled || !supportsThreadAction('attachments') || sending || uploadingScreenshot) { $('notice').textContent = 'Screenshot upload unavailable for this session. Check the connection and server capabilities.'; return; }
   if (!['image/png', 'image/jpeg'].includes(file.type) || !file.size || file.size > 5 * 1024 * 1024) { $('notice').textContent = 'Use one PNG/JPEG up to 5 MiB (16 megapixels maximum).'; return; }
   if (screenshotDrafts.has(selected)) { $('notice').textContent = 'One screenshot per prompt. Remove the existing image first.'; return; }
   screenshotDrafts.set(selected, {file, url:URL.createObjectURL(file), upload_id:crypto.randomUUID()}); composer();
@@ -696,6 +711,7 @@ function projectPrActionBlock(context, action) {
   if (!projectPrsIsOpen() || !projectPrsEnabled || projectPrsRequest || context.epoch !== projectPrsEpoch
       || context.thread !== selected || context.generation !== connectionGeneration || context.endpoint !== scope()
       || context.project !== thread?.project) return 'Project view changed. Refresh the snapshot before acting.';
+  if (!supportsThreadAction('project_pr_actions', thread)) return 'PR actions are unavailable for this session.';
   if (!context.url) return 'A valid PR URL is required.';
   if (context.state !== 'OPEN') return 'Actions require an open, non-draft PR snapshot.';
   if (context.status !== 'ok' && context.status !== 'stale') return 'Refresh the unavailable snapshot before acting.';
@@ -852,7 +868,7 @@ function save(kind, id, value) {
   try { sessionStorage.setItem(storageKey(kind, id), JSON.stringify(value)); } catch {}
 }
 // Page-local send echoes are display history only, never a dispatch queue or
-// receipt authority. Keep every ordinary send, not just the latest status card.
+// receipt authority. Keep commands too, even when they leave no transcript row.
 const sentPrompts = new Map(), sentPromptNodes = new Map();
 let sentPromptViewKey = null;
 function sentPromptEntries(id) {
@@ -863,9 +879,15 @@ function sentPromptEntries(id) {
   }
   return sentPrompts.get(key);
 }
+function renameAcknowledgment(text, acknowledgment) {
+  return typeof text === 'string' && validRename(text) && acknowledgment === 'Session renamed to: ' + text.slice(8) ? acknowledgment : null;
+}
 function rememberSentPrompt(id, record) {
-  if (!record?.request_id || typeof record.text !== 'string' || !record.text.trim() || record.text.trimStart().startsWith('/')) return;
+  if (!record?.request_id) return;
   const entries = sentPromptEntries(id), prior = entries.find(entry => entry.request_id === record.request_id);
+  const text = typeof record.text === 'string' ? record.text : prior?.text;
+  if (typeof text !== 'string' || !text.trim()) return;
+  record = {...record, text};
   if (prior) Object.assign(prior, record, {startedAt:prior.startedAt});
   else entries.push({...record, startedAt:record.startedAt || Date.now(), afterId:[...(visibleHistory.get(scope() + ':' + id)?.keys() || [])].at(-1) || null});
   const keep = entries.filter((entry, index) => index >= entries.length - HISTORY_MIN_PROMPTS || entry.startedAt >= Date.now() - HISTORY_AGE_MS);
@@ -889,7 +911,9 @@ function matchSentPrompts(entries, transcript) {
     // Trust receipt UUIDs first, but do not turn a heuristic match into a receipt.
     // Legacy greedy display matches remain suppressed if already viewed; only
     // current conservative matches are eligible for new response associations.
-    if (entry.observed_uuid) {
+    // Rename receipts can point to hidden metadata, not the displayed command.
+    // Keep exact display matching available without changing that receipt.
+    if (entry.observed_uuid && (!entry.text.trimStart().startsWith('/') || history.has(entry.observed_uuid))) {
       if (entry.transcriptId !== entry.observed_uuid) delete entry.transcriptSeen;
       entry.transcriptId = entry.observed_uuid; entry.matchMethod = 'receipt';
     } else if (entry.matchMethod !== 'text') {
@@ -903,7 +927,10 @@ function matchSentPrompts(entries, transcript) {
     const text = promptMatchText(entry.text);
     const anchor = transcript.findIndex(message => message.id === entry.afterId);
     if (anchor < 0 && entry.afterId !== null) continue;
-    const candidates = transcript.slice(anchor + 1).filter(message => message.role === 'user' && message.kind !== 'command' && !used.has(message.id)
+    const command = entry.text.trimStart().startsWith('/');
+    const candidates = transcript.slice(anchor + 1).filter(message => (command
+      ? message.kind === 'command' || message.role === 'user'
+      : message.role === 'user' && message.kind !== 'command') && !used.has(message.id)
       && (!Number.isFinite(Date.parse(message.timestamp)) || Date.parse(message.timestamp) >= entry.startedAt)
       && promptMatchText(message.text) === text);
     if (!candidates.length) continue;
@@ -927,7 +954,9 @@ function matchSentPrompts(entries, transcript) {
   for (const entry of entries) {
     if (!entry.transcriptId || !history.has(entry.transcriptId)) continue;
     entry.transcriptSeen = true;
-    if (history.get(entry.transcriptId).role === 'user' && (entry.matchMethod === 'text' || entry.matchMethod === 'receipt')) matched.set(entry.transcriptId, entry);
+    const acknowledgment = renameAcknowledgment(entry.text, history.get(entry.transcriptId).command_ack);
+    if (acknowledgment) entry.command_ack = acknowledgment;
+    if (!entry.text.trimStart().startsWith('/') && history.get(entry.transcriptId).role === 'user' && (entry.matchMethod === 'text' || entry.matchMethod === 'receipt')) matched.set(entry.transcriptId, entry);
   }
   return matched;
 }
@@ -964,7 +993,7 @@ function renderSentPrompts() {
   const matched = matchSentPrompts(entries, [...history.values()]);
   if (selected) save('sentPrompts', selected, entries);
   associateTranscriptReplies(view, matched, [...history.values()]);
-  const keep = new Set(entries.filter(entry => !entry.transcriptSeen).map(entry => entry.request_id));
+  const keep = new Set(entries.filter(entry => !entry.transcriptSeen || entry.text.trimStart().startsWith('/')).map(entry => entry.request_id));
   for (const [id, node] of sentPromptNodes) if (key !== sentPromptViewKey || !keep.has(id)) { node.remove(); sentPromptNodes.delete(id); }
   sentPromptViewKey = key;
   const timeline = [...view.children].filter(node => node.dataset.messageId && !node.classList.contains('sent-prompt'));
@@ -977,9 +1006,19 @@ function renderSentPrompts() {
       node.dataset.messageId = 'sent-' + entry.request_id; node.dataset.messageTimestamp = new Date(entry.startedAt).toISOString();
       const role = document.createElement('div'); role.className = 'role'; role.textContent = 'YOU';
       const time = document.createElement('time'); time.dateTime = node.dataset.messageTimestamp; time.textContent = new Date(entry.startedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); role.append(time);
-      const text = document.createElement('div'); text.className = 'markdown'; text.append(renderMarkdown(entry.text));
+      const text = document.createElement('div'); text.className = 'markdown';
+      if (entry.text.trimStart().startsWith('/')) { node.classList.add('sent-command'); text.textContent = entry.text; }
+      else text.append(renderMarkdown(entry.text));
       node.append(role, text); sentPromptNodes.set(entry.request_id, node);
     }
+    const acknowledgment = renameAcknowledgment(entry.text, entry.command_ack);
+    let acknowledgmentNode = node.querySelector('.command-ack');
+    if (acknowledgment) {
+      if (!acknowledgmentNode) { acknowledgmentNode = document.createElement('div'); acknowledgmentNode.className = 'command-ack'; node.append(acknowledgmentNode); }
+      acknowledgmentNode.textContent = acknowledgment;
+    } else acknowledgmentNode?.remove();
+    const requestStatus = timeline.findIndex(item => item.dataset.messageId === 'clear-event-' + entry.request_id);
+    if (requestStatus >= 0) { buckets[requestStatus].push(node); continue; }
     const anchor = timeline.findIndex(item => item.dataset.messageId === entry.afterId);
     let position = anchor < 0 ? 0 : anchor + 1;
     for (let index = anchor + 1; index < timeline.length; index++) {
@@ -1086,11 +1125,12 @@ function validSkillInvocation(text) {
 let interruptBusy = false;
 const interrupts = new Map();
 function stopAgentMode() {
-  return connectionReady && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && !$('prompt').value.trim() && !screenshotDrafts.has(selected);
+  const thread = threads.find(t => t.id === selected);
+  return connectionReady && supportsThreadAction('interrupt', thread) && ['working','running'].includes(thread?.status) && !$('prompt').value.trim() && !screenshotDrafts.has(selected);
 }
 function canInterrupt() {
   const recent = interrupts.get(scope() + ':' + selected) || saved('interrupt', selected);
-  return connectionReady && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
+  return supportsThreadAction('interrupt') && connectionReady && !interruptBusy && !browserTokenUpdating && !sending && !uploadingScreenshot && !switchingModel && statusReady.has(selected) && (!desktop || desktopConnected)
     && ['working','running'].includes(threads.find(t => t.id === selected)?.status) && (!recent || Date.now() - recent.startedAt >= 5000);
 }
 async function stopAgent() {
@@ -1123,7 +1163,7 @@ async function stopAgent() {
   }
 }
 function directSendReady(thread) {
-  return thread && ['idle', 'done', 'working', 'running'].includes(thread.status);
+  return supportsThreadAction('send', thread) && (thread.cli === 'codex' && thread.capabilities?.send_while_busy !== true ? ['idle','done'].includes(thread.status) : ['idle', 'done', 'working', 'running'].includes(thread.status));
 }
 let sizedDraft = null, sizedWidth = null, sizedFont = null, sizedViewport = null;
 function sizeDraft() {
@@ -1210,6 +1250,14 @@ function submissionBlockReason(text = $('prompt').value) {
   const thread = threads.find(item => item.id === selected);
   const record = submissions.get(selected) || saved('submission', selected);
   if (!thread) return 'Select a thread.';
+  if (thread.cli === 'codex') {
+    if (!supportsThreadAction('send', thread)) return 'Codex sending is unavailable on this server.';
+    if (thread.context_clear_pending) return 'Codex clear is awaiting a verified conversation transition. Nothing sent.';
+    if (text.trimStart().startsWith('!')) return 'Codex shell escapes are unavailable in Harken; Send is for agent prompts, not host commands.';
+    if (!['idle','done'].includes(thread.status) && !(thread.capabilities?.send_while_busy === true && ['working','running'].includes(thread.status) && !text.trimStart().startsWith('/'))) return 'Codex input requires a ready session; commands require idle.';
+    if (text.trimStart().startsWith('/') && !((thread.capabilities?.commands?.includes('/rename') && validRename(text)) || (['/compact','/clear'].includes(text) && thread.capabilities?.commands?.includes(text)))) return 'This Codex command is unavailable; supported commands: ' + (thread.capabilities?.commands?.join(', ') || 'none') + '.';
+    if (screenshotDrafts.has(selected) && !supportsThreadAction('attachments', thread)) return 'Screenshots are unavailable for this Codex session.';
+  }
   if (!connectionReady) return 'Reconnect to the Harken server.';
   if (!compatibilityChecked || compatibilityError) return compatibilityError || 'Verify matching Harken versions first.';
   if (desktop && !desktopConnected) return 'Reconnect to the Harken server.';
@@ -1235,6 +1283,7 @@ function composer() {
   $('send-button').dataset.action = stopMode ? 'stop' : 'send';
   $('send-button').disabled = stopMode ? !canInterrupt() : !available || uploadingScreenshot || (!$('prompt').value.trim() && !screenshotDrafts.has(selected));
   const stopMenu = $('stop-agent');
+  if ($('handsfree')) $('handsfree').disabled = !supportsThreadAction('handsfree', thread) && !handsfree;
   projectPrsToggle.disabled = !thread || browserTokenUpdating || (desktop && !desktopConnected);
   if (stopMenu) {
     const working = connectionReady && ['working','running'].includes(thread?.status);
@@ -1244,6 +1293,7 @@ function composer() {
   $('send-warning').textContent = 'Coordinated control: Herdr has no atomic expected-identity or empty-draft check. Avoid concurrent terminal input. No terminal approvals or automatic resend.';
   $('send-warning').hidden = true;
   const reason = !thread ? 'Select a thread.'
+    : thread.cli === 'codex' ? submissionBlockReason() || (thread.capabilities?.send_while_busy ? 'Send once to the same Codex; native CLI may steer or buffer input. Execution is not confirmed.' : 'Send ordinary text once to idle Codex; delivery is not independently confirmed.')
     : !connectionReady ? 'Reconnect to the Harken server. If it restarted, update the token in Settings > Connection.'
     : desktop && !desktopConnected ? 'Reconnect to the Harken server.'
     : browserTokenUpdating ? 'Updating connection token. No messages will be resent.'
@@ -1345,6 +1395,8 @@ function promptRejection(text) {
   if (new TextEncoder().encode(text).length > 32768) return 'The prompt exceeds the 32 KiB limit. Shorten it and try again.';
   if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return 'The prompt contains unsupported control characters. Remove them and try again.';
   if (text.trimStart().startsWith('<')) return 'Prompts starting with "<" are blocked as command-like input. Start with plain text instead.';
+  const thread = threads.find(thread=>thread.id===selected);
+  if (text.trimStart().startsWith('/') && thread?.cli === 'codex' && !((thread.capabilities?.commands?.includes('/rename') && validRename(text)) || (['/compact','/clear'].includes(text) && thread.capabilities?.commands?.includes(text)))) return 'This Codex command is unavailable; use the original terminal.';
   if (!text.trimStart().startsWith('/')) return null;
   if (!['/cost', '/context', '/clear', '/compact'].includes(text) && !validRename(text) && !validSkillInvocation(text)) {
     const command = /^\/[A-Za-z0-9][A-Za-z0-9_:-]{0,79}(?=\s|$)/.exec(text.trimStart())?.[0];
@@ -1456,7 +1508,7 @@ async function selectModel(model) {
       data = await response.json(); if (!response.ok) throw new Error(data.error || 'Model change not confirmed');
     }
     if (generation !== connectionGeneration) return;
-    modelChanges.set(id, {model, state:data.submission?.state === 'rejected' ? 'Rejected: ' + data.submission.detail : 'Requested; awaiting session confirmation (not resent).'});
+    modelChanges.set(id, {model, confirmed:data.submission?.model_change_state === 'confirmed', state:data.submission?.state === 'rejected' ? 'Rejected: ' + data.submission.detail : data.submission?.model_change_state === 'confirmed' ? 'Confirmed by saved Codex session settings.' : 'Requested; awaiting session confirmation (not resent).'});
     if (data.submission) { submissions.set(id, data.submission); save('submission', id, data.submission); }
   } catch { if (generation === connectionGeneration) modelChanges.set(id, {model, state:'Delivery unconfirmed. No automatic retry.'}); }
   finally { switchingModel = false; if (selected === id) { composer(); updatePicker(); } }
@@ -1471,10 +1523,8 @@ function retainedModelWhileProviderLocked(entry, model) {
 }
 function updatePicker(thread = threads.find(t => t.id === selected)) {
   const active = thread?.cli;
-  const providerIcon = $('model-trigger').querySelector('svg');
-  if (providerIcon.dataset.providerIcon !== (active === 'claude' ? 'claude' : 'generic')) {
-    providerIcon.outerHTML = active === 'claude' ? claudeProviderIcon : controlIcon('model').replace('<svg ', '<svg data-provider-icon="generic" ');
-  }
+  const icon = $('model-trigger').querySelector('svg');
+  if (icon.dataset.providerIcon !== (['claude','codex'].includes(active) ? active : 'generic')) icon.outerHTML = providerIcon(active);
   const provider = inspectedProvider || active || 'claude';
   const retained = retainedModelWhileProviderLocked(active ? {
     driverKind: active, enabled: false, isAvailable: true, models: [],
@@ -1490,7 +1540,7 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
     const width = Math.ceil(Math.max(...names.map(name => measure.measureText(name).width)) + measure.measureText(active === 'claude' ? '' : providerNames[active] || 'CLI').width) + 82;
     document.querySelector('.composer').style.setProperty('--model-picker-width', Math.max(180, width) + 'px');
   }
-  $('model-label').textContent = selectedChange ? selectedChange.model + ' (requested)' : thread ? (configuredChoice?.label || retained?.name || 'Model unknown') : 'Select a thread';
+  $('model-label').textContent = selectedChange ? selectedChange.model + (selectedChange.confirmed ? ' (confirmed)' : ' (requested)') : thread ? (configuredChoice?.label || retained?.name || 'Model unknown') : 'Select a thread';
   $('model-trigger').setAttribute('aria-label', 'Provider and model');
   $('model-trigger').title = thread ? (providerNames[active] || 'Unknown CLI') + ' / ' + ($('model-label').textContent) + ' / attached session' : 'Inspect providers and models';
   const query = $('model-search').value.trim().toLowerCase();
@@ -1504,7 +1554,7 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
     button.setAttribute('aria-pressed', String(provider === key));
     const label = document.createElement('span'); label.textContent = name;
     const detail = document.createElement('small');
-    detail.textContent = key === active ? 'Attached / locked' : key === 'codex' ? 'Adapter pending' : 'Not attached';
+    detail.textContent = key === active ? 'Attached / locked' : key === 'codex' ? 'Live terminal preview' : 'Not attached';
     button.append(label, detail);
     button.onclick = () => { inspectedProvider = key; updatePicker(); };
     rail.append(button);
@@ -1512,13 +1562,13 @@ function updatePicker(thread = threads.find(t => t.id === selected)) {
   if (focusedProvider) rail.querySelector('[data-provider="' + focusedProvider + '"]')?.focus({preventScroll: true});
   const results = $('model-results'); results.replaceChildren();
   const modelLabel = provider === active ? retained?.name || 'Unknown / not exposed' : 'No session model';
-  const searchable = [providerNames[provider], modelLabel, provider === 'codex' ? 'adapter pending' : ''].join(' ').toLowerCase();
+  const searchable = [providerNames[provider], modelLabel, provider === 'codex' ? 'terminal preview' : ''].join(' ').toLowerCase();
   const row = document.createElement('div'); row.className = 'model-option';
   const label = document.createElement('strong');
   label.textContent = query && !searchable.includes(query) ? 'No matching models' : modelLabel;
   const detail = document.createElement('small');
   detail.textContent = query && !searchable.includes(query) ? 'Try a provider name or the session model.'
-    : provider === 'codex' && active !== 'codex' ? 'Codex adapter is not implemented. No model catalog is connected.'
+    : provider === 'codex' ? thread?.capabilities?.structured_messages === true ? 'Verified Codex conversation and recorded turn model. Model changes are unavailable without a supported catalog.' : 'Codex terminal preview and idle sending; structured history requires a trusted no-daemon conversation binding. Model changes are unavailable.'
     : provider !== active ? 'Select a thread attached to this provider to inspect its model.'
     : retained ? 'Reported by the attached session. Switching is unavailable.' : 'This adapter does not expose a verified model. No model is assumed.';
   row.append(label, detail); results.append(row);
@@ -2326,7 +2376,7 @@ function navigation() {
   }
   $('count').textContent = groups.size;
   $('filter-status').textContent = cliFilter === 'codex'
-    ? 'Codex adapter not implemented yet. No Codex sessions are exposed.'
+    ? groups.size ? 'Codex: verified conversations or labeled terminal previews; controls follow session capabilities.' : 'No live Codex sessions discovered.'
     : groups.size ? '' : 'No matching threads.';
   updatePicker();
   for (const items of groups.values()) {
@@ -2411,6 +2461,7 @@ async function refresh() {
           const sameRequest = result.submission.request_id === local?.request_id;
           const record = {...result.submission, text:sameRequest ? local?.text : undefined, preserveDraft:sameRequest && local?.preserveDraft === true, startedAt:sameRequest ? local?.startedAt : undefined};
           submissions.set(id, record); save('submission', id, record);
+          if (record.requested_model && record.model_change_state === 'confirmed') modelChanges.set(id, {model:record.requested_model,confirmed:true,state:'Confirmed by saved Codex session settings.'});
           voiceDelivery(id, record);
           if (!local?.preserveDraft && ['observed', 'context-clear-requested', 'context-changed', 'context-cleared'].includes(record.state) && local?.request_id === record.request_id && local?.text !== undefined && (drafts.get(id) ?? saved('draft', id, '')) === local.text) {
             drafts.set(id, ''); save('draft', id, ''); $('prompt').value = '';
@@ -2424,6 +2475,9 @@ async function refresh() {
         // A later ordinary prompt must not hide completion of an earlier clear.
         // Older servers may expose the event only as the latest submission.
         const clearRecord = result.context_clear || (['context-clear-requested','context-changed','context-cleared'].includes(result.submission?.state) ? result.submission : null);
+        thread.context_clear_pending = thread.cli === 'codex' && clearRecord?.state === 'context-clear-requested';
+        const storedThread = threads.find(item => item.id === id);
+        if (storedThread) storedThread.context_clear_pending = thread.context_clear_pending;
         if (clearRecord?.request_id && ['context-clear-requested','context-changed','context-cleared'].includes(clearRecord.state)) {
           const clearState = clearRecord.state === 'context-cleared' ? 'context-changed' : clearRecord.state; // Legacy servers overstated SID-only evidence.
           const clearTime = Number.isFinite(clearRecord.created_at) ? clearRecord.created_at * 1000 : local?.request_id === clearRecord.request_id ? local.startedAt : undefined;
@@ -2447,6 +2501,7 @@ async function refresh() {
       const data = response.unchanged === true ? cached : response;
       if (!data) throw new Error('Conversation snapshot unavailable');
       messageSnapshot = {key:snapshotKey, data};
+      thread.codex_turn = thread.cli === 'codex' && data.structured_messages === true ? data.turn : null;
       if (data.activity && typeof data.activity.id === 'string' && typeof data.activity.text === 'string') {
         const prior = latestActivities.get(id);
         if (prior?.id !== data.activity.id) {
@@ -2457,11 +2512,29 @@ async function refresh() {
       }
       updateActivity();
       thread.model = typeof data.model === 'string' && data.model ? data.model : null;
-      thread.model_notice = thread.model
-        ? 'Last response model reported by the session transcript; the next response may use a different model. Switching is unavailable.'
+      thread.model_notice = thread.cli === 'codex'
+        ? thread.model ? 'Last Codex turn model from the verified conversation; next-turn selection may differ.' : 'Codex model unavailable until a verified conversation records a turn.'
+        : thread.model ? 'Last response model reported by the session transcript; the next response may use a different model. Switching is unavailable.'
         : 'No model is recorded in the recent active transcript branch yet.';
       updatePicker(thread);
-      $('notice').textContent = '';
+      if (thread.cli === 'codex' && data.structured_messages !== true) {
+        delete $('notice').dataset.connection;
+        $('notice').textContent = data.notice || 'Codex terminal preview; conversation ID unavailable.';
+        const text = typeof data.terminal_preview === 'string' ? displayText(data.terminal_preview) : '';
+        const signature = 'codex-preview:' + JSON.stringify([text, data.read_only === true]);
+        if (signature !== previous) {
+          const view = $('messages'), oldScroll = view.scrollTop, follow = !previous || followConversation;
+          const label = document.createElement('p');label.className='terminal-preview-label';label.textContent=data.read_only === true ? 'LIVE TERMINAL PREVIEW - READ ONLY' : 'LIVE TERMINAL PREVIEW';
+          const preview = document.createElement('pre');preview.className='terminal-preview';preview.textContent=text || 'No terminal output yet.';
+          view.replaceChildren(label,preview);previous=signature;
+          view.scrollTop=follow?view.scrollHeight:oldScroll;
+        }
+        // Local echoes/status must survive preview redraws; they are not transcript receipts.
+        composer();
+        setConnectionStatus('Connected','connected');focusRestoredComposer();return;
+      }
+      $('notice').textContent = thread.cli === 'codex' && data.terminal_preview ? data.notice || 'Codex requires attention in the original terminal.' : '';
+      const attentionScreen = thread.cli === 'codex' && typeof data.terminal_preview === 'string' ? displayText(data.terminal_preview) : '';
       const messages = data.messages.map(normalizeTranscriptMessage).filter(message => message.text?.trim());
       const historyKey = scope() + ':' + id;
       const history = visibleHistory.get(historyKey) || new Map();
@@ -2477,8 +2550,8 @@ async function refresh() {
       // active in 24 hours; never split a prompt from its following responses.
       const retained = trimVisibleHistory(historyKey, history, id);
       observeReadback(id, thread.status, messages.filter(message => history.has(message.id)));
-      const displayedMessages = displayTranscriptMessages(retained);
-      const signature = JSON.stringify(displayedMessages);
+      const displayedMessages = displayTranscriptMessages(retained, echoes);
+      const signature = JSON.stringify([displayedMessages, attentionScreen]);
       if (signature !== previous) {
         const view = $('messages');
         const shouldFollow = !previous || followConversation;
@@ -2487,6 +2560,8 @@ async function refresh() {
         for (const message of displayedMessages) {
           if (message.kind === 'command') {
             const event = document.createElement('div'); event.className = 'command-event'; event.textContent = message.text;
+            const acknowledgment = renameAcknowledgment(message.text, message.command_ack);
+            if (acknowledgment) { const output = document.createElement('div'); output.className = 'command-ack'; output.textContent = acknowledgment; event.append(output); }
             event.dataset.messageId = message.id; event.dataset.messageTimestamp = message.timestamp || '';
             if (message.command === '/clear' && ['context-clear-requested','context-changed','context-cleared'].includes(message.state)) { event.dataset.state = message.state; event.setAttribute('role', 'status'); }
             view.append(event); continue;
@@ -2515,6 +2590,11 @@ async function refresh() {
             }; role.append(read);
           }
           view.append(article);
+        }
+        if (attentionScreen) {
+          const label = document.createElement('p'); label.className = 'terminal-preview-label'; label.textContent = 'CODEX ATTENTION - DISPLAY ONLY';
+          const screen = document.createElement('pre'); screen.className = 'terminal-preview'; screen.textContent = attentionScreen;
+          view.append(label, screen);
         }
         previous = signature;
         composer();
@@ -3205,6 +3285,7 @@ function voiceReadyLabel(kind = voiceReadyKind()) {
 function showVoiceReady() { voiceState(voiceReadyLabel()); }
 function voiceCaptureBlock() {
   const thread = threads.find(item => item.id === selected);
+  if (!supportsThreadAction('dictation', thread)) return 'Dictation is unavailable for this session.';
   if (!thread || !connectionReady || !statusReady.has(selected) || (desktop && !desktopConnected) || browserTokenUpdating) return 'Microphone paused: waiting for session verification.';
   if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) return 'Microphone paused: action in progress.';
   if (!['idle','done'].includes(thread.status)) return 'Microphone paused: CLI is ' + (thread.status || 'unavailable') + '.';
@@ -3322,7 +3403,9 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
     }
     else if (allowResume && listingTurn === voiceTurn && voiceTurn.generation === connectionGeneration && voiceTurn.endpoint === scope()
         && ['idle','done'].includes(thread?.status) && voiceTurn.acknowledged
-        && (voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected)))))) voiceTurn = null;
+        && (thread.cli === 'codex'
+          ? record?.request_id === voiceTurn.requestId && record.state === 'observed' && record.observed_uuid && thread.codex_turn?.complete === true && thread.codex_turn.user_ids?.includes(record.observed_uuid)
+          : voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected)))))) voiceTurn = null;
   }
   const blocked = voiceCaptureBlock();
   if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
@@ -3828,6 +3911,9 @@ $('handsfree').onclick = () => {
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
   // The macOS app listens with its native recorder; browsers need secure capture plus WebAudio for levels.
   const canCapture = nativeRecorder || (window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
+  if (!supportsThreadAction('handsfree')) {
+    voiceResult('Hands-free is unavailable for this session; Codex needs structured conversation and turn-completion evidence. Use dictation and explicit Send.'); return;
+  }
   if (!canCapture || !selected || !dictProvider()?.configured || !handsfreeProvider(dictProvider()) || dictPending || dictStarting || dictStopping || dictRecorder) {
     voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
