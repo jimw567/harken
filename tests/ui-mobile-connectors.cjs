@@ -25,7 +25,7 @@ async function scenario(browser,base,width,height=844){
  assert.equal(await page.locator('.project-pr-expand,.project-pr-action-menu').count(),0,'No Details or Actions menus');
  for(const cell of await first.locator('td').all())assert.equal(await cell.isVisible(),true);
  assert.equal(await first.locator('td:nth-child(7)').textContent(),'REQUESTED - awaiting my detailed review');
- assert.deepEqual(await actions.locator('[data-pr-action]').allTextContents(),['Show comments','Address comments']);
+ assert.deepEqual(await actions.locator('[data-pr-action]').allTextContents(),['Show comments','Address comments','Commit & push']);
  for(const button of await actions.locator('[data-pr-action]').all()){assert.equal(await button.isVisible(),true);assert((await button.boundingBox()).height>=44);}
  assert.equal(await actions.locator('[data-pr-action]').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1)),true,'Full action names are not clipped');
  assert.equal(await actions.locator('[data-pr-action]').evaluateAll(nodes=>{const box=nodes[0].closest('.project-pr-actions').getBoundingClientRect();return nodes.every(node=>{const rect=node.getBoundingClientRect();return rect.left>=box.left&&rect.right<=box.right;});}),true,'Action buttons stay inside the phone card');
@@ -33,9 +33,9 @@ async function scenario(browser,base,width,height=844){
  assert.equal(await first.locator('.project-pr-cell-content').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1&&getComputedStyle(node).textOverflow!=='ellipsis')),true,'Every metadata value wraps without clipping');
  const body=page.locator('#project-prs-dialog .project-prs-body');
  assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight*3),true,'Long snapshot scrolls through multiple screens');
- const last=page.locator('#project-prs-items .project-pr-action-row').last();await last.locator('[data-pr-action=address-comments]').scrollIntoViewIfNeeded();
+ const last=page.locator('#project-prs-items .project-pr-action-row').last();await last.locator('[data-pr-action=commit-push]').scrollIntoViewIfNeeded();
  const inViewport=node=>{const box=node.getBoundingClientRect();return box.top>=0&&box.bottom<=innerHeight&&box.left>=0&&box.right<=innerWidth;};
- assert.equal(await last.locator('[data-pr-action=address-comments]').evaluate(inViewport),true,'Last PR actions are reachable by scrolling');
+ assert.equal(await last.locator('[data-pr-action=commit-push]').evaluate(inViewport),true,'Last PR publication action is reachable by scrolling');
  assert.equal(await page.locator('#project-prs-close').evaluate(inViewport),true,'Back stays reachable outside the scrolling list');
  await page.locator('#project-prs-refresh').tap();await page.waitForFunction(()=>!projectPrsRequest);assert.equal(count,2);await page.locator('#project-prs-close').tap();assert.equal(await page.locator('#project-prs-dialog').isVisible(),false);assert.equal(await page.locator('#prompt').inputValue(),'Keep draft');
  await page.locator('#settings-trigger').tap();await page.locator('#settings-tab-connectors').tap();assert.equal(await page.locator('#project-prs-trigger').count(),0);assert.equal(await page.locator('#settings-panel-connectors #project-prs-items').count(),0);assert.equal(count,2,'Config section never reads PR data');await page.locator('#settings-close').tap();

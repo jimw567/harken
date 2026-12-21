@@ -42,21 +42,69 @@ def process_identity(pid):
 
 
 def live_rollout(pid, session):
-    """Cross-check hook identity with the direct no-daemon process's open file."""
-    paths = set()
-    for entry in (Path('/proc') / str(pid) / 'fd').iterdir():
+    """Pin the hook's main rollout; extra open files must prove child ancestry."""
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        raise ValueError('Authoritative Codex conversation ID required')
+    paths = {}
+    for count, entry in enumerate((Path('/proc') / str(pid) / 'fd').iterdir()):
+        if count >= 4096:
+            raise ValueError('Codex descriptor scan exceeds bounds')
         try:
             target = entry.readlink()
         except FileNotFoundError:
             continue  # An unrelated short-lived descriptor can close mid-scan.
         if target.name.startswith('rollout-') and target.name.endswith('.jsonl'):
-            paths.add(target)
-    if len(paths) != 1:
+            paths[target] = entry
+            if len(paths) > 128:
+                raise ValueError('Too many open Codex rollouts')
+    if not paths:
         raise ValueError('Codex live rollout unavailable or ambiguous')
-    path = paths.pop()
-    if not path.name.endswith('-' + session + '.jsonl'):
+    records, budget = {}, 8 * RECORD_LIMIT
+    for path, entry in paths.items():
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            opened = entry.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino)):
+                raise ValueError('Codex open rollout identity changed')
+            first = stream.readline(min(RECORD_LIMIT, budget) + 1)
+            if len(first) > min(RECORD_LIMIT, budget) or not first.endswith(b'\n'):
+                raise ValueError('Codex rollout metadata unavailable')
+            budget -= len(first)
+            metadata = json.loads(first)
+        payload = metadata.get('payload') if isinstance(metadata, dict) else None
+        identity = payload.get('id') if isinstance(payload, dict) else None
+        if (not isinstance(metadata, dict) or metadata.get('type') != 'session_meta'
+                or not isinstance(identity, str) or not SESSION_ID.fullmatch(identity)
+                or not path.name.endswith('-' + identity + '.jsonl') or identity in records):
+            raise ValueError('Codex rollout metadata mismatch or duplicate identity')
+        records[identity] = (path, payload)
+    if session not in records:
         raise ValueError('Codex live rollout differs from hook conversation')
-    return path
+    parents = {}
+    for identity, (_, payload) in records.items():
+        source = payload.get('source')
+        if identity == session:
+            if isinstance(source, dict) and 'subagent' in source:
+                raise ValueError('Codex hook identifies a child, not the main conversation')
+            continue
+        subagent = source.get('subagent') if isinstance(source, dict) else None
+        spawn = subagent.get('thread_spawn') if isinstance(subagent, dict) else None
+        parent = spawn.get('parent_thread_id') if isinstance(spawn, dict) else None
+        if (not isinstance(parent, str) or not SESSION_ID.fullmatch(parent)
+                or type(spawn.get('depth')) is not int or spawn['depth'] < 1
+                or any(payload[field] != parent for field in ('parent_thread_id', 'forked_from_id') if field in payload)):
+            raise ValueError('Extra Codex rollout is not a verified child')
+        parents[identity] = parent
+    for identity in parents:
+        visited = set()
+        while identity != session:
+            if identity in visited or identity not in parents:
+                raise ValueError('Codex child ancestry is unrelated or ambiguous')
+            visited.add(identity)
+            identity = parents[identity]
+    return records[session][0]
 
 
 def binding(query, server, pane, terminal):

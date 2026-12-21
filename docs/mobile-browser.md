@@ -1,5 +1,7 @@
 # Remote browser access (desktop and mobile)
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Harken uses the same browser UI and bearer-token authentication on desktop and
 mobile. Current development 0.4.0 requires matching 0.4.x components; published
 0.2.3 packages remain unchanged. See [compatibility](version-compatibility.md).
@@ -166,13 +168,36 @@ directory, and a failed listener bind does not rotate the credential.
 Default startup prints only the base URL, without a credential. Explicitly add
 `--show-token` at startup when you need a private pairing URL containing
 `/#token=...`, never an HTTP query. Open it privately; do not paste it into shared
-chat, logs, or screenshots. The UI removes the fragment and keeps the token in
-origin-scoped `sessionStorage` so a refresh in that tab works. Closing the
-tab/browser may lose the grant and require pairing again. Moving between
-SSH/HTTPS origins requires authenticating again. You may keep pairing details in
-your own password manager or a private QR; Harken adds no token `localStorage`,
-OS credential vault, or persistent browser grant. Native desktop authentication
-remains in process memory only.
+chat, logs, or screenshots. The UI removes the fragment and defaults to keeping
+the token in origin-scoped `sessionStorage` for this tab. Closing the tab/browser
+may lose it.
+
+### Remember sign-in on your phone
+
+1. Open the private pairing URL/QR in the browser or home-screen app you will use.
+2. Open **Settings > Connection** and enable **Remember this device**.
+3. Wait for the confirmation that this browser will remember sign-in. Harken
+   verifies the current token with this same server before saving it.
+
+When reconnecting through the token field, check Remember this device before
+Reconnect to save the newly verified token too. Persistence is off by default:
+opening a pairing link alone never opts you in.
+
+This stores a bearer credential in this origin's `localStorage`, not an encrypted
+vault. Anyone using this browser profile or able to execute same-origin scripts
+can obtain the token and control the allowed sessions. Use only on your private
+trusted phone. Unchecking removes the remembered grant while leaving this tab
+signed in. **Forget this device** removes both remembered and current-tab grants
+and signs out; it preserves drafts and receipt IDs, sends no prompt and does not
+rotate/revoke the server token. Other already-open signed-in tabs remain signed
+in until closed/forgotten; rotate on the server to revoke a leaked credential.
+
+Use the same browser/home-screen app and exact HTTPS address each time. Safari,
+other browsers and home-screen web apps can have separate storage. Private mode,
+clearing site data, device policies or browser eviction can still lose a grant.
+Moving between SSH/HTTPS origins requires pairing again. Keep the original
+private QR or your own password manager as a fallback. Native desktop
+authentication remains in process memory only; no OS credential vault is added.
 
 For a scannable terminal QR, install the optional `harken-server[qr]` extra
 using your normal package installation process and add `--qr` to either server
@@ -207,8 +232,10 @@ After rotation, to reuse an existing browser tab:
 2. Paste only the new token into **New Harken server token**, not the full URL.
 3. Click **Reconnect**, beside the field in the compact connection row.
 
-The main conversation offers an **Update token** button only after an HTTP 401
-token rejection. Network failures and timeouts instead show a persistent
+On HTTP 401, the main conversation distinguishes **Pairing required** (no token
+saved in this browser, with a **Pair this device** button) from a nonempty saved
+token rejected by the server (with **Update token**). Missing browser storage does
+not mean the server generated a new token. Network failures and timeouts instead show a persistent
 `Connection lost - retrying...` notice above the conversation, even with the
 phone sidebar closed, and retry without changing the token. HTTP server errors
 show a distinct request-failure notice. Settings > Connection remains available.

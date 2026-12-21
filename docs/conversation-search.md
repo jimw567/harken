@@ -1,5 +1,7 @@
 # Search Active Conversations
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Use the conversation-search icon in the header or **Ctrl+Shift+F**
 (**Cmd+Shift+F** on Mac). Enter a keyword or literal phrase and press Enter.
 Matching is case-insensitive; the whole query is treated as a literal substring,

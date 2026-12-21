@@ -2,6 +2,8 @@
 import argparse
 import base64
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import hashlib
 import hmac
 import ipaddress
@@ -41,6 +43,15 @@ _token_spec.loader.exec_module(auth_token)
 _codex_spec = importlib.util.spec_from_file_location('harken_codex', ROOT / 'codex_adapter.py')
 codex_adapter = importlib.util.module_from_spec(_codex_spec)
 _codex_spec.loader.exec_module(codex_adapter)
+_music_spec = importlib.util.spec_from_file_location('harken_music', ROOT / 'music_library.py')
+music_library = importlib.util.module_from_spec(_music_spec)
+_music_spec.loader.exec_module(music_library)
+_activity_spec = importlib.util.spec_from_file_location('harken_thread_activity', ROOT / 'thread_activity.py')
+thread_activity = importlib.util.module_from_spec(_activity_spec)
+_activity_spec.loader.exec_module(thread_activity)
+_views_spec = importlib.util.spec_from_file_location('harken_connector_views', ROOT / 'connector_views.py')
+connector_views = importlib.util.module_from_spec(_views_spec)
+_views_spec.loader.exec_module(connector_views)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -243,6 +254,70 @@ def claude_integration_installed():
     return None
 
 
+TITLE_WINDOW_BYTES = 256 * 1024
+
+
+@lru_cache(maxsize=256)
+def saved_session_title(path, session, stamp):
+    """Display metadata only, bounded and cached by exact source identity/stat."""
+    try:
+        with Path(path).open('rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != stamp:
+                return None
+            titles = {}
+            # Names are normally repeated near the tail. Include the head for
+            # sessions whose original title precedes a large tool-heavy turn.
+            starts = [0] if info.st_size <= 2 * TITLE_WINDOW_BYTES else [0, info.st_size - TITLE_WINDOW_BYTES]
+            for start in starts:
+                stream.seek(start)
+                if start:
+                    stream.readline(TITLE_WINDOW_BYTES)  # Drop a partial record.
+                data = stream.read(2 * TITLE_WINDOW_BYTES if len(starts) == 1 else TITLE_WINDOW_BYTES)
+                for line in data.splitlines(keepends=True):
+                    if not line.endswith(b'\n'):
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(row, dict) or row.get('sessionId') != session or row.get('isSidechain'):
+                        continue
+                    kind = row.get('type')
+                    field = {'custom-title': 'customTitle', 'ai-title': 'aiTitle'}.get(kind) if isinstance(kind, str) else None
+                    value = row.get(field) if field else None
+                    if isinstance(value, str) and value.strip() and len(value.encode('utf-8')) <= 4096:
+                        title = display_text(value).strip()
+                        if title:
+                            titles[field] = title
+            after = os.fstat(stream.fileno())
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != stamp:
+                return None
+            return titles.get('customTitle') or titles.get('aiTitle')
+    except (OSError, ValueError):
+        return None
+
+
+def claude_session_title(agent, session):
+    """Prefer live title; never recover by cwd, tab label or another session."""
+    title = agent.get('terminal_title_stripped')
+    if isinstance(title, str) and title.strip():
+        return title
+    if not isinstance(session, str) or not re.fullmatch(r'[a-f0-9-]{36}', session):
+        return 'Untitled session'
+    try:
+        paths = list((Path.home() / '.claude/projects').glob('*/' + session + '.jsonl'))
+        if len(paths) == 1:
+            info = paths[0].stat()
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            title = saved_session_title(str(paths[0]), session, stamp)
+            if title:
+                return title
+    except (OSError, ValueError):
+        pass
+    return 'Untitled session'
+
+
 def discover():
     result = subprocess.run(['herdr', 'session', 'list'], capture_output=True, text=True, timeout=8)
     if result.returncode:
@@ -296,7 +371,7 @@ def discover():
             agents.append({'id': hashlib.sha256(key.encode()).hexdigest(),
                            'server': server, 'pane': agent['pane_id'], 'terminal': agent['terminal_id'], 'session': sid,
                            'project': agent.get('cwd') or '(unknown)',
-                           'title': agent.get('terminal_title_stripped') or 'Untitled session',
+                           'title': claude_session_title(agent, sid),
                            'status': agent.get('agent_status', 'unknown'),
                            'cli': 'claude', 'model': None,
                            'capabilities': {'change_cli': False, 'change_model': False},
@@ -373,7 +448,7 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
         start = max(0, size - max_bytes)
         stream.seek(start)
         if start:
-            stream.readline()
+            stream.readline(max_bytes)  # Oversized partial records stay bounded.
         data = stream.read(max_bytes)
     rows = []
     for line in data.splitlines(keepends=True):
@@ -493,6 +568,172 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             'model_source': 'last-assistant-response' if model else None,
             'bounded': bool(start or pruned),
             'notice': 'Recent saved messages; token streaming is not yet supported.'}
+
+
+def response_fingerprint(result):
+    """Only saved assistant prose marks unread; user/tool/status writes do not."""
+    for message in reversed(result.get('messages', [])):
+        if (message.get('role') == 'assistant' and message.get('kind') != 'command'
+                and isinstance(message.get('text'), str) and message['text'].strip()):
+            raw = json.dumps([message.get('id'), message['text'], message.get('timestamp')],
+                             ensure_ascii=True, separators=(',', ':')).encode()
+            return hashlib.sha256(raw).hexdigest()
+    return None
+
+
+def response_timestamp(result):
+    """Age of the same saved assistant prose used by response_fingerprint()."""
+    from datetime import datetime
+    for message in reversed(result.get('messages', [])):
+        if (message.get('role') != 'assistant' or message.get('kind') == 'command'
+                or not isinstance(message.get('text'), str) or not message['text'].strip()):
+            continue
+        value = message.get('timestamp')
+        if not isinstance(value, str):
+            return None
+        try:
+            stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            if stamp.tzinfo is None:
+                return None
+            seconds = stamp.timestamp()
+            return seconds if 0 <= seconds <= time.time() else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
+def background_shell_count(text):
+    """Best-effort current Claude footer only, never prose/history or tool output."""
+    if not isinstance(text, str) or len(text.encode('utf-8')) > 32768:
+        return None
+    lines = [line.strip() for line in display_text(text).splitlines() if line.strip()]
+    if not lines:
+        return None
+    footer = lines[-1]
+    if not re.match(r'^(?:\u23f5\u23f5 (?:bypass permissions on|accept edits on)|'
+                    r'\u23f8 plan mode on|\? for shortcuts)(?:\s|$)', footer):
+        return None
+    matches = [re.fullmatch(r'([1-9][0-9]{0,2}) shells?', part.strip())
+               for part in footer.split('\u00b7')]
+    counts = [int(match[1]) for match in matches if match]
+    return counts[0] if len(counts) == 1 else None
+
+
+def live_background_shell_count(agent):
+    """Identity-check around a bounded visible footer read; display evidence only."""
+    if (not re.fullmatch(r'w[0-9]+:p[0-9]+', agent.get('pane', ''))
+            or not re.fullmatch(r'term_[a-f0-9]+', agent.get('terminal', ''))
+            or not re.fullmatch(r'[a-f0-9-]{36}', agent.get('session', ''))):
+        return None
+
+    def same(current):
+        identity = current.get('agent_session') or {}
+        return (current.get('agent') == 'claude' and current.get('pane_id') == agent['pane']
+                and current.get('terminal_id') == agent['terminal']
+                and identity.get('kind') == 'id' and identity.get('value') == agent['session']
+                and type(current.get('scroll', {}).get('offset_from_bottom')) is int
+                and current['scroll']['offset_from_bottom'] == 0)
+
+    if not same(run('--session', agent['server'], 'pane', 'get', agent['pane'])['pane']):
+        return None
+    result = subprocess.run(['herdr', '--session', agent['server'], 'agent', 'read', agent['pane'],
+                             '--source', 'visible', '--lines', '8', '--format', 'text'],
+                            capture_output=True, text=True, timeout=1)
+    if result.returncode or not same(run('--session', agent['server'], 'pane', 'get', agent['pane'])['pane']):
+        return None
+    return background_shell_count(result.stdout)
+
+
+class BackgroundShellIndex:
+    """Asynchronous, bounded, short-lived display hints; never changes readiness."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='harken-footer')
+        self.pending = {}
+        self.cache = {}
+
+    def decorate(self, agents):
+        now = time.monotonic()
+        result = []
+        with self.lock:
+            for key, future in list(self.pending.items()):
+                if future.done():
+                    try:
+                        count, sampled = future.result()
+                    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                        count, sampled = None, now
+                    self.cache[key] = (count, sampled)
+                    del self.pending[key]
+            live, candidates = set(), []
+            for agent in agents:
+                row = dict(agent)
+                row.pop('background_shells', None)
+                result.append(row)
+                if agent.get('cli') != 'claude':
+                    continue
+                key = tuple(agent[field] for field in ('id', 'server', 'pane', 'terminal', 'session'))
+                live.add(key)
+                count, sampled = self.cache.get(key, (None, float('-inf')))
+                if type(count) is int and 0 < count <= 999 and 0 <= now - sampled < 6:
+                    row['background_shells'] = count
+                if now - sampled >= 3 and key not in self.pending:
+                    candidates.append((sampled, key, dict(agent)))
+            # Never-sampled/oldest bindings go first, independent of sidebar order.
+            for _, key, agent in sorted(candidates, key=lambda item: item[0])[:max(0, 32 - len(self.pending))]:
+                self.pending[key] = self.pool.submit(self._sample, agent)
+            self.cache = {key: value for key, value in self.cache.items() if key in live}
+        return thread_registry.Discovery(result, complete=getattr(agents, 'complete', True))
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    @staticmethod
+    def _sample(agent):
+        sampled = time.monotonic()
+        return live_background_shell_count(agent), sampled
+
+
+class ResponseIndex:
+    """Bounded per-binding transcript fingerprints; never terminal activity/mtime alone."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache = {}
+
+    def scan(self, agents, *, include_times=False):
+        result, timestamps, budget = {}, {}, 32 * 1024 * 1024
+        with self.lock:
+            for agent in agents:
+                if agent.get('cli') == 'codex' and not agent.get('capabilities', {}).get('structured_messages'):
+                    continue  # A terminal preview cannot prove a response exists.
+                try:
+                    path = transcript(agent)
+                    before = path.stat()
+                    stamp = (agent['session'], str(path), before.st_dev, before.st_ino,
+                             before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    cached = self.cache.get(agent['id'])
+                    if cached and cached[0] == stamp:
+                        result[agent['id']] = cached[1]
+                        timestamps[agent['id']] = cached[2]
+                        continue
+                    if budget < min(before.st_size, 2 * 1024 * 1024):
+                        continue
+                    budget -= min(before.st_size, 2 * 1024 * 1024)
+                    data = (codex_adapter.recent(path, display_text, agent['conversation'])
+                            if agent.get('cli') == 'codex' else recent(path))
+                    after = path.stat()
+                    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        continue
+                    fingerprint = response_fingerprint(data)
+                    timestamp = response_timestamp(data)
+                    self.cache[agent['id']] = (stamp, fingerprint, timestamp)
+                    result[agent['id']] = fingerprint
+                    timestamps[agent['id']] = timestamp
+                except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                    continue  # Unknown evidence never clears/rearms read state.
+            live = {agent['id'] for agent in agents}
+            self.cache = {key: value for key, value in self.cache.items() if key in live}
+        return (result, timestamps) if include_times else result
 
 
 def transcript(agent):
@@ -1503,6 +1744,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         for suffix in ('', '-journal', '-wal', '-shm'))
         if (not destination.is_absolute() or destination.is_symlink()
                 or (resolved.parent == Path(state_dir).resolve() and resolved.name in reserved)
+                or resolved.is_relative_to(Path(state_dir).resolve() / 'music')
                 or (connectors_config and resolved == Path(connectors_config).resolve())
                 or (destination.exists() and not stat.S_ISREG(destination.lstat().st_mode))
                 or resolved.is_relative_to(Path.home().resolve())):
@@ -1515,7 +1757,13 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             raise ValueError('--qr requires the optional harken-server[qr] extra') from exc
     project_prs = connectors.ProjectPRs(connectors_config)
     journal = SubmissionJournal(state_dir)
+    music = music_library.Store(journal)
+    music_upload_slot = threading.BoundedSemaphore(1)
     registry = thread_registry.ThreadRegistry(state_dir)
+    activity = thread_activity.Store(journal)
+    project_views = connector_views.Store(journal)
+    response_index = ResponseIndex()
+    background_shells = BackgroundShellIndex()
     dictation.configure_gateway(load_voice_gateway(state_dir))
     def live_agents():
         discovered = discover()
@@ -1530,13 +1778,18 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         # under the registry's cross-process lock. Never route CLI work by number.
         def discover_ordered():
             agents = live_agents()
-            return thread_registry.Discovery((a for a in agents
-                if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')),
-                complete=getattr(agents, 'complete', True))
+            current = [a for a in agents
+                if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')]
+            responses, response_times = response_index.scan(current, include_times=True)
+            decorated = activity.observe(current, responses, response_times)
+            hints = background_shells.decorate(decorated)
+            return thread_registry.Discovery(hints, complete=getattr(agents, 'complete', True))
         result = registry.lookup(discover_ordered, reorder=reorder)
+        pr_counts, pr_updates = project_prs.summaries((a.get('project') for a in result['threads']), project_views)
         return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
-                'project_prs_enabled': project_prs.enabled, 'order_revision': result['order_revision'],
-                'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home')} for a in result['threads']]}
+                'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'order_revision': result['order_revision'],
+                'project_pr_counts': pr_counts, 'project_pr_updates': pr_updates,
+                'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home', 'response_token')} for a in result['threads']]}
 
     # Load/create credentials only after the listener binds successfully below.
     # A failed duplicate-port start must never rotate the running server's token.
@@ -1581,6 +1834,115 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 return self.reply(403, {'error': 'Cross-origin submission forbidden'})
             if self.headers.get('Sec-Fetch-Site') == 'cross-site':
                 return self.reply(403, {'error': 'Cross-site submission forbidden'})
+            music_path = urlsplit(self.path)
+            if music_path.path in ('/api/music/upload', '/api/music/settings'):
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    maximum = music_library.MAX_FILE if music_path.path.endswith('/upload') else 65536
+                    if (len(self.headers.get_all('Content-Length', [])) != 1 or not 0 < length <= maximum
+                            or self.headers.get('Transfer-Encoding')):
+                        self.close_connection = True
+                        return self.reply(400, {'error': 'Bounded music request required'})
+                    if music_path.path.endswith('/upload'):
+                        if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/octet-stream':
+                            self.close_connection = True
+                            return self.reply(400, {'error': 'Raw audio upload required'})
+                        query = parse_qs(music_path.query, strict_parsing=True, keep_blank_values=True, max_num_fields=3)
+                        if set(query) != {'upload_id', 'name', 'mime'} or any(len(v) != 1 for v in query.values()):
+                            raise ValueError('Exact music upload fields required')
+                        if not music_upload_slot.acquire(blocking=False):
+                            self.close_connection = True
+                            return self.reply(429, {'error': 'A music upload is in progress; no retry was scheduled'})
+                        try:
+                            self.connection.settimeout(120)
+                            return self.reply(200, music.upload(self.rfile, length, query['upload_id'][0], query['name'][0], query['mime'][0]))
+                        finally:
+                            music_upload_slot.release()
+                    if music_path.query or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+                        raise ValueError('Music settings JSON required')
+                    self.connection.settimeout(10)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError('Incomplete music settings')
+                    return self.reply(200, music.update(json.loads(raw)))
+                except music_library.Conflict:
+                    return self.reply(409, {'error': 'Music library changed on another device; reload it before saving'})
+                except (ValueError, UnicodeError):
+                    self.close_connection = True
+                    return self.reply(400, {'error': 'Invalid music request; audio must be supported and within the library limits'})
+                except (OSError, sqlite3.Error, RuntimeError):
+                    self.close_connection = True
+                    return self.reply(503, {'error': 'Music storage unavailable; no automatic retry'})
+            if self.path == '/api/project-prs/seen':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if (len(self.headers.get_all('Content-Length', [])) != 1 or not 0 < length <= 1024
+                            or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'):
+                        self.close_connection = True
+                        return self.reply(400, {'error': 'Bounded project view JSON required'})
+                    self.connection.settimeout(10)
+                    payload = connectors.decode_json(self.rfile.read(length))
+                    if (not isinstance(payload, dict) or set(payload) != {'thread', 'generation', 'version', 'snapshot_id'}
+                            or not isinstance(payload['thread'], str) or not re.fullmatch(r'[a-f0-9]{64}', payload['thread'])
+                            or not isinstance(payload['snapshot_id'], str) or not re.fullmatch(r'[a-f0-9]{64}', payload['snapshot_id'])):
+                        raise ValueError('Invalid project view')
+                    connectors.change_tracking({key:payload[key] for key in ('generation', 'version')})
+                    agent = next((a for a in live_agents() if a['id'] == payload['thread']), None)
+                    if agent is None:
+                        return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                    snapshot = project_prs.read(agent.get('project'))
+                    # Verify binding again before acknowledging private display
+                    # state. Never modify the producer's file or infer a change.
+                    if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
+                        return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                    try:
+                        result = project_views.acknowledge(snapshot, payload['generation'], payload['version'], payload['snapshot_id'])
+                    except ValueError:
+                        return self.reply(409, {'error': 'Project snapshot changed or is not fresh; refresh before acknowledging'})
+                    return self.reply(200, {'repository':result['repository'], 'change_tracking':result['change_tracking'],
+                                            'seen_version':result['seen_version'], 'update_unseen':result['update_unseen']})
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Exact thread and producer view version required'})
+                except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
+                    return self.reply(503, {'error': 'Project view acknowledgment unavailable; nothing retried'})
+            if self.path == '/api/thread-activity':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if (len(self.headers.get_all('Content-Length', [])) != 1
+                            or not 0 < length <= 1024 or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'):
+                        self.close_connection = True
+                        return self.reply(400, {'error': 'Bounded thread activity JSON required'})
+                    self.connection.settimeout(10)
+                    def unique(pairs):
+                        result = {}
+                        for key, value in pairs:
+                            if key in result:
+                                raise ValueError('Duplicate field')
+                            result[key] = value
+                        return result
+                    payload = json.loads(self.rfile.read(length), object_pairs_hook=unique)
+                    if (not isinstance(payload, dict) or set(payload) != {'thread', 'response_token', 'visited'}
+                            or not isinstance(payload['thread'], str) or not re.fullmatch(r'[a-f0-9]{64}', payload['thread'])
+                            or type(payload['visited']) is not bool
+                            or (payload['response_token'] is not None and (not isinstance(payload['response_token'], str)
+                                or not re.fullmatch(r'[a-f0-9]{64}', payload['response_token'])))
+                            or (not payload['visited'] and payload['response_token'] is None)):
+                        raise ValueError('Invalid thread activity')
+                    agent = next((a for a in live_agents() if a['id'] == payload['thread']), None)
+                    if agent is None or agent.get('status') in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed'):
+                        return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                    # Exact tokens acknowledge only the response actually rendered,
+                    # not anything arriving between listing, display and this POST.
+                    result = activity.visit(agent, payload['response_token'], visited=payload['visited'])
+                    return self.reply(200, {k:v for k,v in result.items() if k != 'response_token'} | {
+                        'response_acknowledged': payload['response_token'] is not None
+                            and payload['response_token'] == result['response_token'] and not result['unread_response']})
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Exact live thread, response token and visit flag required'})
+                except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
+                    return self.reply(503, {'error': 'Thread activity unavailable; nothing retried'})
             if self.path == '/api/thread-order':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -1594,6 +1956,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(200, ordered_threads(payload))
                 except (ValueError, UnicodeError):
                     return self.reply(400, {'error': 'Exact unique thread_ids and current revision required'})
+                except thread_registry.DiscoveryIncomplete:
+                    return self.reply(503, {'code': 'discovery_incomplete', 'error': 'A Herdr server is unreachable or live discovery is incomplete. Thread order cannot be saved until discovery recovers.'})
                 except thread_registry.OrderConflict:
                     return self.reply(409, {'error': 'Thread order changed; reload current threads before reordering'})
                 except (OSError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
@@ -1681,12 +2045,60 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             if parsed.path.startswith('/api/'):
                 if not secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
                     return self.reply(401, {'error': 'Authentication required'})
+                if parsed.path == '/api/music' and not parsed.query:
+                    try:
+                        return self.reply(200, music.list())
+                    except (OSError, ValueError, sqlite3.Error):
+                        return self.reply(503, {'error': 'Music library unavailable'})
+                if parsed.path.startswith('/api/music/audio/'):
+                    if parsed.query or parsed.fragment or len(self.headers.get_all('Range', [])) > 1:
+                        return self.reply(400, {'error': 'Exact music track and one byte range required'})
+                    fd = None
+                    try:
+                        fd, track = music.open_track(parsed.path[len('/api/music/audio/'):])
+                        size = track['size']; start, end = 0, size - 1
+                        requested = self.headers.get('Range')
+                        if requested:
+                            match = re.fullmatch(r'bytes=([0-9]{1,12})-([0-9]{0,12})', requested)
+                            if not match:
+                                return self.reply(416, {'error': 'Single bounded byte range required'})
+                            start = int(match[1]); end = min(int(match[2]) if match[2] else end, end)
+                            if start >= size or end < start:
+                                return self.reply(416, {'error': 'Music byte range unavailable'})
+                        self.send_response(206 if requested else 200)
+                        self.send_header('Content-Type', track['mime'])
+                        self.send_header('Content-Length', str(end - start + 1))
+                        self.send_header('Accept-Ranges', 'bytes')
+                        if requested:
+                            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+                        self.send_header('Cache-Control', 'no-store')
+                        self.send_header('X-Content-Type-Options', 'nosniff')
+                        self.send_header('Content-Disposition', 'attachment; filename="harken-music.audio"')
+                        self.send_header('Content-Security-Policy', "default-src 'none'; sandbox")
+                        self.end_headers(); self.connection.settimeout(30)
+                        os.lseek(fd, start, os.SEEK_SET)
+                        remaining = end - start + 1
+                        while remaining:
+                            block = os.read(fd, min(1024 * 1024, remaining))
+                            if not block:
+                                break
+                            self.wfile.write(block); remaining -= len(block)
+                        self.close_connection = True
+                        return
+                    except (ValueError, FileNotFoundError):
+                        return self.reply(404, {'error': 'Music track unavailable'})
+                    except (OSError, sqlite3.Error):
+                        self.close_connection = True
+                        return  # Headers may already have been sent; never reply twice.
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
                 if parsed.path == '/api/queue':
                     return self.reply(410, {'error': 'Harken queue retired. Legacy items are retained but never dispatched.'})
                 if parsed.path == '/api/dictation/providers' and not parsed.query:
                     return self.reply(200, dictation.providers())
                 if parsed.path == '/api/health':
-                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1})
+                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1, 'music_library': True})
                 try:
                     if parsed.path == '/api/threads':
                         return self.reply(200, ordered_threads())
@@ -1719,7 +2131,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
-                        result = project_prs.read(agent.get('project'))
+                        result = project_views.decorate(project_prs.read(agent.get('project')))
                         # Do not return project data after the selected identity
                         # vanished or changed while a snapshot was read.
                         if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
@@ -1774,6 +2186,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                                 if query.get('revision') == [revision]:
                                     return self.reply(200, {'unchanged': True, 'revision': revision})
                                 result['revision'] = revision
+                            result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                             return self.reply(200, result)
                         if agent.get('cli') == 'codex':
                             text, bounded = codex_adapter.preview(run, agent)
@@ -1802,6 +2215,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         after = paths[0].stat()
                         if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                             result['revision'] = revision
+                        result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                         return self.reply(200, result)
                     return self.reply(404, {'error': 'Unknown endpoint'})
                 except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
@@ -1859,6 +2273,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             pass
     finally:
         server.server_close()
+        background_shells.close()
         token_store.close()
 
 

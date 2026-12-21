@@ -69,7 +69,7 @@ async function scenario(browser,base,width){
  assert.equal(await page.locator('#prompt').inputValue(),'Dictated synthetic text');await page.locator('#project-prs-close').click();
  // Screenshot remains the same validated host-file-reference path as Claude.
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6XcAAAAASUVORK5CYII=','base64');
- await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
+ await page.locator('input[type=file][accept="image/png,image/jpeg"]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
  assert.equal(await page.locator('#screenshot-preview img').count(),1);await page.locator('#send-button').click();await page.waitForFunction(()=>!sending&&!uploadingScreenshot);
  assert.equal(writes.filter(w=>w.path==='/api/attachments').length,1);assert.equal(writes.filter(w=>w.path==='/api/send').length,3);assert.equal(writes.at(-1).payload.attachment_ids.length,1);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Terminal preview wraps at phone width');

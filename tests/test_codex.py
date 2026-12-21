@@ -303,8 +303,111 @@ class CodexStructuredTests(unittest.TestCase):
         with patch.object(adapter,'Path',side_effect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)):
             self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
             with self.assertRaises(ValueError):adapter.live_rollout(123,str(uuid.uuid4()))
-            (directory/'45').symlink_to(self.directory/('rollout-other-'+str(uuid.uuid4())+'.jsonl'))
+            other_id=str(uuid.uuid4());other=self.directory/('rollout-other-'+other_id+'.jsonl')
+            other.write_text(json.dumps({'type':'session_meta','payload':{'id':other_id}})+'\n')
+            (directory/'45').symlink_to(other)
             with self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+
+    def test_live_rollout_accepts_verified_subagent_and_nested_children(self):
+        directory=Path(self.temp.name)/'proc/123/fd';directory.mkdir(parents=True)
+        (directory/'44').symlink_to(self.path)
+        child,grandchild=str(uuid.uuid4()),str(uuid.uuid4())
+        def write_child(sid,parent,fd):
+            path=self.directory/('rollout-child-'+sid+'.jsonl')
+            path.write_text(json.dumps({'type':'session_meta','payload':{'id':sid,'parent_thread_id':parent,
+                'forked_from_id':parent,'source':{'subagent':{'thread_spawn':{'parent_thread_id':parent,'depth':1}}}}})+'\n')
+            (directory/str(fd)).symlink_to(path)
+        write_child(child,self.sid,45);write_child(grandchild,child,46)
+        real_path=Path
+        with patch.object(adapter,'Path',side_effect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)):
+            self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
+            with self.assertRaises(ValueError):adapter.live_rollout(123,child)
+            (directory.parent/'environ').write_bytes(('CODEX_HOME='+str(self.home)).encode()+b'\0')
+            def query(*args):
+                if 'process-info' in args:return {'process_info':{'pane_id':'w1:p1','foreground_processes':[{'name':'codex','pid':123,'argv':['codex','--no-daemon']}]}}
+                return {'agents':[self.current]} if 'list' in args else {'agent':self.current}
+            listing=SimpleNamespace(returncode=0,stdout='name status\nfixture running\n')
+            with patch.object(adapter,'process_identity',return_value='123:456'),patch.object(server.subprocess,'run',return_value=listing),patch.object(server,'run',side_effect=query):
+                rows=server.discover()
+                self.assertEqual(len(rows),1,'Child rollouts do not hide or duplicate the main Codex thread')
+                self.assertTrue(rows[0]['capabilities']['structured_messages'])
+                self.assertEqual(rows[0]['conversation'],self.sid)
+                self.assertEqual(server.transcript(rows[0]),self.path)
+                key=rows[0]['id']
+                (directory/'46').unlink()  # A closed child is not a new main identity.
+                self.assertEqual(server.discover()[0]['id'],key)
+            # A child's parent claim alone is not a verified subagent source.
+            other=self.directory/('rollout-other-'+str(uuid.uuid4())+'.jsonl')
+            other.write_text(json.dumps({'type':'session_meta','payload':{'id':other.name[-42:-6],
+                'parent_thread_id':self.sid,'forked_from_id':self.sid,'source':'cli'}})+'\n')
+            (directory/'47').symlink_to(other)
+            with self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+
+    def test_live_rollout_rejects_bad_metadata_and_unrelated_children(self):
+        directory=Path(self.temp.name)/'proc/123/fd';directory.mkdir(parents=True)
+        (directory/'44').symlink_to(self.path)
+        child=str(uuid.uuid4());other=self.directory/('rollout-child-'+child+'.jsonl')
+        (directory/'45').symlink_to(other)
+        def metadata(parent):
+            return {'type':'session_meta','payload':{'id':child,'parent_thread_id':parent,
+                'source':{'subagent':{'thread_spawn':{'parent_thread_id':parent,'depth':1}}}}}
+        invalid=[metadata(str(uuid.uuid4())),metadata(child),
+            {'type':'session_meta','payload':{'id':child,'parent_thread_id':self.sid,'source':'cli'}},
+            {'type':'session_meta','payload':{'id':child,'source':{'subagent':{'thread_spawn':{'parent_thread_id':self.sid,'depth':True}}}}}]
+        value=metadata(self.sid);value['payload']['id']=str(uuid.uuid4());invalid.append(value)
+        value=metadata(self.sid);value['payload']['parent_thread_id']=str(uuid.uuid4());invalid.append(value)
+        value=metadata(self.sid);value['payload']['forked_from_id']=str(uuid.uuid4());invalid.append(value)
+        real_path=Path
+        with patch.object(adapter,'Path',side_effect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)):
+            for value in invalid:
+                other.write_text(json.dumps(value)+'\n')
+                with self.subTest(value=value),self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+            for raw in (b'not json\n',b'[]\n',json.dumps(metadata(self.sid)).encode(),b'x'*(adapter.RECORD_LIMIT+1)):
+                other.write_bytes(raw)
+                with self.subTest(raw=raw[:30]),self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+            other.write_text(json.dumps(metadata(self.sid))+'\n')
+            duplicate=self.directory/('rollout-duplicate-'+self.sid+'.jsonl');duplicate.write_bytes(self.path.read_bytes())
+            (directory/'46').symlink_to(duplicate)
+            with self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+
+    def test_live_rollout_rejects_cycles_symlinks_replaced_files_and_limits(self):
+        directory=Path(self.temp.name)/'proc/123/fd';directory.mkdir(parents=True)
+        (directory/'44').symlink_to(self.path)
+        ids=[str(uuid.uuid4()),str(uuid.uuid4())]
+        paths=[]
+        for index,sid in enumerate(ids):
+            path=self.directory/('rollout-child-'+sid+'.jsonl');paths.append(path)
+            path.write_text(json.dumps({'type':'session_meta','payload':{'id':sid,
+                'source':{'subagent':{'thread_spawn':{'parent_thread_id':ids[1-index],'depth':1}}}}})+'\n')
+            (directory/str(45+index)).symlink_to(path)
+        real_path=Path
+        redirect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)
+        with patch.object(adapter,'Path',side_effect=redirect):
+            with self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+            for fd in ('45','46'):(directory/fd).unlink()
+            # Multiple descriptors for the same main file are not two conversations.
+            (directory/'45').symlink_to(self.path)
+            self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
+            # Following a target symlink must not bypass regular-file verification.
+            alias=self.directory/('rollout-alias-'+self.sid+'.jsonl');alias.symlink_to(self.path)
+            (directory/'45').unlink();(directory/'44').unlink();(directory/'44').symlink_to(alias)
+            with self.assertRaises(OSError):adapter.live_rollout(123,self.sid)
+            (directory/'44').unlink();(directory/'44').symlink_to(self.path)
+            original_open=adapter.os.open
+            def replaced(path,*args,**kwargs):
+                fd=original_open(path,*args,**kwargs)
+                if path==self.path:
+                    moved=self.path.with_suffix('.old');self.path.rename(moved)
+                    self.path.write_bytes(moved.read_bytes())
+                return fd
+            with patch.object(adapter.os,'open',side_effect=replaced):
+                with self.assertRaises(ValueError):adapter.live_rollout(123,self.sid)
+        # Refuse excessive descriptors before reading any metadata.
+        entries=[MagicMock() for _ in range(4097)]
+        for entry in entries:entry.readlink.return_value=real_path('/fixture/unrelated')
+        with patch.object(adapter,'Path') as fake:
+            fake.return_value.__truediv__.return_value.__truediv__.return_value.iterdir.return_value=iter(entries)
+            with self.assertRaisesRegex(ValueError,'descriptor scan exceeds'):adapter.live_rollout(123,self.sid)
 
     def test_completed_turn_never_claims_foreign_or_missing_turn_user_events(self):
         self.append(dict(type='event_msg',payload={'type':'task_started','turn_id':'B'}),self.user('foreign','From turn A'),

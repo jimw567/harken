@@ -104,7 +104,7 @@ async function scenario(browser, base, native) {
   unavailable = false;
   await page.waitForFunction(() => allowedSkills.has('/pr') && connectionReady);
   // Custom skills with screenshots reject before any upload or send.
-  await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
+  await page.locator('input[type=file][accept="image/png,image/jpeg"]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
   await input.press('Enter');
   assert.match(await notices.last().textContent(), /Screenshots cannot accompany commands/);
   assert.equal(await page.locator('#screenshot-preview img').isVisible(), true);

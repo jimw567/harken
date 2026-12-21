@@ -1,5 +1,7 @@
 # Keyboard shortcuts
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Aligned with T3 Code's pinned user keybinding reference at revision e305ce735b1616446523182d6b9b661a346db173:
 https://github.com/pingdotgg/t3code/blob/e305ce735b1616446523182d6b9b661a346db173/docs/user/keybindings.md
 
@@ -82,6 +84,17 @@ Other dialogs and the model picker retain their keys. Losing window focus cancel
 the switch. These interactions are covered by browser/mocked-native tests; real
 Windows WebView shortcut delivery still needs runtime validation in a rebuilt app.
 
+## Compact thread rows
+
+Each thread row shows its shared number, colored two-letter project shortcut,
+Claude or Codex logo, thread title, delivered project PR count, and state. Full
+project names are not repeated in the row; the shortcut's hover retains the
+workspace/server identity, and project-name search still works. The PR count is
+just a number (including a known zero); unavailable or unmapped snapshots omit
+it rather than inventing zero. The count describes the delivered project list,
+not a new GitHub query or a total beyond a truncated snapshot. Multiple threads
+in one project share the same count.
+
 ## Searchable thread switcher
 
 Ctrl/Cmd+Shift+K opens the keyboard thread switcher; it has no separate header button. The magnifier searches conversation content across current authorized sessions. It searches titles, projects, and servers from the currently rendered sidebar (including sidebar filters). Numbers are frozen at opening, so polling cannot change what a number selects. A digits-only query selects only that exact sidebar number, including numbers above 9; zero and out-of-range numbers have no results, even if titles contain those digits. Use text to search digit-bearing titles. A disappeared identity is never replaced silently; close and reopen to refresh. Opening/canceling does not stop hands-free; choosing uses normal thread selection.
@@ -101,7 +114,12 @@ Authenticated thread listings and order saves atomically publish
 rows or order revision change. Unchanged polls do not update SQLite or rewrite/
 fsync the export. A partial Herdr discovery omits unavailable rows from the
 response/export but preserves their saved order slots and numbers; reorder is
-rejected until discovery is complete. Returning threads regain their prior slots.
+rejected until discovery is complete. This returns HTTP 503 with code
+`discovery_incomplete`, not a stale-order conflict: browser and rebuilt desktop
+clients explain that a Herdr server is unreachable or live discovery is incomplete
+and saving must wait for recovery. Repeated refresh alone cannot repair a
+persistently unreachable provider; no order save is automatically retried.
+Returning threads regain their prior slots.
 Only a complete discovery removes ended/absent identities from saved order. Overlapping GETs
 on one server share the same in-flight discovery/export result instead of each
 repeating slow discovery under the lock; later GETs discover afresh, and order

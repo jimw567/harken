@@ -41,6 +41,10 @@ class OrderConflict(RuntimeError):
     """A stale revision or non-current list; reload rather than retry blindly."""
 
 
+class DiscoveryIncomplete(RuntimeError):
+    """Order saves are unavailable while a provider's live listing is incomplete."""
+
+
 def order_payload(payload):
     """Exact bounded CAS request; never coerce IDs or accept duplicate keys."""
     if not isinstance(payload, dict) or set(payload) != {'thread_ids', 'revision'}:
@@ -295,7 +299,8 @@ class ThreadRegistry:
                     saved_revision = revision
                     if order != persisted:
                         revision = secrets.token_hex(16)
-                    conflict = desired is not None and (not complete or expected != revision or set(desired) != set(order))
+                    incomplete = desired is not None and not complete
+                    conflict = desired is not None and (incomplete or expected != revision or set(desired) != set(order))
                     if desired is not None and not conflict and desired != order:
                         order = list(desired)
                         revision = secrets.token_hex(16)
@@ -306,6 +311,8 @@ class ThreadRegistry:
                 ordered_rows = [dict(by_id[identity], number=index)
                                 for index, identity in enumerate(order, 1) if identity in by_id]
                 self._export(directory_fd, ordered_rows, revision)
+                if incomplete:
+                    raise DiscoveryIncomplete('Live discovery is incomplete; order cannot be saved')
                 if conflict:
                     raise OrderConflict('Thread order changed; reload current threads before reordering')
                 by_agent = {a['id']: a for a in agents}

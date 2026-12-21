@@ -1,5 +1,7 @@
 # Codex Sessions
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Harken discovers existing Codex sessions across named Herdr servers with
 `--discover`. It never starts an agent, installs hooks, changes permissions or
 sends a test prompt during discovery.
@@ -15,10 +17,15 @@ Structured support requires all of the following:
 - Codex running with `--no-daemon`. The shared daemon's inherited hook environment
   is not reliable enough to identify a pane's conversation.
 - An exact conversation UUID reported by the trusted `herdr:codex` integration.
-- One matching rollout under that process's `CODEX_HOME/sessions`, with matching
-  `session_meta.id`, cross-checked against the direct process's unique open
-  rollout descriptor and device/inode. Missing, duplicate, symlinked, stale-hook
-  or mismatched files fail closed.
+- One matching main rollout under that process's `CODEX_HOME/sessions`, with
+  matching `session_meta.id`, cross-checked against an exact open descriptor and
+  device/inode. Additional open rollouts are allowed only when their bounded
+  metadata explicitly identifies subagent thread spawns whose parent chain leads
+  back to that main conversation. Unrelated conversations, duplicate IDs, missing
+  parents, cycles, malformed metadata, symlinked/replaced files and stale-hook
+  mismatches fail closed. Child histories are not merged into the main thread.
+  Verification is bounded to 4096 descriptors, 128 unique rollouts, 1 MiB per
+  metadata record and 8 MiB total metadata; exceeding a bound refuses discovery.
 
 The thread identity includes the conversation UUID. Adopting verified mode from
 an older process-only binding creates a new thread entry; existing local drafts

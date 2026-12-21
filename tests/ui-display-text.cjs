@@ -57,6 +57,28 @@ async function scenario(browser,base,native,mobile){
   const result=await page.evaluate(text=>{const clean=displayText(text);return[clean,displayText(clean),normalizeTranscriptMessage({role:'assistant',text}).text];},fixture.input);
   assert.deepEqual(result,[fixture.output,fixture.output,fixture.output],fixture.name);
  }
+ // Paste transport cleanup is user-display-only; raw records and ordinary
+ // examples, malformed wrappers, assistant text, and nested content stay intact.
+ const pasteChecks=await page.evaluate(()=>{
+  const wrap=(body,id='fixture')=>'<pasted_content id="'+id+'">\n'+body+'\n</pasted_content id="'+id+'">';
+  const body='Address reviewer comments on my PR https://forge.example/team/project/pull/42.\n\nKeep **Markdown** and <img src=x onerror="window.pasteInjected=true"> literal.';
+  const text=wrap(body),user={id:'fixture-user',role:'user',text},assistant={role:'assistant',text};
+  const invalid=['Example: '+text,'```xml\n'+text+'\n```',text+'\nAfter',text.replace('</pasted_content id="fixture">','</pasted_content id="other">'),text.slice(0,-1),'<pasted_content id="fixture">one line</pasted_content id="fixture">'];
+  const source=JSON.stringify(user);
+  const slash={role:'user',text:wrap('/clear')};
+  const node=document.createElement('div');node.append(renderMarkdown(transcriptDisplayText(user)));
+  return{body,display:transcriptDisplayText(user),rawUnchanged:JSON.stringify(user)===source,
+   assistant:transcriptDisplayText(assistant)===text,invalid:invalid.every(text=>transcriptDisplayText({role:'user',text})===text),
+   nested:transcriptDisplayText({role:'user',text:wrap(wrap('Nested content','inner'),'outer')}),
+   slash:[transcriptDisplayText(slash),normalizeTranscriptMessage(slash).role,normalizeTranscriptMessage(slash).kind||null],
+   html:node.querySelectorAll('img,script,pasted_content').length,visible:node.textContent};
+ });
+ assert.equal(pasteChecks.display,pasteChecks.body);assert.equal(pasteChecks.rawUnchanged,true);
+ assert.equal(pasteChecks.assistant,true);assert.equal(pasteChecks.invalid,true);
+ assert.match(pasteChecks.nested,/^<pasted_content id="inner">/,'Unwrap only one transport layer');
+ assert.deepEqual(pasteChecks.slash,['/clear','user',null],'Display cleanup never executes/classifies pasted slash text');
+ assert.equal(pasteChecks.html,0);assert.match(pasteChecks.visible,/Address reviewer comments/);
+ assert.equal(await page.evaluate(()=>Boolean(window.pasteInjected)),false);
  // Rendered HTML entities must not reintroduce controls after source cleanup.
  const entity=await page.evaluate(()=>{const node=document.createElement('div');node.append(renderMarkdown('&#27;[31mRed&#27;[0m &#3;safe <script>alert(1)</script>'));return{text:node.textContent,scripts:node.querySelectorAll('script').length};});
  assert.equal(controls.test(entity.text),false);assert.match(entity.text,/Red/);assert.equal(entity.scripts,0);

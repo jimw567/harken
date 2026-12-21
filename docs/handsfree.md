@@ -1,5 +1,7 @@
 # Hands-free browser MVP
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Open Settings > Voice and select a configured local transcription provider.
 Click Start hands-free in the composer on desktop or phones. The phone composer
 keeps the CLI/model picker, microphone, hands-free, and Send/Stop directly visible;

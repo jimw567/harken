@@ -14,8 +14,8 @@ function snapshot(overrides = {}) {
   return {repository, items:[{number:42, url:safeUrl, title, author:'fixture-author', base:'main', state:'OPEN', viewer_is_author:false, review:'Approved', my_review:'REQUESTED', ci:'Passing', created:'12-01', updated:'12-18', p0:true}], updated_at:'2026-12-18T01:02:03Z', stale:false, status:'ok', truncated:false, ...overrides};
 }
 
-async function scenario(browser, base, {native = false, width = 1280}) {
-  const context = await browser.newContext({viewport:{width, height:900}});
+async function scenario(browser, base, {native = false, width = 1280, timezoneId = 'America/Denver'}) {
+  const context = await browser.newContext({viewport:{width, height:900}, locale:'en-US', timezoneId});
   const page = await context.newPage(), errors = [], violations = [], opened = [], requests = [];
   let projectSpecific=false,custom=620;
   let enabled = true, response = snapshot(), failSnapshot = false, failThreads = false, held = null, release = null;
@@ -305,7 +305,27 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     await tableColumns();
     await actionAvailability(false, 'An idle writable conversation enables actions for a valid open PR');
     await actionPresentation();
-    assert.match(await page.locator('#project-prs-summary').textContent(), /1 PRs.*forge.example\/team\/project.*Updated: 2026-12-18T01:02:03Z/);
+    const reviewCell = page.locator('#project-prs-items tr.project-pr-data-row').first().locator('td').nth(5);
+    assert.equal(await reviewCell.getAttribute('title'), null, 'Legacy snapshots have no redundant Review tooltip');
+    const reviewTooltip = '0 approvals out of 1 tracked human reviewer. Changes requested: reviewer-one. Not comments resolved or a required approval quota. <img src=x onerror="window.tooltipInjected=true">';
+    response = snapshot({items:[{...snapshot().items[0], review:'changes 0/1', review_tooltip:reviewTooltip}]});
+    await refreshSnapshot();
+    assert.equal(await reviewCell.textContent(), 'changes 0/1', 'Tooltip does not recalculate the review label');
+    assert.equal(await reviewCell.getAttribute('title'), reviewTooltip);
+    assert.equal(await reviewCell.locator('img').count(), 0, 'Tooltip metadata is an attribute, never HTML');
+    assert.equal(await page.evaluate(() => Boolean(window.tooltipInjected)), false);
+    response = snapshot({items:[{...snapshot().items[0], review_tooltip:snapshot().items[0].review}]});
+    await refreshSnapshot();
+    assert.equal(await reviewCell.getAttribute('title'), null, 'Identical-value tooltip is omitted');
+    response = snapshot();await refreshSnapshot();
+    const localTimestamp = timezoneId === 'America/Denver' ? 'Dec 17, 2026, 6:02:03 PM MST' : 'Dec 18, 2026, 10:02:03 AM GMT+9';
+    assert((await page.locator('#project-prs-summary').textContent()).includes('Updated: ' + localTimestamp));
+    assert.equal(await page.locator('#project-prs-freshness').getAttribute('title'), null, 'Local timestamp has no confusing alternate-time tooltip');
+    assert.equal(await page.evaluate(() => projectPrLocalTimestamp('2026-12-18T03:02:03+02:00')), localTimestamp, 'Offset timestamps represent the same local instant');
+    assert.equal(await page.evaluate(() => projectPrLocalTimestamp('2026-12-18T01:02:03')), '2026-12-18T01:02:03', 'Missing timezones are not guessed');
+    assert.equal(await page.evaluate(() => projectPrLocalTimestamp('invalid')), 'invalid');
+    const summer = await page.evaluate(() => projectPrLocalTimestamp('2026-07-01T12:00:00Z'));
+    assert.equal(summer, timezoneId === 'America/Denver' ? 'Jul 1, 2026, 6:00:00 AM MDT' : 'Jul 1, 2026, 9:00:00 PM GMT+9', 'Browser timezone and daylight saving time apply');
     await noOverflow();
     if(width<=900){
       // Phone retains a modal; desktop dock leaves normal navigation available.
@@ -367,9 +387,9 @@ async function scenario(browser, base, {native = false, width = 1280}) {
     response=snapshot({items:[{...snapshot().items[0],viewer_is_author:true},{...snapshot().items[0],number:43,url:safeUrl.replace('/42','/43'),viewer_is_author:false},{...snapshot().items[0],number:44,url:safeUrl.replace('/42','/44'),viewer_is_author:undefined,author:'same-display-name',my_review:'-'}]});
     await refreshSnapshot();
     const groups=page.locator('#project-prs-items .project-pr-action-row');
-    assert.deepEqual(await groups.nth(0).locator('[data-pr-action]').allTextContents(),['Show comments','Address comments']);
+    assert.deepEqual(await groups.nth(0).locator('[data-pr-action]').allTextContents(),['Show comments','Address comments','Commit & push']);
     assert.deepEqual(await groups.nth(1).locator('[data-pr-action]').allTextContents(),['Review','Re-review','Approve','Post comments']);
-    assert.equal(await groups.nth(2).locator('[data-pr-action]:disabled').count(),6,'Unknown ownership never inferred from author or My Review');
+    assert.equal(await groups.nth(2).locator('[data-pr-action]:disabled').count(),7,'Unknown ownership never inferred from author or My Review');
     assert.equal(await groups.nth(2).locator('[data-pr-action=post]').isEnabled(),false);
     await actionPresentationForMixed();
     async function actionPresentationForMixed(){
@@ -531,6 +551,6 @@ async function scenario(browser, base, {native = false, width = 1280}) {
   try {
     browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome', headless:true, args:['--no-sandbox'], env:{...process.env, HOME:home}});
     const base = 'http://127.0.0.1:' + server.address().port;
-    for (const options of [{width:1280}, {width:320}, {width:390}, {native:true, width:1280}]) await scenario(browser, base, options);
+    for (const options of [{width:1280}, {width:320}, {width:390, timezoneId:'Asia/Tokyo'}, {native:true, width:1280}]) await scenario(browser, base, options);
   } finally { if (browser) await browser.close(); fs.rmSync(home, {recursive:true, force:true}); await new Promise(resolve => server.close(resolve)); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

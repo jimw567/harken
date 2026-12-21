@@ -46,8 +46,9 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     });
     await context.addInitScript(() => {
       window.__TAURI__ = {core:{invoke:(command,args) => window.fixtureInvoke(command,args)}};
+      window.cues=[];
       window.SpeechSynthesisUtterance = class {constructor(text) {this.text = text;}};
-      Object.defineProperty(window,'speechSynthesis',{value:{getVoices:() => [{localService:true,lang:'en-US',voiceURI:'web-basic',name:'Web Basic'}],cancel(){},speak(u){setTimeout(() => u.onend && u.onend(),20);},addEventListener(){}}});
+      Object.defineProperty(window,'speechSynthesis',{value:{getVoices:() => [{localService:true,lang:'en-US',voiceURI:'web-basic',name:'Web Basic'}],cancel(){},speak(u){window.cues.push(u.text);setTimeout(() => u.onend && u.onend(),20);},addEventListener(){}}});
     });
     await context.route('**/api/**', async route => {
       const request = route.request();
@@ -91,6 +92,16 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     await page.evaluate(() => { threads.find(row=>row.id===selected).status='idle';syncVoiceCapture(true); });
     await page.waitForFunction(() => Boolean(dictRecorder) && !dictStopping, null, {timeout:8000});
     assert.equal(count('native_stt_start'), beforeBusy + 1);
+    // A direct discard can finish speaking before native recorder teardown.
+    // Readiness must wait for teardown instead of being lost or recorded.
+    const discardStart=await page.evaluate(()=>window.cues.length),beforeDiscard=count('native_stt_start');
+    await page.evaluate(()=>{document.getElementById('prompt').value='Draft to discard';voiceTranscript('discard',voiceEpoch,selected);});
+    await page.waitForFunction(()=>dictStopping===true);await page.waitForTimeout(100);
+    assert.deepEqual(await page.evaluate(start=>window.cues.slice(start),discardStart),['Discarded'],'Native teardown delays Ready for prompt');
+    assert.equal(count('native_stt_start'),beforeDiscard);
+    await page.waitForFunction(()=>Boolean(dictRecorder)&&!dictStopping,null,{timeout:8000});
+    assert.deepEqual(await page.evaluate(start=>window.cues.slice(start),discardStart),['Discarded','Ready for prompt']);
+    assert.equal(count('native_stt_start'),beforeDiscard+1);
     await page.locator('#handsfree').click();
     await page.waitForFunction(() => !dictRecorder && !dictStopping);
     assert.deepEqual(other, []); assert.deepEqual(errors, []);

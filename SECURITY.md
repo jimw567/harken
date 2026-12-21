@@ -1,5 +1,7 @@
 # Security scope
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Harken is a developer preview, not a multi-tenant service or a security boundary
 against other processes running as the same operating-system user.
 
@@ -28,13 +30,19 @@ against other processes running as the same operating-system user.
   state-directory lock prevents concurrent servers sharing it, and a failed
   listener bind does not rotate the token.
 - Running clients retain their credential across routine server restarts and
-  can reconnect without a new token. Browser authentication remains in
-  origin-scoped tab-session `sessionStorage`, which may be lost on tab/browser
-  closure; native desktop tokens remain in process memory only. No token
-  `localStorage` or OS credential vault is added. Keeping pairing details in a
-  user-managed password manager or private QR is optional, not built-in grant
-  persistence. Persistent authentication adds no unauthenticated API and does
-  not relax Host/Origin guards or private-network HTTPS requirements.
+  can reconnect without a new token. Browser authentication defaults to
+  tab-session `sessionStorage`. Explicit **Remember this device** stores only a
+  token verified against this same origin in `localStorage`, allowing new tabs
+  and later browser sessions to reconnect. It is not encrypted or an OS vault:
+  anyone with browser-profile access or same-origin script execution can obtain
+  the bearer token and control allowed sessions. Use it only on a private trusted
+  device, never a shared browser. **Forget this device** removes both this tab's
+  token and the remembered grant, not server authorization, other already-open
+  tabs, drafts or receipt IDs. Server rotation is still required to revoke a
+  leaked credential everywhere. Clearing browser data/private mode or changing
+  browser/home-screen app/origin can require pairing again. Native desktop
+  tokens remain in process memory only. No unauthenticated API, relaxed
+  Host/Origin checks or private-network HTTPS exception is added.
 - The server validates Host independently and requires exact configured browser
   POST origins. Do not add permissive CORS, arbitrary forwarded-header trust,
   unauthenticated tunnels, or disabled TLS verification.

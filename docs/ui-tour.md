@@ -1,6 +1,6 @@
 # Harken UI Tour
 
-**Speak. Build. Go.**
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
 
 This guide describes development 0.4.0; the images remain existing Harken 0.2.3-era
 browser captures and have not been regenerated. Old queue controls, More menu contents,
@@ -18,7 +18,12 @@ real-device audio/network validation.
 
 Numbered, searchable threads stay beside the conversation. Responses support
 Markdown, code, links, timestamps, and per-response Read aloud controls. The
-composer grows when a draft needs more room.
+composer grows when a draft needs more room. Sidebar status can include a compact
+background-shell count: `idle1`, `working2`, `quiet1`, or `blocked1`. No suffix
+means no current count is available, not proof that every background job ended.
+This is a best-effort Claude CLI footer hint, separate from the unread-response
+dot, and never changes input, voice, or music readiness. Hover/accessibility text
+explains the number. Codex background-shell counts are not currently available.
 
 ![Synthetic desktop conversation with flat numbered threads](images/desktop-conversation.png)
 

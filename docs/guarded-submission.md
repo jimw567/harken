@@ -1,5 +1,7 @@
 # Coordinated Submission and Input Guards
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Status: development 0.4.0, 2026-12-18. Every server starts with coordinated
 submission available and requires an explicit private durable `--state-dir`
 outside HOME and temporary cleanup. There is no read-only server mode. This does

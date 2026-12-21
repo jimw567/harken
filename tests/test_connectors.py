@@ -77,6 +77,26 @@ class ConnectorTests(unittest.TestCase):
         self.assertNotIn(str(self.inbox), json.dumps(result))
         self.assertEqual(original, self.path.read_bytes())
 
+    def test_producer_change_versions_are_validated_not_inferred(self):
+        self.blob['change_tracking']={'generation':'a'*32,'version':7}
+        self.blob['items'][0]['field_versions']={'review':5,'ci':7,'title':1}
+        self.publish();result=self.read()
+        self.assertEqual(result['change_tracking'],self.blob['change_tracking'])
+        self.assertEqual(result['items'][0]['field_versions'],{'review':5,'ci':7,'title':1})
+        before=self.path.read_bytes();self.reader.summaries(['/work/example','/work/example/src'])
+        self.assertEqual(self.path.read_bytes(),before)
+        for tracking in ({'generation':'bad','version':7},{'generation':'a'*32,'version':True},
+                         {'generation':'a'*32,'version':0},{'generation':'a'*32,'version':9007199254740992}):
+            bad=copy.deepcopy(self.blob);bad['change_tracking']=tracking
+            with self.assertRaises(ValueError):connector.validate_snapshot(bad,self.blob['repository'])
+        for versions in ({'ci':8},{'ci':True},{'ci':0},{'unknown':1},[],None):
+            bad=copy.deepcopy(self.blob);bad['items'][0]['field_versions']=versions
+            with self.assertRaises(ValueError):connector.validate_snapshot(bad,self.blob['repository'])
+        bad=copy.deepcopy(self.blob);del bad['change_tracking']
+        with self.assertRaises(ValueError):connector.validate_snapshot(bad,self.blob['repository'])
+        self.blob.pop('change_tracking');self.blob['items'][0].pop('field_versions');self.publish()
+        self.assertNotIn('change_tracking',self.read(),'Legacy snapshots remain unchanged without fabricated markers')
+
     def test_snapshot_identity_changes_on_reexport_without_freshening_source(self):
         initial = self.read()
         self.assertRegex(initial['snapshot_id'], r'^[a-f0-9]{64}$')
@@ -102,6 +122,60 @@ class ConnectorTests(unittest.TestCase):
             bad['items'][0][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):
                 connector.validate_snapshot(bad, self.blob['repository'])
+
+    def test_review_tooltip_is_optional_bounded_plain_text_without_changing_verdict(self):
+        self.assertNotIn('review_tooltip', self.read()['items'][0])
+        row = self.blob['items'][0]
+        row['review_tooltip'] = '0 approvals out of 1 tracked human reviewer. Changes requested: reviewer-one.'
+        row['review'] = 'changes 0/1'
+        source_stamp = self.blob['updated_at']
+        self.publish()
+        result = self.read()
+        self.assertEqual(result['items'][0]['review_tooltip'], row['review_tooltip'])
+        self.assertEqual(result['items'][0]['review'], 'changes 0/1')
+        self.assertEqual(result['updated_at'], source_stamp)
+        self.path.unlink()
+        cached = self.read()
+        self.assertEqual(cached['status'], 'unavailable')
+        self.assertEqual(cached['items'][0]['review_tooltip'], row['review_tooltip'], 'Last-good details retain their original snapshot provenance')
+        self.assertEqual(cached['updated_at'], source_stamp)
+        row['review_tooltip'] = 'Reviewers:\n  <img src=x onerror=alert(1)>\x00\x1b\t Plain text'
+        self.publish()
+        self.assertEqual(self.read()['items'][0]['review_tooltip'], 'Reviewers: <img src=x onerror=alert(1)> Plain text')
+        for invalid in (None, True, [], {}, 'x' * 2001):
+            bad = copy.deepcopy(self.blob)
+            bad['items'][0]['review_tooltip'] = invalid
+            with self.subTest(value=str(invalid)[:40]), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, bad['repository'])
+        row['review_tooltip'] = 'x' * 2000
+        self.publish()
+        self.assertEqual(len(self.read()['items'][0]['review_tooltip']), 2000)
+
+    def test_awaiting_rereview_is_explicit_current_head_metadata(self):
+        row = self.blob['items'][0]
+        self.assertNotIn('review_followup', self.read()['items'][0])
+        row.update(head_sha='a' * 40, review='changes 0/1', review_followup={
+            'state':'AWAITING_REREVIEW', 'head_sha':'a' * 40,
+            'requested_at':self.blob['updated_at'], 'reviewers':['reviewer-one']})
+        self.publish()
+        result = self.read()['items'][0]
+        self.assertEqual(result['review'], 'changes 0/1')
+        self.assertEqual(result['review_followup'], row['review_followup'])
+        for field, value in [('head_sha','b'*40), ('state','ADDRESSED'), ('requested_at','2099-01-01T00:00:00Z'),
+                             ('reviewers',[]), ('reviewers',['person','PERSON']), ('reviewers',['<script>'])]:
+            bad = copy.deepcopy(self.blob); bad['items'][0]['review_followup'][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, bad['repository'])
+        for state in ('DRAFT','MERGED','CLOSED','UNKNOWN'):
+            bad = copy.deepcopy(self.blob); bad['items'][0]['state'] = state
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, bad['repository'])
+        bad = copy.deepcopy(self.blob); del bad['items'][0]['head_sha']
+        with self.assertRaises(ValueError):
+            connector.validate_snapshot(bad, bad['repository'])
+        # Local action markers and an author claim are not lifecycle evidence.
+        plain = copy.deepcopy(self.blob); plain['items'][0].pop('review_followup'); plain['items'][0]['addressed_comments'] = True
+        self.assertNotIn('review_followup', connector.validate_snapshot(plain, plain['repository'])['items'][0])
 
     def test_viewer_ownership_is_explicit_optional_and_strict(self):
         self.assertNotIn('viewer_is_author', self.read()['items'][0])
@@ -149,6 +223,21 @@ class ConnectorTests(unittest.TestCase):
             blob['items'][0].update(title='TASK-42', title_links=[{'text': 'TASK-42', 'url': url}])
             with self.subTest(url=url), self.assertRaises(ValueError):
                 connector.validate_snapshot(blob, blob['repository'])
+
+    def test_sidebar_counts_use_only_delivered_mapped_project_snapshots(self):
+        with patch.object(self.reader, 'read', wraps=self.reader.read) as read:
+            counts = self.reader.counts(['/work/example', '/work/example/src', '/work/example', '/other'])
+        self.assertEqual(counts, {'/work/example': 1, '/work/example/src': 1})
+        self.assertEqual(read.call_count, 1, 'Workspace aliases sharing one mapping read only once per listing')
+        self.blob['stale'] = True
+        self.publish()
+        self.assertEqual(self.reader.counts(['/work/example']), {'/work/example': 1})
+        self.blob['items'] = []
+        self.publish()
+        self.assertEqual(self.reader.counts(['/work/example']), {'/work/example': 0})
+        self.path.unlink()
+        self.assertEqual(self.reader.counts(['/work/example']), {}, 'Unavailable data is not a false zero')
+        self.assertEqual(connector.ProjectPRs().counts(['/work/example']), {})
 
     def test_empty_is_explicit_and_order_preserved(self):
         other = dict(self.blob['items'][0], number=41, url='https://github.com/example/project/pull/41', state='MERGED')
@@ -318,7 +407,9 @@ class ConnectorTests(unittest.TestCase):
         with patch.object(server, 'discover', return_value=[agent]), patch.object(server.subprocess, 'run', side_effect=AssertionError('No collector')):
             self.assertEqual(self.request(handler, endpoint, authorized=False)[0], 401)
             self.assertEqual(self.request(handler, endpoint, host='foreign.example')[0], 403)
-            self.assertEqual(self.request(handler, '/api/threads')[1]['project_prs_enabled'], True)
+            listing = self.request(handler, '/api/threads')[1]
+            self.assertEqual(listing['project_prs_enabled'], True)
+            self.assertEqual(listing['project_pr_counts'], {'/work/example': 1})
             status_code, data = self.request(handler, endpoint)
             self.assertEqual(status_code, 200); self.assertEqual(data['items'][0]['number'], 42)
             for query in ('', '?thread=../secret', '?thread=' + agent['id'] + '&path=secret', '?thread=' + agent['id'] + '&thread=' + agent['id']):
@@ -331,6 +422,49 @@ class ConnectorTests(unittest.TestCase):
         with patch.object(server, 'discover', return_value=[agent]):
             self.assertFalse(self.request(disabled, '/api/threads')[1]['project_prs_enabled'])
             self.assertEqual(self.request(disabled, endpoint)[1]['status'], 'disabled')
+
+    def post(self, handler, path, payload, authorized=True, headers=None):
+        request=object.__new__(handler);request.path=path;request.headers=Message()
+        request.headers['Host']='localhost:4317';request.headers['Content-Type']='application/json'
+        if authorized:request.headers['Authorization']='Bearer '+'f'*43
+        body=json.dumps(payload).encode();request.headers['Content-Length']=str(len(body))
+        for key,value in (headers or {}).items():request.headers[key]=value
+        request.rfile=io.BytesIO(body);request.connection=type('Connection',(),{'settimeout':lambda self,value:None})()
+        replies=[];request.reply=lambda status,body,*args:replies.append((status,body));request.do_POST()
+        return replies[0]
+
+    def test_shared_view_ack_exact_version_and_producer_file_unchanged(self):
+        self.blob['change_tracking']={'generation':'c'*32,'version':2}
+        self.blob['items'][0]['field_versions']={'ci':2,'review':1}
+        self.publish();handler=self.handler()
+        agent={'id':'a'*64,'session':'fixture','project':'/work/example'}
+        endpoint='/api/project-prs?thread='+agent['id'];ack='/api/project-prs/seen'
+        with patch.object(server,'discover',return_value=[agent]),patch.object(server.subprocess,'run',side_effect=AssertionError('No collector')):
+            first=self.request(handler,endpoint)[1]
+            self.assertTrue(first['update_unseen']);self.assertEqual(first['items'][0]['updated_fields'],['review','ci'])
+            listing=self.request(handler,'/api/threads')[1]
+            self.assertTrue(listing['project_pr_updates']['/work/example']['unseen'])
+            payload={'thread':agent['id'],**self.blob['change_tracking'],'snapshot_id':first['snapshot_id']}
+            original=self.path.read_bytes()
+            self.assertEqual(self.post(handler,ack,payload,False)[0],401)
+            self.assertEqual(self.post(handler,ack,payload,headers={'Origin':'https://foreign.example'})[0],403)
+            self.assertEqual(self.post(handler,ack,dict(payload,version=True))[0],400)
+            self.assertEqual(self.post(handler,ack,dict(payload,extra=True))[0],400)
+            self.assertEqual(self.post(handler,ack,dict(payload,thread='f'*64))[0],404)
+            self.assertEqual(self.post(handler,ack,payload)[0],200)
+            self.assertEqual(self.path.read_bytes(),original,'View acknowledgments never modify producer data')
+            second=self.request(handler,endpoint)[1];self.assertFalse(second['update_unseen']);self.assertEqual(second['items'][0]['updated_fields'],[])
+            self.assertFalse(self.request(handler,'/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+            self.blob['change_tracking']['version']=3;self.blob['items'][0]['field_versions']['ci']=3;self.publish()
+            self.assertEqual(self.post(handler,ack,payload)[0],409,'Old snapshot cannot acknowledge a newer producer version')
+            current=self.request(handler,endpoint)[1];self.assertTrue(current['update_unseen']);self.assertEqual(current['items'][0]['updated_fields'],['ci'])
+            self.blob['stale']=True;self.publish();current=self.request(handler,endpoint)[1]
+            bad={'thread':agent['id'],**self.blob['change_tracking'],'snapshot_id':current['snapshot_id']}
+            self.assertEqual(self.post(handler,ack,bad)[0],409)
+        # The same server state is shared after a restart; only version2 was seen.
+        restarted=self.handler()
+        with patch.object(server,'discover',return_value=[agent]):
+            current=self.request(restarted,endpoint)[1];self.assertEqual(current['seen_version'],2);self.assertTrue(current['update_unseen'])
 
     def test_documented_public_producer_is_executable_and_self_contained(self):
         import re

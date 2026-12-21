@@ -1,6 +1,6 @@
 # Harken
 
-**Speak. Build. Go.**
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
 
 A super lightweight, voice-first orchestrator for AI coding agents.
 
@@ -144,12 +144,16 @@ credential, explicitly start with `--rotate-token`; all clients need the new
 token when that server starts. A state-directory lock prevents concurrent
 servers from sharing it, and a failed listener bind does not rotate the token.
 
-Browser authentication remains in origin-scoped, tab-session `sessionStorage`;
-closing the tab/browser may lose the grant. A user-managed password manager or
-private QR is an optional way to keep pairing details, not built-in persistent
-client storage. The native desktop token remains in memory only. Neither token
-`localStorage` nor an OS credential vault is added. After rotation, use Settings >
-Connection or Update token after an HTTP 401, not a network failure. Harken
+Browser authentication is tab-only by default (`sessionStorage`). On your private
+phone, enable **Settings > Connection > Remember this device** to store the verified
+token in origin-scoped `localStorage` and reuse it after reopening the browser.
+This grants anyone with access to that browser control of your sessions. **Forget
+this device** removes the remembered token and signs out this tab without deleting
+drafts or delivery IDs. Browser/private-mode cleanup or a different browser,
+home-screen app or server address may still require pairing again. Native desktop
+tokens remain in memory only; no OS credential vault is added. Missing credentials
+show **Pairing required**, not a false token-rejection claim. After actual rotation,
+use Settings > Connection or Update token after an HTTP 401, not a network failure. Harken
 verifies the new token with the current server and reloads the same tab,
 retaining saved drafts/selection and never replaying prompts. Unsaved screenshot
 previews and page-only history do not survive that reload. No unauthenticated API
