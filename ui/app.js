@@ -741,57 +741,66 @@ projectPrsResize.addEventListener('keydown', event => {
 });
 window.addEventListener('resize', () => setProjectPrsWidth(preferredProjectPrsWidth,false));
 let projectPrsSideOpen = false, projectPrsThread = null, projectPrsViewedSnapshot = null;
-const projectPrUpdates = new Map(), projectPrSeen = new Map(), projectPrAckAttempts = new Set();
+const projectPrUpdates = new Map(), projectPrAckAttempts = new Set();
+let projectPrAckEpoch = 0; // Pre-ack listings cannot restore handled header state.
 function projectPrTracking(value) {
   return value && /^[a-f0-9]{32}$/.test(value.generation || '') && Number.isSafeInteger(value.version) && value.version >= 1 ? value : null;
 }
 function updateProjectPrsIndicator() {
   const project = threads.find(thread => thread.id === selected)?.project;
   const update = projectPrUpdates.get(project), tracking = projectPrTracking(update);
-  const seen = tracking ? projectPrSeen.get(scope() + ':' + update.repository + ':' + tracking.generation) || 0 : 0;
-  const unseen = Boolean(tracking && update.unseen === true && tracking.version > seen);
+  const unseen = Boolean(tracking && update.unseen === true);
   projectPrsToggle.dataset.updated = String(unseen);
-  projectPrsToggle.setAttribute('aria-description', unseen ? 'Producer reports data updates since the last viewed version.' : '');
+  projectPrsToggle.setAttribute('aria-description', unseen ? 'Producer reports PR updates not yet acted on through Harken.' : '');
 }
 function projectFieldHighlight(content, fields, updatedFields) {
   if (!fields.some(field => updatedFields.includes(field))) return;
   content.classList.add('project-field-updated');
-  content.setAttribute('aria-description', 'Updated since last view (producer-reported).');
+  content.setAttribute('aria-description', 'Updated since last Harken action (producer-reported).');
   // Keep the iPhone disclosure's existing label and explanatory text intact.
-  content.querySelector('summary')?.setAttribute('aria-description', 'Updated since last view (producer-reported).');
+  content.querySelector('summary')?.setAttribute('aria-description', 'Updated since last Harken action (producer-reported).');
 }
-function acknowledgeProjectView() {
-  const view = projectPrsViewedSnapshot;
-  if (!view || document.hidden || !document.hasFocus() || !projectPrsIsOpen() || projectPrsRequest
-      || [...document.querySelectorAll('dialog[open]')].some(dialog => dialog !== projectPrsDialog)
-      || document.body.classList.contains('sidebar-open')
-      || view.epoch !== projectPrsEpoch || view.thread !== selected || view.generation !== connectionGeneration
-      || view.endpoint !== scope() || browserTokenUpdating || !connectionReady) return;
-  const data = view.data, tracking = projectPrTracking(data.change_tracking);
-  if (!tracking || data.status !== 'ok' || data.stale !== false || data.truncated === true || !/^[a-f0-9]{64}$/.test(data.snapshot_id || '')) return;
-  const key = view.endpoint + ':' + data.repository + ':' + tracking.generation;
-  if ((projectPrSeen.get(key) || 0) >= tracking.version) return;
-  const attempt = key + ':' + tracking.version + ':' + data.snapshot_id;
+async function acknowledgeProjectAction(context, action, receipt) {
+  const marker = context.prAction;
+  if (!marker || !['accepted','observed'].includes(receipt?.state) || !receipt.request_id
+      || context.generation !== connectionGeneration || context.endpoint !== scope() || !connectionReady) return;
+  const attempt = receipt.request_id + ':' + marker.generation + ':' + marker.version;
   if (projectPrAckAttempts.has(attempt)) return;
   projectPrAckAttempts.add(attempt);
   if (projectPrAckAttempts.size > 256) projectPrAckAttempts.delete(projectPrAckAttempts.values().next().value);
-  const payload = {thread:view.thread, generation:tracking.generation, version:tracking.version, snapshot_id:data.snapshot_id};
-  void (async () => {
-    try {
-      let result;
-      if (desktop) result = await invoke('project_prs_seen', {payload});
-      else {
-        const response = await mutationFetch('/api/project-prs/seen', {method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
-        if (!response.ok) return; // No blind retries or acknowledgment of a different export.
-        result = await response.json();
+  const payload = {thread:context.thread, ...marker, action, request_id:receipt.request_id};
+  try {
+    let result;
+    if (desktop) result = await invoke('project_prs_seen', {payload});
+    else {
+      const response = await mutationFetch('/api/project-prs/action', {method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
+      if (!response.ok) return; // A failed ack never retries the action or clears newer updates.
+      result = await response.json();
+    }
+    if (context.generation !== connectionGeneration || context.endpoint !== scope() || result.repository !== context.repository
+        || result.ack_policy !== 'action' || result.number !== context.number
+        || result.change_tracking?.generation !== marker.generation || result.change_tracking?.version !== marker.version
+        || !Number.isSafeInteger(result.handled_version) || result.handled_version < marker.version) return;
+    projectPrAckEpoch++;
+    const update = projectPrUpdates.get(context.project);
+    if (update?.generation === marker.generation && update.version === marker.version) update.unseen = result.update_unseen === true;
+    const view = projectPrsViewedSnapshot;
+    if (view && view.data.repository === context.repository && view.data.snapshot_id === marker.snapshot_id
+        && view.data.change_tracking?.generation === marker.generation && view.data.change_tracking?.version === marker.version) {
+      const item = view.data.items.find(item => item.number === context.number);
+      if (item) {
+        item.handled_version = result.handled_version;
+        item.updated_fields = (item.updated_fields || []).filter(field => (item.field_versions?.[field] || 0) > result.handled_version);
+        for (const row of $('project-prs-items').querySelectorAll('.project-pr-data-row')) if (row.dataset.prNumber === String(context.number)) {
+          for (const node of row.querySelectorAll('.project-field-updated')) {
+            node.classList.remove('project-field-updated'); node.removeAttribute('aria-description');
+            node.querySelector('summary')?.removeAttribute('aria-description');
+          }
+        }
       }
-      if (view.generation !== connectionGeneration || view.endpoint !== scope() || result.repository !== data.repository
-          || result.change_tracking?.generation !== tracking.generation || result.change_tracking?.version !== tracking.version
-          || !Number.isSafeInteger(result.seen_version) || result.seen_version < tracking.version) return;
-      projectPrSeen.set(key, Math.max(projectPrSeen.get(key) || 0, result.seen_version));
-      updateProjectPrsIndicator(); // Field highlights remain on this rendered view for orientation.
-    } catch { /* Presentation metadata failure never sends/replays CLI work. */ }
-  })();
+    }
+    updateProjectPrsIndicator();
+  } catch { /* Metadata failure cannot replay a prompt or claim CLI completion. */ }
 }
 function projectPrsIsOpen() { return projectPrsSideOpen || projectPrsDialog.open; }
 function resetProjectPrsData() {
@@ -994,8 +1003,12 @@ async function submitProjectPrAction(button) {
   }
   // The shared composer path sends fixed text without touching the draft/image.
   // A row title, producer field, or arbitrary command never becomes a prompt.
-  const result = await submitPrompt({text:prompt, preserveDraft:true, guard:() => button.isConnected && !projectPrActionBlock(context, button.dataset.prAction)});
-  if (result && ['accepted','observed'].includes(result.state)) markProjectPrAction(context, button.dataset.prAction);
+  const action = button.dataset.prAction;
+  const result = await submitPrompt({text:prompt, preserveDraft:true, prAction:context.prAction ? {...context.prAction, action} : null, guard:() => button.isConnected && !projectPrActionBlock(context, action)});
+  if (result && ['accepted','observed'].includes(result.state)) {
+    markProjectPrAction(context, action);
+    await acknowledgeProjectAction(context, action, result);
+  }
 }
 function projectPrLocalTimestamp(value) {
   // Only translate explicit instants; never guess a timezone for producer labels.
@@ -1029,7 +1042,7 @@ function renderProjectPrs(data) {
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const updatedFields = Array.isArray(item.updated_fields) ? item.updated_fields : [];
-    const row = document.createElement('tr'); row.className = 'project-pr-data-row';
+    const row = document.createElement('tr'); row.className = 'project-pr-data-row'; row.dataset.prNumber = String(item.number);
     const actionRow = document.createElement('tr'); actionRow.className = 'project-pr-action-row';
     const key = document.createElement('td'); key.className = 'project-pr-key'; key.dataset.label = 'PR';
     const url = projectPrUrl(item.url, data.repository, item.number);
@@ -1074,7 +1087,10 @@ function renderProjectPrs(data) {
     }
     const actions = document.createElement('td'); actions.className = 'project-pr-actions'; actions.colSpan = 10;
     actions.setAttribute('aria-label','Actions for PR #' + (Number.isSafeInteger(item.number) ? item.number : '?'));
-    const context = {url, number:item.number, activity, state, viewerIsAuthor:typeof item.viewer_is_author === 'boolean' ? item.viewer_is_author : null, status:data.status, thread:selected, project:threads.find(thread => thread.id === selected)?.project,
+    const tracking = projectPrTracking(data.change_tracking);
+    const prAction = data.ack_policy === 'action' && tracking && data.status === 'ok' && data.stale === false && data.truncated === false && /^[a-f0-9]{64}$/.test(data.snapshot_id || '')
+      ? {...tracking, snapshot_id:data.snapshot_id, number:item.number} : null;
+    const context = {url, number:item.number, repository:repo, prAction, activity, state, viewerIsAuthor:typeof item.viewer_is_author === 'boolean' ? item.viewer_is_author : null, status:data.status, thread:selected, project:threads.find(thread => thread.id === selected)?.project,
       epoch:projectPrsEpoch, generation:connectionGeneration, endpoint:scope()};
     const controls = document.createElement('div'); controls.className = 'project-pr-action-buttons';
     for (const [action,label,fullLabel] of [['review','Review','Review'],['rereview','Re-review','Re-review'],['approve','Approve','Approve and notify author'],['post','Post comments','Post inline comments and notify author'],['show-comments','Show comments','Show reviewer comments (read-only)'],['address-comments','Address comments','Address reviewer comments with local source changes'],['commit-push','Commit & push','Commit and push local fixes to the PR source branch']]) {
@@ -1118,11 +1134,8 @@ async function loadProjectPrs() {
       $('project-prs-count').textContent = ''; $('project-prs-repo').textContent = ''; $('project-prs-freshness').textContent = 'Unavailable';
       $('project-prs-status').textContent = 'Snapshot unavailable. Try refreshing later.';
     }
-  } finally { if (current()) { projectPrsRequest = null; $('project-prs-refresh').disabled = false; updateProjectPrActions(); requestAnimationFrame(acknowledgeProjectView); } }
+  } finally { if (current()) { projectPrsRequest = null; $('project-prs-refresh').disabled = false; updateProjectPrActions(); } }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) requestAnimationFrame(acknowledgeProjectView); });
-window.addEventListener('focus', () => requestAnimationFrame(acknowledgeProjectView));
-document.addEventListener('close', () => requestAnimationFrame(acknowledgeProjectView), true);
 projectPrsToggle.onclick = () => { if (projectPrsIsOpen()) closeProjectPrs(); else openProjectPrs(); };
 $('project-prs-refresh').onclick = () => { void loadProjectPrs(); };
 $('project-prs-close').onclick = closeProjectPrs;
@@ -1706,7 +1719,7 @@ async function submitPrompt(options = null) {
     showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
   }
   const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
-  const request = {thread: id, request_id: crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {})};
+  const request = {thread: id, request_id: crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {}), ...(action && options.prAction ? {pr_action:options.prAction} : {})};
   if (attachmentIds.length) { URL.revokeObjectURL(screenshotDrafts.get(id).url); screenshotDrafts.delete(id); }
   if (!action && voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
   if (handsfree && id === voiceThread && text.trimStart().startsWith('/')) {
@@ -1730,7 +1743,7 @@ async function submitPrompt(options = null) {
   $('messages').scrollTop = $('messages').scrollHeight;
   try {
     let data;
-    if (desktop) data = await invoke('send_prompt', {thread:id, requestId:request.request_id, text, ...(attachmentIds.length ? {attachmentIds} : {})});
+    if (desktop) data = await invoke('send_prompt', {thread:id, requestId:request.request_id, text, ...(attachmentIds.length ? {attachmentIds} : {}), ...(request.pr_action ? {prAction:request.pr_action} : {})});
     else {
       const response = await mutationFetch('/api/send', {method:'POST', headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(request), signal:AbortSignal.timeout(20000)});
       data = await response.json();
@@ -2828,6 +2841,7 @@ async function refresh() {
     if (!sameSelection()) return;
     const listingEpoch = orderReadEpoch, listingGeneration = connectionGeneration, listingScope = scope(), listingVoiceTurn = voiceTurn;
     let voiceListingAt = performance.now();
+    const prUpdateReadEpoch = projectPrAckEpoch;
     const listing = await api('/api/threads');
     if (!sameSelection() || orderSaving || listingEpoch !== orderReadEpoch || listingGeneration !== connectionGeneration || listingScope !== scope()) return;
     orderRevision = /^[a-f0-9]{32}$/.test(listing.order_revision || '') ? listing.order_revision : null;
@@ -2837,11 +2851,14 @@ async function refresh() {
     threadActivityEnabled = listing.thread_activity_enabled === true;
     if (threadActivityEnabled && selected && !activityVisits.has(scope() + ':' + connectionGeneration + ':' + selected)) noteThreadVisit(selected);
     updateProjectPrsCapability(listing.project_prs_enabled);
-    projectPrCounts.clear(); projectPrUpdates.clear();
-    if (listing.project_pr_updates && typeof listing.project_pr_updates === 'object') {
-      for (const thread of threads) {
-        const update = listing.project_pr_updates[thread.project];
-        if (projectPrTracking(update)) projectPrUpdates.set(thread.project, update);
+    projectPrCounts.clear();
+    if (prUpdateReadEpoch === projectPrAckEpoch) {
+      projectPrUpdates.clear();
+      if (listing.project_pr_updates && typeof listing.project_pr_updates === 'object') {
+        for (const thread of threads) {
+          const update = listing.project_pr_updates[thread.project];
+          if (projectPrTracking(update)) projectPrUpdates.set(thread.project, update);
+        }
       }
     }
     updateProjectPrsIndicator();
@@ -3068,7 +3085,7 @@ $('messages').addEventListener('scroll', () => {
 function clearConnectionView() {
   threadSelectionEpoch++; pendingThreadRefresh = null; conversationCache.clear(); conversationCacheBytes = 0;
   threadActivityEnabled = false; activityEpoch++; activityAttempts.clear(); activityVisits.clear(); pendingVisits.clear();
-  projectPrCounts.clear(); projectPrUpdates.clear(); projectPrSeen.clear(); projectPrAckAttempts.clear();
+  projectPrCounts.clear(); projectPrUpdates.clear(); projectPrAckAttempts.clear();
   orderRevision = null; orderReadEpoch++;
   messageSnapshot = null;
   updateProjectPrsCapability(false);

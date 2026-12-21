@@ -35,8 +35,8 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  const open=async()=>{await page.locator('#project-prs-toggle').click();await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);};
  const reviewCell=page.locator('.project-pr-data-row td[data-label=Review]');
  await choose(first);await choose(other);await choose(first);assert.equal(reads.length,0,'Closed-panel thread switches never fetch snapshots');
- await page.locator('#prompt').fill('Preserve this draft');await open();await page.waitForFunction(()=>projectPrSeen.size>0);
- assert.equal(reads.length,1);assert.match(await reviewCell.textContent(),/pending 0\/1/);assert.equal(seen,1);
+ await page.locator('#prompt').fill('Preserve this draft');await open();
+ assert.equal(reads.length,1);assert.match(await reviewCell.textContent(),/pending 0\/1/);assert.equal(seen,0,'Navigation views do not acknowledge producer updates');
  // A newer producer marker may highlight the header, but never reload the open rows.
  version=2;review='approved 1/1';const beforePoll=reads.length;
  await refresh();await refresh();assert.equal(reads.length,beforePoll,'Ordinary polls do not refresh open table');
@@ -47,10 +47,10 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  }else{
   await choose(same);assert.equal(await page.evaluate(()=>projectPrsIsOpen()),true);assert.equal(reads.length,beforePoll+1,'Same-project thread switch reads one fresh snapshot');
  }
- assert.match(await reviewCell.textContent(),/approved 1\/1/);assert.equal(await reviewCell.locator('.project-field-updated').count(),1);await page.waitForFunction(()=>[...projectPrSeen.values()].includes(2));
+ assert.match(await reviewCell.textContent(),/approved 1\/1/);assert.equal(await reviewCell.locator('.project-field-updated').count(),1);assert.equal(writes.length,0,'Thread switching never clears status');
  assert.equal(await page.locator('#prompt').inputValue(),'','Destination draft remains separate');
  const beforeSame=reads.length;await choose(same);assert.equal(reads.length,beforeSame,'Reselecting current thread is not a refresh event');
- await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);assert.equal(reads.length,beforeSame+1,'Manual refresh remains supported');assert.equal(await reviewCell.locator('.project-field-updated').count(),0);
+ await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);assert.equal(reads.length,beforeSame+1,'Manual refresh remains supported');assert.equal(await reviewCell.locator('.project-field-updated').count(),1,'Manual refresh does not clear status');
  if(width<=650){
   await choose(first);assert.equal(await page.evaluate(()=>projectPrsIsOpen()),false);await open();
  }else{
@@ -62,6 +62,6 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   await choose(first);assert.equal(reads.at(-1),first);
  }
  assert.equal(await page.locator('#prompt').inputValue(),'Preserve this draft');
- assert.deepEqual(errors,[]);await context.close();console.log('PASS: event-driven connector refresh on distinct thread switches, same-project updates, no poll/reselect refresh, hidden-panel and stale-response guards ('+(native?'native':width<=650?'phone':'browser')+')');
+ assert.deepEqual(writes,[],'No action buttons were used, so no acknowledgments are allowed');assert.deepEqual(errors,[]);await context.close();console.log('PASS: event-driven connector refresh on distinct thread switches, same-project updates, no poll/reselect refresh, hidden-panel and stale-response guards ('+(native?'native':width<=650?'phone':'browser')+')');
 }
 (async()=>{const server=http.createServer((req,res)=>{const file=new URL(req.url,'http://fixture').pathname.slice(1)||'index.html';if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(file))return res.writeHead(404).end();res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,file)));});await new Promise(r=>server.listen(0,'127.0.0.1',r));const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-connector-nav-'));let browser;try{browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',args:['--no-sandbox'],env:{...process.env,HOME:home}});const base='http://127.0.0.1:'+server.address().port;for(const options of [{},{width:390},{native:true}])await scenario(browser,base,options);}finally{if(browser)await browser.close();await new Promise(r=>server.close(r));fs.rmSync(home,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -406,8 +406,28 @@ fn allowed_personal_skill(text: &str, policy: &Value) -> bool {
         && entries.iter().all(|entry| entry.as_str().map(valid_personal_skill_name).unwrap_or(false))
         && entries.iter().any(|entry| entry.as_str() == Some(command))
 }
+fn valid_pr_action_fields(payload: &Value) -> bool {
+    for (key, length) in [("generation", 32), ("snapshot_id", 64)] {
+        let Some(id) = payload[key].as_str() else { return false; };
+        if id.len() != length || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return false;
+        }
+    }
+    // as_u64 rejects floats and booleans, including integral-looking 1.0.
+    payload["version"].as_u64().map(|version| (1..=9_007_199_254_740_991).contains(&version)).unwrap_or(false)
+        && payload["number"].as_u64().map(|number| (1..=9_999_999_999).contains(&number)).unwrap_or(false)
+        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push"))
+}
+fn valid_prompt_pr_action(pr_action: Option<&Value>, has_attachments: bool) -> bool {
+    let Some(payload) = pr_action else { return true; };
+    let Some(object) = payload.as_object() else { return false; };
+    let fields = ["generation", "version", "snapshot_id", "number", "action"];
+    !has_attachments && object.len() == fields.len()
+        && object.keys().all(|key| fields.contains(&key.as_str()))
+        && valid_pr_action_fields(payload)
+}
 #[tauri::command]
-async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, pr_action: Option<Value>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     let custom_command = text.trim_start().starts_with('/')
         && !["/cost", "/context", "/clear", "/compact"].contains(&text.as_str())
         && !valid_rename(&text);
@@ -416,6 +436,9 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
         || text.trim().is_empty() || text.len() > 32768 || text.trim_start().starts_with('<') || (custom_command && personal_skill_command(&text).is_none())
         || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err("Invalid bounded plain-text submission.".into());
+    }
+    if !valid_prompt_pr_action(pr_action.as_ref(), attachment_ids.is_some()) {
+        return Err("Invalid project PR action metadata or attachment combination. Nothing sent.".into());
     }
     let state = state.0.lock().await;
     let connection = state.as_ref().ok_or("Connect first. Nothing sent.")?;
@@ -429,8 +452,13 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
         }
     }
     // Fixed endpoint, one attempt, never restart/reconnect-and-send.
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client.")?;
     let mut payload = serde_json::json!({"thread":thread,"request_id":request_id,"text":text});
+    // Metadata only: never rewrite the prompt or grant operations from its action.
+    if let Some(action) = pr_action {
+        payload["pr_action"] = action;
+    }
     if let Some(ids) = attachment_ids {
         if ids.len() != 1 || ids[0].len() != 36 || text.trim_start().starts_with('/') { return Err("Invalid screenshot references".into()); }
         payload["attachment_ids"] = serde_json::json!(ids);
@@ -488,32 +516,27 @@ async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Re
 }
 fn valid_project_prs_seen(payload: &Value) -> bool {
     let Some(object) = payload.as_object() else { return false; };
-    let fields = ["thread", "generation", "version", "snapshot_id"];
+    let fields = ["thread", "generation", "version", "snapshot_id", "number", "action", "request_id"];
     if object.len() != fields.len() || object.keys().any(|key| !fields.contains(&key.as_str())) { return false; }
-    for (key, length) in [("thread", 64), ("generation", 32), ("snapshot_id", 64)] {
-        let Some(id) = payload[key].as_str() else { return false; };
-        if id.len() != length || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
-            return false;
-        }
-    }
-    // as_u64 rejects floats and booleans, including integral-looking 1.0.
-    payload["version"].as_u64().map(|version| (1..=9_007_199_254_740_991).contains(&version)).unwrap_or(false)
+    let Some(thread) = payload["thread"].as_str() else { return false; };
+    let Some(request_id) = payload["request_id"].as_str() else { return false; };
+    valid_interrupt_identifiers(thread, request_id) && valid_pr_action_fields(payload)
 }
 #[tauri::command]
 async fn project_prs_seen(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
-    if !valid_project_prs_seen(&payload) { return Err("Invalid project PR snapshot. Nothing saved.".into()); }
+    if !valid_project_prs_seen(&payload) { return Err("Invalid project PR action acknowledgment. Nothing saved.".into()); }
     let state = state.0.lock().await;
     let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
     if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
-    // Display metadata only: keep the connection lock through one fixed POST.
-    // No retries, reconnects or tunnel changes on any failure.
+    // Acknowledgment metadata only: keep the connection lock through one fixed POST.
+    // No prompts, retries, reconnects or tunnel changes on any failure.
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never()).timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
-    let response = client.post(format!("http://127.0.0.1:{}/api/project-prs/seen", connection.port))
+    let response = client.post(format!("http://127.0.0.1:{}/api/project-prs/action", connection.port))
         .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
-        .send().await.map_err(|_| "Project PR snapshot save unconfirmed. Refresh; nothing retried.")?;
-    if !response.status().is_success() { return Err("Project PR snapshot was not saved or confirmed. Refresh; nothing retried.".into()); }
-    response.json().await.map_err(|_| "Project PR snapshot response unavailable. Refresh; nothing retried.".into())
+        .send().await.map_err(|_| "Project PR action acknowledgment unconfirmed. Refresh; nothing retried.")?;
+    if !response.status().is_success() { return Err("Project PR action acknowledgment was not saved or confirmed. Refresh; nothing retried.".into()); }
+    response.json().await.map_err(|_| "Project PR action acknowledgment response unavailable. Refresh; nothing retried.".into())
 }
 fn valid_thread_activity(payload: &Value) -> bool {
     let Some(object) = payload.as_object() else { return false; };
@@ -1195,20 +1218,67 @@ mod tests {
         assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision,"path":"/api/send"})));
     }
     fn sample_project_prs_seen() -> Value {
-        serde_json::json!({"thread":"0123456789abcdef".repeat(4),"generation":"fedcba9876543210".repeat(2),"version":1,"snapshot_id":"fedcba9876543210".repeat(4)})
+        serde_json::json!({"thread":"0123456789abcdef".repeat(4),"generation":"fedcba9876543210".repeat(2),"version":1,"snapshot_id":"fedcba9876543210".repeat(4),"number":1,"action":"review","request_id":"01234567-89ab-cdef-0123-456789abcdef"})
+    }
+    fn sample_prompt_pr_action() -> Value {
+        let mut payload = sample_project_prs_seen();
+        payload.as_object_mut().unwrap().remove("thread");
+        payload.as_object_mut().unwrap().remove("request_id");
+        payload
     }
     #[test]
-    fn project_prs_seen_accepts_exact_ids_and_safe_integer_boundaries() {
+    fn prompt_pr_action_is_optional_but_incompatible_with_attachments() {
+        assert!(valid_prompt_pr_action(None, false));
+        assert!(valid_prompt_pr_action(None, true));
+        let payload = sample_prompt_pr_action();
+        assert!(valid_prompt_pr_action(Some(&payload), false));
+        assert!(!valid_prompt_pr_action(Some(&payload), true));
+    }
+    #[test]
+    fn prompt_pr_action_requires_exactly_five_fields() {
+        let payload = sample_prompt_pr_action();
+        for key in ["generation", "version", "snapshot_id", "number", "action"] {
+            let mut invalid = payload.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "missing {}", key);
+        }
+        for key in ["thread", "request_id", "path", "url", "text", "attachments", "attachment_ids", "git"] {
+            let mut invalid = payload.clone();
+            invalid[key] = serde_json::json!("unexpected");
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "extra {}", key);
+            invalid.as_object_mut().unwrap().remove("snapshot_id");
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "replacement {}", key);
+        }
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("review"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "{:?}", invalid);
+        }
+    }
+    #[test]
+    fn project_pr_actions_accept_exact_ids_safe_versions_numbers_and_actions() {
         for digit in ["0", "f"] {
             for version in [1_u64, 2, 9_007_199_254_740_990, 9_007_199_254_740_991] {
-                let payload = serde_json::json!({"thread":digit.repeat(64),"generation":digit.repeat(32),"version":version,"snapshot_id":digit.repeat(64)});
-                assert!(valid_project_prs_seen(&payload), "{:?}", payload);
+                for number in [1_u64, 2, 9_999_999_999] {
+                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push"] {
+                        let payload = serde_json::json!({"generation":digit.repeat(32),"version":version,"snapshot_id":digit.repeat(64),"number":number,"action":action});
+                        assert!(valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
+                        let mut acknowledgment = payload;
+                        acknowledgment["thread"] = serde_json::json!(digit.repeat(64));
+                        acknowledgment["request_id"] = serde_json::json!("01234567-89ab-cdef-0123-456789abcdef");
+                        assert!(valid_project_prs_seen(&acknowledgment), "{:?}", acknowledgment);
+                    }
+                }
             }
         }
         assert!(valid_project_prs_seen(&sample_project_prs_seen()));
-        for path in ["/api/project-prs/seen", "/api/project-prs/seen?thread=abc", "/api/project-prs/seen/", "/api/project-prs/../seen"] {
+        for path in ["/api/project-prs/action", "/api/project-prs/action?thread=abc", "/api/project-prs/action/", "/api/project-prs/../action", "/api/project-prs/seen", "/api/project-prs/seen?thread=abc", "/api/project-prs/seen/"] {
             assert!(route(path).is_err(), "{}", path);
         }
+    }
+    fn assert_invalid_pr_action(mut payload: Value) {
+        assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        payload.as_object_mut().unwrap().remove("thread");
+        payload.as_object_mut().unwrap().remove("request_id");
+        assert!(!valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
     }
     #[test]
     fn project_prs_seen_rejects_malformed_identifiers_and_types() {
@@ -1218,44 +1288,101 @@ mod tests {
                 let mut payload = sample_project_prs_seen();
                 payload[key] = serde_json::json!(invalid);
                 assert!(!valid_project_prs_seen(&payload), "{} {:?}", key, payload);
+                if key != "thread" { assert_invalid_pr_action(payload); }
             }
             for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!(1.0), serde_json::json!([]), serde_json::json!({})] {
                 let mut payload = sample_project_prs_seen();
                 payload[key] = invalid;
                 assert!(!valid_project_prs_seen(&payload), "{} {:?}", key, payload);
+                if key != "thread" { assert_invalid_pr_action(payload); }
             }
         }
     }
     #[test]
-    fn project_prs_seen_requires_strict_bounded_integer_version() {
+    fn project_pr_actions_require_strict_bounded_integer_version() {
         for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!("1"), serde_json::json!([]), serde_json::json!({}), serde_json::json!(u64::MAX), serde_json::json!(i64::MIN)] {
             let mut payload = sample_project_prs_seen();
             payload["version"] = invalid;
-            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+            assert_invalid_pr_action(payload);
         }
         // Parse numeric wire forms too: integral floats/exponents must not be
         // coerced to integers, and oversized integers must never wrap or round in.
         for number in ["0", "-0", "-1", "1.0", "1.5", "1e0", "1E+0", "9007199254740991.0", "9007199254740992", "18446744073709551615", "18446744073709551616", "-18446744073709551617", "1e100"] {
             let mut payload = sample_project_prs_seen();
             payload["version"] = serde_json::from_str(number).unwrap();
-            assert!(!valid_project_prs_seen(&payload), "{}", number);
+            assert_invalid_pr_action(payload);
         }
     }
     #[test]
-    fn project_prs_seen_requires_exactly_four_fields() {
+    fn project_pr_actions_require_strict_bounded_integer_number() {
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!("1"), serde_json::json!([]), serde_json::json!({}), serde_json::json!(u64::MAX), serde_json::json!(i64::MIN)] {
+            let mut payload = sample_project_prs_seen();
+            payload["number"] = invalid;
+            assert_invalid_pr_action(payload);
+        }
+        for number in ["0", "-0", "-1", "1.0", "1.5", "1e0", "1E+0", "9999999999.0", "10000000000", "9007199254740991", "18446744073709551616", "-18446744073709551617", "1e100"] {
+            let mut payload = sample_project_prs_seen();
+            payload["number"] = serde_json::from_str(number).unwrap();
+            assert_invalid_pr_action(payload);
+        }
+    }
+    #[test]
+    fn project_pr_actions_reject_unknown_and_non_string_actions() {
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
+            let mut payload = sample_project_prs_seen();
+            payload["action"] = invalid;
+            assert_invalid_pr_action(payload);
+        }
+        for action in ["", "Review", "REREVIEW", " review", "review ", "review\n", "show_comments", "address_comments", "commit", "push", "commit-push --force", "/pr review", "/api/send", "approve\u{00e9}"] {
+            let mut payload = sample_project_prs_seen();
+            payload["action"] = serde_json::json!(action);
+            assert_invalid_pr_action(payload);
+        }
+    }
+    #[test]
+    fn project_prs_seen_requires_canonical_request_id() {
+        let request_id = "01234567-89ab-cdef-0123-456789abcdef";
+        for valid in [request_id, "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(valid);
+            assert!(valid_project_prs_seen(&payload));
+        }
+        for invalid in [String::new(), request_id[..35].into(), format!("{}0", request_id), request_id.to_ascii_uppercase(), request_id.replace('-', ""), format!("{{{}}}", request_id), format!("{}\n", &request_id[..35]), format!("{}\u{00e9}", &request_id[..34])] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(invalid);
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+        for index in 0..request_id.len() {
+            let mut invalid = request_id.to_owned();
+            invalid.replace_range(index..index + 1, if [8, 13, 18, 23].contains(&index) { "a" } else { "-" });
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(invalid);
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!(1.0), serde_json::json!([]), serde_json::json!({})] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = invalid;
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+    }
+    #[test]
+    fn project_prs_seen_requires_exactly_seven_fields() {
         let payload = sample_project_prs_seen();
-        for key in ["thread", "generation", "version", "snapshot_id"] {
+        for key in ["thread", "generation", "version", "snapshot_id", "number", "action", "request_id"] {
             let mut invalid = payload.clone();
             invalid.as_object_mut().unwrap().remove(key);
             assert!(!valid_project_prs_seen(&invalid), "missing {}", key);
         }
-        for key in ["path", "url", "text", "request_id", "response_token", "visited", "git"] {
+        for key in ["path", "url", "text", "pr_action", "response_token", "visited", "git"] {
             let mut invalid = payload.clone();
             invalid[key] = serde_json::json!("/api/send");
             assert!(!valid_project_prs_seen(&invalid), "extra {}", key);
             invalid.as_object_mut().unwrap().remove("snapshot_id");
             assert!(!valid_project_prs_seen(&invalid), "replacement {}", key);
         }
+        let mut old_payload = payload;
+        for key in ["number", "action", "request_id"] { old_payload.as_object_mut().unwrap().remove(key); }
+        assert!(!valid_project_prs_seen(&old_payload));
         for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("seen"), serde_json::json!([]), serde_json::json!({})] {
             assert!(!valid_project_prs_seen(&invalid), "{:?}", invalid);
         }

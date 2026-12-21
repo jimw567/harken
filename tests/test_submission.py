@@ -47,6 +47,22 @@ class JournalTests(unittest.TestCase):
     def send(self, request=None):
         return self.journal.send(request or self.request, [self.agent])
 
+    def test_pr_action_metadata_is_receipt_bound_without_changing_prompt(self):
+        action={'generation':'c'*32,'version':2,'snapshot_id':'d'*64,'number':42,'action':'review'}
+        payload=dict(self.request,pr_action=action)
+        result=self.send(payload)
+        self.assertEqual(result['state'],'accepted')
+        self.assertEqual(self.dispatches,1)
+        with self.journal.connect() as db:
+            saved=db.execute('SELECT payload,forwarded_at FROM requests WHERE request_id=?',(payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload'])['pr_action'],action)
+        self.assertGreater(saved['forwarded_at'],0)
+        with self.assertRaises(ValueError):self.send(dict(payload,pr_action={**action,'number':43}))
+        self.assertEqual(self.dispatches,1,'Changing action metadata cannot replay an existing request')
+        for bad in [None,{},dict(action,number=True),dict(action,number=0),dict(action,action='merge'),dict(action,version=2.0),dict(action,extra=True)]:
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                self.send(dict(self.request,request_id=str(uuid.uuid4()),pr_action=bad))
+
     def test_interrupt_sends_only_one_escape_without_native_queue_claim(self):
         self.agent['status'] = self.current['agent_status'] = 'working'
         payload = dict(thread=self.agent['id'], request_id=str(uuid.uuid4()))

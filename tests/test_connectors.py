@@ -433,38 +433,73 @@ class ConnectorTests(unittest.TestCase):
         replies=[];request.reply=lambda status,body,*args:replies.append((status,body));request.do_POST()
         return replies[0]
 
-    def test_shared_view_ack_exact_version_and_producer_file_unchanged(self):
+    def test_action_ack_requires_exact_accepted_receipt_and_preserves_producer(self):
+        import sqlite3
         self.blob['change_tracking']={'generation':'c'*32,'version':2}
         self.blob['items'][0]['field_versions']={'ci':2,'review':1}
         self.publish();handler=self.handler()
         agent={'id':'a'*64,'session':'fixture','project':'/work/example'}
-        endpoint='/api/project-prs?thread='+agent['id'];ack='/api/project-prs/seen'
+        endpoint='/api/project-prs?thread='+agent['id'];ack='/api/project-prs/action'
+        request_id='00000000-0000-4000-8000-000000000001'
         with patch.object(server,'discover',return_value=[agent]),patch.object(server.subprocess,'run',side_effect=AssertionError('No collector')):
             first=self.request(handler,endpoint)[1]
+            self.assertEqual(first['ack_policy'],'action')
             self.assertTrue(first['update_unseen']);self.assertEqual(first['items'][0]['updated_fields'],['review','ci'])
-            listing=self.request(handler,'/api/threads')[1]
-            self.assertTrue(listing['project_pr_updates']['/work/example']['unseen'])
-            payload={'thread':agent['id'],**self.blob['change_tracking'],'snapshot_id':first['snapshot_id']}
+            marker={**self.blob['change_tracking'],'snapshot_id':first['snapshot_id'],'number':42,'action':'show-comments'}
+            payload={'thread':agent['id'],**marker,'request_id':request_id}
             original=self.path.read_bytes()
             self.assertEqual(self.post(handler,ack,payload,False)[0],401)
             self.assertEqual(self.post(handler,ack,payload,headers={'Origin':'https://foreign.example'})[0],403)
             self.assertEqual(self.post(handler,ack,dict(payload,version=True))[0],400)
             self.assertEqual(self.post(handler,ack,dict(payload,extra=True))[0],400)
             self.assertEqual(self.post(handler,ack,dict(payload,thread='f'*64))[0],404)
-            self.assertEqual(self.post(handler,ack,payload)[0],200)
-            self.assertEqual(self.path.read_bytes(),original,'View acknowledgments never modify producer data')
+            self.assertEqual(self.post(handler,ack,payload)[0],409,'A view alone has no accepted action receipt')
+            self.assertEqual(self.post(handler,'/api/project-prs/seen',{'thread':agent['id'],**self.blob['change_tracking'],'snapshot_id':first['snapshot_id']})[0],409,'Older clients cannot clear on view')
+            journal=server.SubmissionJournal(self.root/'state')
+            with journal.connect() as db:
+                db.execute('INSERT INTO requests (request_id,thread,payload,state,session_key,forwarded_at) VALUES (?,?,?,?,?,?)',
+                           (request_id,agent['id'],json.dumps({'text':'Synthetic action','pr_action':marker}),'unknown','fixture',0))
+            for state,forwarded in [('unknown',1),('rejected',1),('accepted',0),('discarded',1)]:
+                with journal.connect() as db:db.execute('UPDATE requests SET state=?,forwarded_at=?',(state,forwarded))
+                self.assertEqual(self.post(handler,ack,payload)[0],409,'Only confirmed forwarding qualifies')
+            with journal.connect() as db:db.execute("UPDATE requests SET state='accepted',forwarded_at=?,created_at=?",(server.time.time(),server.time.time()))
+            self.assertEqual(self.post(handler,ack,dict(payload,action='review'))[0],409,'Wrong action cannot reuse receipt')
+            self.assertEqual(self.post(handler,ack,dict(payload,number=43))[0],409,'Wrong PR cannot reuse receipt')
+            code,result=self.post(handler,ack,payload);self.assertEqual(code,200);self.assertEqual(result['handled_version'],2)
+            self.assertEqual(self.path.read_bytes(),original,'Action acknowledgments never modify producer data')
             second=self.request(handler,endpoint)[1];self.assertFalse(second['update_unseen']);self.assertEqual(second['items'][0]['updated_fields'],[])
             self.assertFalse(self.request(handler,'/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
             self.blob['change_tracking']['version']=3;self.blob['items'][0]['field_versions']['ci']=3;self.publish()
-            self.assertEqual(self.post(handler,ack,payload)[0],409,'Old snapshot cannot acknowledge a newer producer version')
+            self.assertEqual(self.post(handler,ack,payload)[0],409,'Old action cannot clear a newer version')
             current=self.request(handler,endpoint)[1];self.assertTrue(current['update_unseen']);self.assertEqual(current['items'][0]['updated_fields'],['ci'])
             self.blob['stale']=True;self.publish();current=self.request(handler,endpoint)[1]
-            bad={'thread':agent['id'],**self.blob['change_tracking'],'snapshot_id':current['snapshot_id']}
+            bad={**payload,**self.blob['change_tracking'],'snapshot_id':current['snapshot_id']}
             self.assertEqual(self.post(handler,ack,bad)[0],409)
-        # The same server state is shared after a restart; only version2 was seen.
         restarted=self.handler()
         with patch.object(server,'discover',return_value=[agent]):
-            current=self.request(restarted,endpoint)[1];self.assertEqual(current['seen_version'],2);self.assertTrue(current['update_unseen'])
+            current=self.request(restarted,endpoint)[1];self.assertEqual(current['items'][0]['handled_version'],2);self.assertTrue(current['update_unseen'])
+
+    def test_action_send_metadata_requires_exact_current_fresh_snapshot(self):
+        self.blob['change_tracking']={'generation':'c'*32,'version':2}
+        self.blob['items'][0]['field_versions']={'review':2}
+        self.publish();handler=self.handler()
+        agent={'id':'a'*64,'session':'fixture','project':'/work/example'}
+        request_id='00000000-0000-4000-8000-000000000002'
+        with patch.object(server,'discover',return_value=[agent]),patch.object(server.SubmissionJournal,'send',return_value={'thread':agent['id'],'request_id':request_id,'state':'accepted'}) as send:
+            snapshot=self.request(handler,'/api/project-prs?thread='+agent['id'])[1]
+            marker={**self.blob['change_tracking'],'snapshot_id':snapshot['snapshot_id'],'number':42,'action':'review'}
+            payload={'thread':agent['id'],'request_id':request_id,'text':'Synthetic PR action','pr_action':marker}
+            self.assertEqual(self.post(handler,'/api/send',payload)[0],200)
+            self.assertEqual(send.call_args.args[0]['pr_action'],marker)
+            for changes in ({'version':1},{'number':43},{'generation':'d'*32},{'snapshot_id':'e'*64},{'action':'merge'}):
+                before=send.call_count
+                self.assertEqual(self.post(handler,'/api/send',dict(payload,pr_action={**marker,**changes}))[0],409)
+                self.assertEqual(send.call_count,before,'Invalid action evidence never forwards a prompt')
+            self.blob['stale']=True;self.publish()
+            marker['snapshot_id']=self.request(handler,'/api/project-prs?thread='+agent['id'])[1]['snapshot_id']
+            before=send.call_count
+            self.assertEqual(self.post(handler,'/api/send',dict(payload,pr_action=marker))[0],409)
+            self.assertEqual(send.call_count,before)
 
     def test_documented_public_producer_is_executable_and_self_contained(self):
         import re

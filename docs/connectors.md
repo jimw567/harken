@@ -160,7 +160,7 @@ Producer requirements:
   `title`. Harken highlights updated text only in **Review**, **My Review**, and
   **CI**; other field versions remain valid producer metadata but do not add
   cell highlights. The producer owns all field comparison/aggregation. Harken only compares these versions to the version last
-  viewed. Do not publish misleading tracking through stale/incomplete/truncated
+  acted on through Harken for that PR (plus any migrated view baseline). Do not publish misleading tracking through stale/incomplete/truncated
   collection; preserve producer comparison history for the next complete export.
 - `truncated`: optional boolean, default false. Set true when the exporter had
   more than 100 matching PRs. Decide selection/order in the exporter; Harken
@@ -392,7 +392,7 @@ collector. PR links open in the normal external browser.
 ### Producer-Reported Update Highlights
 
 The data-connector header button turns **bright yellow** when the producer's
-current content version exceeds the last successfully viewed version. Only
+current rows include producer-marked updates not yet acted on through Harken. Only
 producer-marked updates in **Review**, **My Review**, and **CI** use bright yellow
 text, on phone cards and desktop tables. No extra update dots are shown. All
 other columns keep their normal text color even when the producer marks them
@@ -400,24 +400,39 @@ changed. Accessibility descriptions retain the update indication; iPhone review
 disclosures remain tappable. Conversation unread dots are unchanged. No change
 in status labels, cell values, sorting, or collector behavior is inferred by
 Harken. Legacy snapshots without version metadata show no update highlights. Identical periodic exports do not create updates;
-removing a PR can update the header even though no removed row remains to mark.
+removed PRs do not leave a sticky header update because there is no current row to act on.
 
-Harken stores acknowledgments in its private journal, keyed by repository and
-producer generation, shared across phone/web/desktop. Successful visible/focused
-panel rendering acknowledges only that exact fresh, complete snapshot/version
-through authenticated `POST /api/project-prs/seen`. The client sends only the
-live thread ID, generation, version and opaque `snapshot_id`; the server resolves
-the project from the authorized live binding and rejects changed/stale/unavailable
-or truncated snapshots. A late older acknowledgment cannot mark a newer version
-seen. Opening/refreshing never writes the producer's inbox file or invokes it.
-The existing thread poll carries only authorized-project update summaries, so
-closed panels need no browser polling or extra source queries. Field highlights stay
-on the current rendered view after acknowledgment for orientation; reopening,
-switching threads with the dock open, or manual Refresh uses the shared seen
-version. If an update arrives while you stay on one thread, use Refresh or
-switch away and back to load its highlighted values. Hidden views, failed reads and uncertain
-acknowledgments do not silently clear an update or automatically retry a POST.
-Native clients require rebuilding for the fixed `project_prs_seen` IPC command.
+Harken stores per-PR action acknowledgments in its private journal, keyed by
+repository, producer generation, and PR number, shared across phone/web/desktop.
+Opening, focus, refresh, thread switching, and polling never clear highlights.
+Any applicable PR action button can handle that PR's displayed update only after
+its exact prompt receives a matching accepted/observed send receipt. This means
+**action forwarded**, not review/approval completion, success, or a changed forge
+status. Canceled, rejected, failed, or uncertain sends do not clear updates.
+
+Snapshot GETs advertise `ack_policy: "action"` and a per-item `handled_version`.
+Tracked actions attach bounded `pr_action` metadata (generation, version,
+`snapshot_id`, PR number, action name) to the normal `/api/send` request. It is
+journaled with the exact request, not inserted into the CLI prompt. Only after
+confirmed forwarding does `POST /api/project-prs/action` send that metadata plus
+live thread ID and send `request_id`. The server verifies the accepted/observed,
+forwarded receipt for the same live session and exact metadata, re-reads the
+fresh complete producer snapshot, then acknowledges only that PR/version.
+Changed/stale/unavailable/truncated snapshots, wrong receipts, and old identities
+are rejected. Other PRs and newer updates stay marked. No retry of either the
+prompt or uncertain acknowledgment is scheduled. The retired `/seen` endpoint
+rejects old clients rather than silently clearing updates on view.
+
+Confirmed acknowledgment immediately clears only that PR's current highlights;
+subsequent event-driven reads use shared per-PR handled versions. Previously
+stored viewed versions are retained only as migration baselines; new views never
+advance them. All state is Harken-owned: no producer file writes, field-value
+diffing, collection, forge calls, or fabricated completion. The existing thread
+poll carries only authorized-project update summaries. If an update arrives
+while you stay on one thread, use Refresh or switch away and back to load it.
+Backend restart, UI reload, and a native rebuild are required for this policy;
+the native `project_prs_seen` IPC name is retained but validates the new exact
+seven-field action receipt and posts only to `/api/project-prs/action`.
 
 ### One-Click CLI Actions
 

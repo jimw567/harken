@@ -38,7 +38,7 @@ async function scenario(browser,base,{userAgent,native=false,width=390,expected=
  assert.equal(await cell.locator('.project-update-dot').count(),0);
  if(expected){
   assert.equal(await details.locator('summary').evaluate(node=>getComputedStyle(node).color),'rgb(255, 230, 0)');
-  assert.match(await details.locator('summary').getAttribute('aria-description'),/Updated since last view/);
+  assert.match(await details.locator('summary').getAttribute('aria-description'),/Updated since last Harken action/);
   assert.notEqual(await details.locator('.iphone-pr-review-explanation').evaluate(node=>getComputedStyle(node).color),'rgb(255, 230, 0)','Expanded explanation retains its neutral color');
  }
  updated=false;await page.evaluate(()=>loadProjectPrs());await page.waitForFunction(()=>!projectPrsRequest);

@@ -1072,6 +1072,27 @@ class ConversationSearch:
         return result
 
 
+PR_ACTIONS = frozenset(('review', 'rereview', 'approve', 'post', 'show-comments', 'address-comments', 'commit-push'))
+
+
+def validate_pr_action(value):
+    if (not isinstance(value, dict) or set(value) != {'generation', 'version', 'snapshot_id', 'number', 'action'}
+            or type(value['number']) is not int or not 1 <= value['number'] <= 9999999999
+            or not isinstance(value['action'], str) or value['action'] not in PR_ACTIONS
+            or not isinstance(value['snapshot_id'], str) or not re.fullmatch(r'[a-f0-9]{64}', value['snapshot_id'])):
+        raise ValueError('Invalid PR action metadata')
+    connectors.change_tracking({key:value[key] for key in ('generation', 'version')})
+    return value
+
+
+def pr_action_matches(snapshot, action):
+    return (snapshot.get('status') == 'ok' and snapshot.get('stale') is False
+            and snapshot.get('truncated') is False
+            and snapshot.get('snapshot_id') == action['snapshot_id']
+            and snapshot.get('change_tracking') == {key:action[key] for key in ('generation', 'version')}
+            and any(row.get('number') == action['number'] for row in snapshot.get('items', [])))
+
+
 class SubmissionJournal:
     """At-most-once dispatch; observed is transcript evidence, not completion."""
     def __init__(self, directory):
@@ -1544,10 +1565,15 @@ class SubmissionJournal:
             raise ValueError('Expected submission object')
         payload = dict(payload)
         ids = payload.get('attachment_ids')
+        pr_action = payload.get('pr_action')
+        if 'pr_action' in payload:
+            validate_pr_action(pr_action)
+            if ids is not None:
+                raise ValueError('PR actions cannot include attachments')
         original_text = payload.get('text')
         if ids is not None:
             payload['text'] = self.attachments.prompt(payload.get('thread'), payload.get('text'), ids, agents)
-        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set())
+        expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set()) | ({'pr_action'} if pr_action is not None else set())
         if set(payload) != expected:
             raise ValueError('Unexpected submission fields')
         rid, thread, text = (payload[k] for k in ('request_id', 'thread', 'text'))
@@ -1874,6 +1900,9 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     self.close_connection = True
                     return self.reply(503, {'error': 'Music storage unavailable; no automatic retry'})
             if self.path == '/api/project-prs/seen':
+                self.close_connection = True
+                return self.reply(409, {'error': 'View acknowledgment retired; only an accepted Harken PR action can clear updates'})
+            if self.path == '/api/project-prs/action':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
                     if (len(self.headers.get_all('Content-Length', [])) != 1 or not 0 < length <= 1024
@@ -1883,11 +1912,13 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         return self.reply(400, {'error': 'Bounded project view JSON required'})
                     self.connection.settimeout(10)
                     payload = connectors.decode_json(self.rfile.read(length))
-                    if (not isinstance(payload, dict) or set(payload) != {'thread', 'generation', 'version', 'snapshot_id'}
+                    if (not isinstance(payload, dict) or set(payload) != {'thread', 'generation', 'version', 'snapshot_id', 'number', 'action', 'request_id'}
                             or not isinstance(payload['thread'], str) or not re.fullmatch(r'[a-f0-9]{64}', payload['thread'])
                             or not isinstance(payload['snapshot_id'], str) or not re.fullmatch(r'[a-f0-9]{64}', payload['snapshot_id'])):
                         raise ValueError('Invalid project view')
-                    connectors.change_tracking({key:payload[key] for key in ('generation', 'version')})
+                    action = validate_pr_action({key:payload[key] for key in ('generation', 'version', 'snapshot_id', 'number', 'action')})
+                    if not isinstance(payload['request_id'], str) or not re.fullmatch(r'[a-f0-9-]{36}', payload['request_id']) or str(uuid.UUID(payload['request_id'])) != payload['request_id']:
+                        raise ValueError('Invalid PR action request')
                     agent = next((a for a in live_agents() if a['id'] == payload['thread']), None)
                     if agent is None:
                         return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
@@ -1897,11 +1928,19 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
                         return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                     try:
-                        result = project_views.acknowledge(snapshot, payload['generation'], payload['version'], payload['snapshot_id'])
+                        with journal.lock, journal.connect() as db:
+                            receipt = db.execute('SELECT * FROM requests WHERE request_id=?', (payload['request_id'],)).fetchone()
+                            if (receipt is None or receipt['thread'] != agent['id'] or receipt['session_key'] != agent['session']
+                                    or receipt['state'] not in ('accepted', 'observed') or receipt['forwarded_at'] <= 0
+                                    or json.loads(receipt['payload']).get('pr_action') != action):
+                                raise ValueError('Accepted matching Harken PR action receipt required')
+                            result = project_views.acknowledge_action(snapshot, payload['generation'], payload['version'], payload['snapshot_id'], payload['number'])
                     except ValueError:
                         return self.reply(409, {'error': 'Project snapshot changed or is not fresh; refresh before acknowledging'})
+                    row = next(item for item in result['items'] if item['number'] == payload['number'])
                     return self.reply(200, {'repository':result['repository'], 'change_tracking':result['change_tracking'],
-                                            'seen_version':result['seen_version'], 'update_unseen':result['update_unseen']})
+                                           'ack_policy':'action', 'number':payload['number'], 'handled_version':row['handled_version'],
+                                           'update_unseen':result['update_unseen']})
                 except (ValueError, UnicodeError):
                     return self.reply(400, {'error': 'Exact thread and producer view version required'})
                 except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
@@ -2032,6 +2071,11 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(200, {'submission': journal.select_model(payload, agents)})
                 if self.path == '/api/reconcile':
                     return self.reply(200, {'submission': journal.reconcile_submission(payload, agents)})
+                if isinstance(payload, dict) and 'pr_action' in payload:
+                    action = validate_pr_action(payload['pr_action'])
+                    agent = next((row for row in agents if row['id'] == payload.get('thread')), None)
+                    if agent is None or not pr_action_matches(project_prs.read(agent.get('project')), action):
+                        raise ValueError('PR action snapshot changed or is not fresh and complete')
                 return self.reply(200, {'submission': journal.send(payload, agents)})
             except (ValueError, UnicodeError):
                 return self.reply(409, {'error': 'Invalid submission or request ID conflict; nothing retried'})
