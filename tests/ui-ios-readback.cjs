@@ -53,7 +53,7 @@ async function scenario(browser,base,tablet=false){
  await page.waitForFunction(()=>dictRecorder?.state==='recording');
  await page.evaluate(()=>voiceTranscript('discard',voiceEpoch,selected));
  await page.waitForFunction(()=>!voiceCuePending&&dictRecorder?.state==='recording');
- assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Discarded',mic:false});
+ assert.deepEqual(await page.evaluate(()=>window.announcements.slice(-2)),[{text:'Discarded',mic:false},{text:'Ready for prompt',mic:false}],'Discard confirms cancellation, then readiness, with capture muted through both cues');
  await page.evaluate(()=>voiceTranscript('stop listening',voiceEpoch,selected));
  await page.waitForFunction(()=>!voiceCuePending&&!dictRecorder);
  assert.deepEqual(await page.evaluate(()=>window.announcements.at(-1)),{text:'Stopped listening',mic:false});
