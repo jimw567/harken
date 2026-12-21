@@ -14,25 +14,26 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
   const home = fs.mkdtempSync(path.join(os.tmpdir(),'harken-versions-'));
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
-    const validVersions = ['0.3.0', '0.3.2', '0.3.99', '0.3.2-rc.1+build.4'];
-    const invalidVersions = ['0.4.0', '1.2.1', '0.1.9', '0.3', '0.3.01', 'v0.3.2', '0.3.2junk', '0.3.2\n', '0.3.2-01', '0.3.2+', '0.3.28446744073709551616', '', null];
-    for (const health of [...validVersions, ...invalidVersions].map(server_version => ({server_version, protocol_version:1})).concat([{}, ...[2, '1', true, null].map(protocol_version => ({server_version:'0.3.0', protocol_version}))])) {
+    const validVersions = ['0.4.0', '0.4.2', '0.4.99', '0.4.2-rc.1+build.4'];
+    const invalidVersions = ['0.3.0', '0.5.0', '1.2.1', '0.1.9', '0.4', '0.4.01', 'v0.4.2', '0.4.2junk', '0.4.2\n', '0.4.2-01', '0.4.2+', '0.4.28446744073709551616', '', null];
+    for (const health of [...validVersions, ...invalidVersions].map(server_version => ({server_version, protocol_version:1})).concat([{}, ...[2, '1', true, null].map(protocol_version => ({server_version:'0.4.0', protocol_version}))])) {
       const page = await browser.newPage(); const requests = [];
       await page.route('**/api/**', route => {
         assert.equal(route.request().method(),'GET');
         const name = new URL(route.request().url()).pathname; requests.push(name);
-        return route.fulfill({json:name === '/api/health' ? health : name === '/api/threads' ? {send_enabled:true,queue_enabled:true,threads:[]} : {providers:[]}});
+        return route.fulfill({json:name === '/api/health' ? health : name === '/api/threads' ? {threads:[]} : {providers:[]}});
       });
       await page.goto(`http://127.0.0.1:${server.address().port}/#token=synthetic`);
       const compatible = validVersions.includes(health.server_version) && health.protocol_version === 1;
       await page.waitForFunction(() => compatibilityChecked);
       assert.equal(await page.locator('#release-label').textContent(), await page.evaluate(() => `Beta v${UI_VERSION}`));
       await page.locator('#settings-trigger').click();
-      assert.match(await page.locator('#about-ui').textContent(), /0.3.0.*protocol 1/);
+      await page.locator('#settings-tab-about').click();
+      assert.match(await page.locator('#about-ui').textContent(), /0.4.0.*protocol 1/);
       assert.equal(await page.locator('#about-desktop').isVisible(), false);
       if (compatible) assert.equal(await page.locator('#about-compatibility').textContent(), '');
       else {
-        assert.match(await page.locator('#notice').textContent(), /version mismatch.*0.3.0[\s\S]*Install matching/);
+        assert.match(await page.locator('#notice').textContent(), /version mismatch.*0.4.0[\s\S]*Install matching/);
         assert.equal(requests.includes('/api/threads'), false);
         assert.equal(await page.locator('#send-button').isDisabled(), true);
         const error = await page.evaluate(() => mutationFetch('/api/send',{method:'POST'}).catch(e => e.message));
@@ -43,10 +44,10 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
     }
     // Exercise the independent bundled-UI/native-client gate without connecting.
     for (const [version, protocol, compatible] of [
-      ['0.3.0', 1, true], ['0.3.2', 1, true], ['0.3.2-rc.1+build.4', 1, true],
-      ['0.4.0', 1, false], ['1.2.1', 1, false], ['0.3', 1, false],
-      ['0.3.01', 1, false], ['0.3.2-01', 1, false], ['0.3.2\n', 1, false],
-      ['0.3.2', 2, false], ['0.3.2', '1', false], [null, null, false],
+      ['0.4.0', 1, true], ['0.4.2', 1, true], ['0.4.2-rc.1+build.4', 1, true],
+      ['0.3.0', 1, false], ['0.5.0', 1, false], ['1.2.1', 1, false], ['0.4', 1, false],
+      ['0.4.01', 1, false], ['0.4.2-01', 1, false], ['0.4.2\n', 1, false],
+      ['0.4.2', 2, false], ['0.4.2', '1', false], [null, null, false],
       ['reject', null, false]
     ]) {
       const page = await browser.newPage();

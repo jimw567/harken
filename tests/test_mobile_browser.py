@@ -17,6 +17,26 @@ spec.loader.exec_module(server)
 
 
 class OriginTests(unittest.TestCase):
+    def test_cli_requires_private_state_and_has_no_read_only_mode(self):
+        with patch.object(server, 'serve') as start, patch('sys.stderr', io.StringIO()):
+            for args in (['harken-server', '--discover'],
+                         ['harken-server', '--discover', '--state-dir', '/fixture/state', '--enable-send']):
+                with self.subTest(args=args), patch('sys.argv', args), self.assertRaises(SystemExit) as error:
+                    server.main()
+                self.assertEqual(error.exception.code, 2)
+            start.assert_not_called()
+            with patch('sys.argv', ['harken-server', '--discover', '--state-dir', '/fixture/state']):
+                server.main()
+            start.assert_called_once_with(4317, set(), True, state_dir='/fixture/state',
+                                          public=None, qr=False, qr_file=None, connectors_config=None, rotate_token=False, show_token=False)
+
+    def test_invalid_state_fails_before_binding_instead_of_read_only_fallback(self):
+        with patch.object(server, 'ThreadingHTTPServer') as listener:
+            for directory in (None, '', 'relative-state'):
+                with self.subTest(directory=directory), self.assertRaises(ValueError):
+                    server.serve(0, set(), state_dir=directory)
+            listener.assert_not_called()
+
     def test_normalization(self):
         self.assertEqual(server.public_origin('https://Host.Example:443'), 'https://host.example')
         self.assertEqual(server.public_origin('https://[::1]:8443'), 'https://[::1]:8443')
@@ -63,7 +83,7 @@ class OriginTests(unittest.TestCase):
             with patch.dict('sys.modules', {'qrcode': None}):
                 for public in (None, 'https://phone.example'):
                     with self.assertRaisesRegex(ValueError, 'optional harken-server'):
-                        server.serve(0, set(), public=public, qr=True)
+                        server.serve(0, set(), state_dir='/unused/fixture', public=public, qr=True)
             listener.assert_not_called()
 
     def test_disconnected_response_is_not_replied_to_again(self):
@@ -72,9 +92,9 @@ class OriginTests(unittest.TestCase):
         def capture_handler(address, handler):
             captured.append(handler)
             raise RuntimeError('handler captured before binding')
-        with patch.object(server, 'ThreadingHTTPServer', side_effect=capture_handler):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'ThreadingHTTPServer', side_effect=capture_handler):
             with self.assertRaisesRegex(RuntimeError, 'handler captured'):
-                server.serve(0, set())
+                server.serve(0, set(), state_dir=directory)
         handler_type = captured[0]
         for stage in ('headers', 'body'):
             for error in (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -108,23 +128,25 @@ class OriginTests(unittest.TestCase):
             with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server, 'discover', return_value=[]), \
-                 patch.object(server.secrets, 'token_urlsafe', return_value='fixture-token'), \
+                 patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
                  patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  contextlib.redirect_stdout(io.StringIO()):
-                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'enable_send':True,'state_dir':directory})
+                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'state_dir':directory})
                 worker.start(); self.assertTrue(ready.wait(5))
                 port = captured[0].server_port
                 try:
                     for authorized in (False, True):
                         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-                        connection.request('GET', '/api/threads', headers={'Authorization':'Bearer fixture-token'} if authorized else {})
+                        connection.request('GET', '/api/threads', headers={'Authorization':'Bearer ' + 'f' * 43} if authorized else {})
                         response = connection.getresponse(); body = response.read(); connection.close()
                         self.assertEqual(response.status, 200 if authorized else 401)
                         if authorized:
                             self.assertEqual(json.loads(body)['allowed_skills'], ['/plugin:review','/pr'])
-                            self.assertTrue(json.loads(body)['interrupt_enabled'])
-                            self.assertTrue(json.loads(body)['busy_send_enabled'])
+                            for obsolete in ('send_enabled', 'interrupt_enabled', 'busy_send_enabled'):
+                                self.assertNotIn(obsolete, json.loads(body))
+                            self.assertTrue((Path(directory) / 'submissions.sqlite3').is_file())
+                            self.assertEqual((Path(directory) / 'submissions.sqlite3').stat().st_mode & 0o777, 0o600)
                             self.assertNotIn('queue_enabled', json.loads(body))
                         else:
                             self.assertNotIn(b'/pr', body)
@@ -132,14 +154,14 @@ class OriginTests(unittest.TestCase):
                     for method in ('GET', 'POST'):
                         for auth, expected in ((False, 401), (True, 410)):
                             connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-                            connection.request(method, '/api/queue' + ('?thread=' + 'a'*64 if method == 'GET' else ''), headers={'Authorization':'Bearer fixture-token'} if auth else {})
+                            connection.request(method, '/api/queue' + ('?thread=' + 'a'*64 if method == 'GET' else ''), headers={'Authorization':'Bearer ' + 'f' * 43} if auth else {})
                             response = connection.getresponse(); body = response.read(); connection.close()
                             self.assertEqual(response.status, expected)
                     for auth, origin, expected in [(False, None, 401), (True, 'https://foreign.example', 403), (True, f'http://127.0.0.1:{port}', 200)]:
                         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                         headers = {'Content-Type':'application/json'}
                         if auth:
-                            headers['Authorization'] = 'Bearer fixture-token'
+                            headers['Authorization'] = 'Bearer ' + 'f' * 43
                         if origin:
                             headers['Origin'] = origin
                         connection.request('POST', '/api/interrupt', body=json.dumps({'thread':'a'*64,'request_id':'00000000-0000-4000-8000-000000000001'}), headers=headers)
@@ -176,14 +198,15 @@ class OriginTests(unittest.TestCase):
                  patch.object(server, 'discover', return_value=[agent]), \
                  patch.object(server, 'transcript', return_value=source), \
                  patch.object(server, 'run', side_effect=query), \
-                 patch.object(server.secrets, 'token_urlsafe', return_value='fixture-token'), \
+                 patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
+                 patch.object(server, 'claude_integration_installed', return_value=True), \
                  contextlib.redirect_stdout(io.StringIO()):
-                worker = threading.Thread(target=server.serve, args=(0, {agent['session']}), kwargs={'enable_send':True,'state_dir':directory})
+                worker = threading.Thread(target=server.serve, args=(0, {agent['session']}), kwargs={'state_dir':directory})
                 worker.start(); self.assertTrue(ready.wait(5))
                 port = captured[0].server_port
                 def send(payload):
                     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-                    connection.request('POST', '/api/send', body=json.dumps(payload), headers={'Authorization':'Bearer fixture-token','Content-Type':'application/json'})
+                    connection.request('POST', '/api/send', body=json.dumps(payload), headers={'Authorization':'Bearer ' + 'f' * 43,'Content-Type':'application/json'})
                     response = connection.getresponse(); body = json.loads(response.read()); connection.close()
                     self.assertEqual(response.status, 200)
                     return body['submission']['state']
@@ -202,6 +225,69 @@ class OriginTests(unittest.TestCase):
                     captured[0].shutdown(); worker.join(5)
                     self.assertFalse(worker.is_alive())
 
+    def test_voice_gateway_is_explicit_and_speech_endpoint_keeps_http_policy(self):
+        from email.message import Message
+        from unittest.mock import Mock
+        captured = []
+        class FakeServer:
+            server_port = 4317
+            def __init__(self, address, handler):
+                captured.append(handler)
+            def serve_forever(self):
+                pass
+            def server_close(self):
+                pass
+        gateway = {'url': 'wss://gateway.example.com/v1/realtime', 'key': 'private-fixture-key', 'model': 'm-1'}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(server, 'ThreadingHTTPServer', FakeServer), \
+             patch.object(server, 'claude_integration_installed', return_value=True), \
+             patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
+             patch.object(server.dictation, '_gateway', None), \
+             patch.object(server.dictation, 'speak') as speak, \
+             contextlib.redirect_stdout(io.StringIO()):
+            server.serve(4317, set(), state_dir=directory)
+            self.assertIsNone(server.dictation._gateway)
+            config = Path(directory) / 'config.json'
+            config.write_text(json.dumps({'voice_gateway': gateway})); config.chmod(0o600)
+            server.serve(4317, set(), state_dir=directory)
+            self.assertEqual(server.dictation._gateway['url'], gateway['url'])
+            self.assertEqual(server.dictation._gateway['model'], gateway['model'])
+            token = (Path(directory) / 'auth-token').read_text().strip()
+            payload = {'provider': 'gateway', 'text': 'Synthetic read-back only'}
+            encoded = json.dumps(payload).encode()
+            def request(auth=True, origin=None, body=encoded, content_type='application/json'):
+                handler = captured[-1].__new__(captured[-1])
+                handler.path = '/api/speech'
+                handler.headers = Message()
+                handler.headers['Host'] = 'localhost:4317'
+                handler.headers['Content-Type'] = content_type
+                handler.headers['Content-Length'] = str(len(body))
+                if auth:
+                    handler.headers['Authorization'] = 'Bearer ' + token
+                if origin is not None:
+                    handler.headers['Origin'] = origin
+                handler.connection = Mock()
+                handler.rfile = io.BytesIO(body)
+                replies = []
+                handler.reply = lambda status, data: replies.append((status, data))
+                handler.do_POST()
+                return replies[0]
+            self.assertEqual(request(auth=False)[0], 401)
+            self.assertEqual(request(origin='https://foreign.example')[0], 403)
+            self.assertEqual(request(content_type='text/plain')[0], 400)
+            self.assertEqual(request(body=b'x' * (server.dictation.SPEECH_MAX_BODY + 1))[0], 400)
+            speak.assert_not_called()
+            speak.return_value = {'provider': 'gateway', 'mime': 'audio/wav', 'audio_base64': 'fixture'}
+            self.assertEqual(request(origin='http://localhost:4317'), (200, speak.return_value))
+            speak.assert_called_once_with(payload)
+            speak.side_effect = server.dictation.Unavailable('Private provider failure')
+            status, data = request()
+            self.assertEqual(status, 503)
+            self.assertNotIn('Private provider failure', json.dumps(data))
+            config.unlink()
+            server.serve(4317, set(), state_dir=directory)
+            self.assertIsNone(server.dictation._gateway)
+
     def test_real_http(self):
         original = server.ThreadingHTTPServer
         original_serve = original.serve_forever
@@ -215,19 +301,20 @@ class OriginTests(unittest.TestCase):
             def serving(instance):
                 ready.set()
                 original_serve(instance, poll_interval=0.01)
-            with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+            with tempfile.TemporaryDirectory() as directory, \
+                 patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
-                 patch.object(server.secrets, 'token_urlsafe', return_value='test-only-token'), \
+                 patch.object(server.secrets, 'token_urlsafe', return_value='t' * 43), \
                  patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  patch.object(server.dictation, 'transcribe', side_effect=AssertionError('No audio')), \
                  contextlib.redirect_stdout(io.StringIO()) as output:
-                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'public': public})
+                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'public': public, 'state_dir': directory})
                 worker.start()
                 self.assertTrue(ready.wait(5))
                 port = captured[0].server_port
                 def request(method, path, extra=None, auth=True):
-                    headers = {'Authorization': 'Bearer test-only-token'} if auth else {}
+                    headers = {'Authorization': 'Bearer ' + 't' * 43} if auth else {}
                     headers.update(extra or {})
                     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                     conn.request(method, path, headers=headers)
@@ -236,14 +323,16 @@ class OriginTests(unittest.TestCase):
                     conn.close()
                     return result
                 try:
-                    self.assertIn((public or f'http://127.0.0.1:{port}') + '/#token=test-only-token', output.getvalue())
+                    self.assertIn((public or f'http://127.0.0.1:{port}') + '/', output.getvalue())
+                    self.assertNotIn('#token=', output.getvalue())
+                    self.assertNotIn('t' * 43, output.getvalue())
                     for origin in [f'http://127.0.0.1:{port}', f'http://localhost:{port}'] + ([public] if public else []):
-                        self.assertEqual(request('POST', '/api/send', {'Origin': origin})[0], 403)  # read-only, not Origin rejection
-                        self.assertIn(b'Sending disabled', request('POST', '/api/send', {'Origin': origin})[2])
+                        self.assertEqual(request('POST', '/api/send', {'Origin': origin})[0], 400)  # Allowed origin; missing bounded JSON body.
+                        self.assertIn(b'Bounded JSON', request('POST', '/api/send', {'Origin': origin})[2])
                     for origin in ['null', '', 'https://evil.example', 'http://phone.example:8443',
                                    f'http://localhost:{port+1}', 'https://phone.example:8443/']:
                         self.assertIn(b'Cross-origin', request('POST', '/api/send', {'Origin': origin})[2])
-                    self.assertIn(b'Sending disabled', request('POST', '/api/send')[2])
+                    self.assertIn(b'Bounded JSON', request('POST', '/api/send')[2])
                     self.assertIn(b'Cross-origin', request('POST', '/api/send', {'Sec-Fetch-Mode': 'cors'})[2])
                     self.assertEqual(request('POST', '/api/send', {'Origin': f'http://evil:{port}', 'Host': f'evil:{port}'})[0], 403)
                     self.assertEqual(request('GET', '/', {'Host': 'evil.example'})[0], 403)
@@ -251,6 +340,8 @@ class OriginTests(unittest.TestCase):
                     self.assertEqual(request('POST', '/api/send', auth=False)[0], 401)
                     status, headers, body = request('GET', '/api/health')
                     self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(body)['mode'], 'coordinated')
+                    self.assertNotIn('capabilities', json.loads(body))
                     self.assertEqual(headers['Permissions-Policy'], 'microphone=(self), camera=(), geolocation=()')
                     self.assertNotIn('Strict-Transport-Security', headers)
                     self.assertNotIn('Access-Control-Allow-Origin', headers)

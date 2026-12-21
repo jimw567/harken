@@ -1,12 +1,12 @@
 # Supported slash commands
 
-Development 0.3.0 forwards ordinary text directly even while working/running,
+Development 0.4.0 forwards ordinary text directly even while working/running,
 but every command, whitelisted skill, and model-selection action requires
 idle/done and no earlier unconfirmed accepted input. Harken does not schedule
 commands for later; approval/blocked/unknown or unverified identities fail closed.
 `accepted` / **Sent to CLI** is a transport acknowledgment, not native queue
 confirmation, transcript observation, or execution. These rules require matching
-0.3.x UI/server/native components, not the unchanged published 0.2.3 packages.
+0.4.x UI/server/native components, not the unchanged published 0.2.3 packages.
 
 Initial allowlist: exactly `/cost` and `/context`, with no arguments, leading/trailing whitespace, or additional lines. These information commands use the existing coordinated submission path, consent, idle/identity rechecks, durable deduplication, and no automatic replay. They do not enable general slash-command forwarding.
 
@@ -34,8 +34,10 @@ Output is displayed through the existing transcript view when recorded there. So
 
 While a selected agent is working/running and the composer has no text or image,
 the Send button becomes a square **Stop agent** control. With a draft, **Send**
-stays available for direct CLI input and **More > Stop agent** provides
-interruption instead. No extra permanent composer control is added. Keyboard
+stays available for direct CLI input and **Settings > Session > Stop agent**
+provides interruption on every client without clearing the draft or image.
+On phones, `+` More > Session controls also opens that Settings section. There is
+no extra permanent Stop control. Keyboard
 Escape remains local to dialogs and voice capture; Enter and voice submission
 never activate agent Stop.
 
@@ -59,7 +61,7 @@ hands-free capture/readback stops too, preventing a late voice command from
 submitting work. Herdr still lacks an atomic expected-identity/turn interrupt,
 so a small preflight-to-key race remains; avoid other controllers.
 
-Stop requires the server interrupt capability and a matching 0.3.x desktop client
+Stop requires the server interrupt capability and a matching 0.4.x desktop client
 with the `interrupt_agent` bridge. It does not restore retired queue controls.
 Tests use synthetic sessions; no live Escape was sent for this documentation update.
 
@@ -79,7 +81,7 @@ Set the file permissions to `0600` and restart the Harken server, then refresh t
 chmod 600 "/scratch/$USER/harken-state/config.json"
 ```
 
-There are no per-skill command-line flags and no browser-side permission grants. Settings > Personal skills shows the policy loaded by the connected server. All clients connected to that server share this whitelist. A missing file, empty object, or empty list enables no personal skills. Removing an entry takes effect after server restart; no hot reload. Invalid JSON, duplicate/unknown keys, unsafe file ownership/permissions, symlinks, reserved built-in names, or malformed entries stop startup rather than relaxing policy.
+There are no per-skill command-line flags and no browser-side permission grants. Settings > Session > Personal skills shows the policy loaded by the connected server. All clients connected to that server share this whitelist. A missing file, empty object, or empty list enables no personal skills. Removing an entry takes effect after server restart; no hot reload. Invalid JSON, duplicate/unknown keys, unsafe file ownership/permissions, symlinks, reserved built-in names, or malformed entries stop startup rather than relaxing policy.
 
 Names must start with `/`, contain ASCII letters/digits/hyphens/underscores, and may use colon-separated plugin namespaces. Each segment starts with a letter or digit. Maximum: 64 entries, 80 characters after `/`, 16 KiB configuration. Exact, case-sensitive matching only: `/pr` does not enable `/pr-other` or `/pr:other`. Wildcards and patterns are not supported. Built-in commands such as `/model`, `/compact`, `/clear`, `/exit`, and `/permissions` cannot be added to bypass their restrictions.
 

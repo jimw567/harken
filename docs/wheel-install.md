@@ -8,12 +8,12 @@ on PATH. Installing the wheel does not install/start Herdr or launch an agent.
 The wheel includes the browser UI and third-party notices. No speech models,
 audio, credentials or journals are bundled.
 
-## Development 0.3.0 Versus Published 0.2.3
+## Development 0.4.0 Versus Published 0.2.3
 
 The URLs below still install the old, unmodified public 0.2.3 packages. They do
-not provide development 0.3.0, and no 0.3.0 release asset is implied. For current
+not provide development 0.4.0, and no 0.4.0 release asset is implied. For current
 development use `python3 -m pip install .` from this checkout, restart the server,
-refresh its UI, and rebuild a matching 0.3.x desktop client if used. The 0.3.x API
+refresh its UI, and rebuild a matching 0.4.x desktop client if used. The 0.4.x API
 is incompatible with 0.2.x UI/server/native components. Herdr 0.8.0 supports the
 working/running input path. See [compatibility](version-compatibility.md).
 
@@ -39,13 +39,42 @@ and HARKEN_WHISPER_MODEL_DIR are required for local STT; see dictation.md.
 
 ```sh
 harken-server --version
-harken-server --discover --enable-send --state-dir "/scratch/$USER/harken-state"
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 ```
 
-Choose private persistent storage suitable for your host. There is deliberately
-no silent state-directory choice or automatic service startup. Omit --enable-send
-for read-only operation. The printed private token URL serves the bundled UI;
-the Windows client connects through SSH as before.
+These startup instructions apply to development 0.4.0 installed from this
+checkout. Replace the placeholder with a durable, private host-local directory
+outside HOME and temporary cleanup, owned by your account with mode `0700`.
+Every startup requires explicit `--state-dir`, including browsing/search-only
+use; there is no silent directory choice, read-only server mode, or automatic
+service startup. Coordinated sending is always available, subject to session,
+identity, compatibility, and delivery checks. Keep the same state directory
+across restarts: losing the journal loses durable duplicate protection.
+
+Default startup prints only the base URL, without a credential. For initial
+pairing, explicitly add `--show-token` to print a private fragment-token URL for
+the bundled UI; the matching Windows client uses only the token after `#token=`
+and connects through SSH as before. `--qr` and `--qr-file` are also explicit
+credential-bearing pairing outputs. Protect the token, URL, and QR like a
+password; see [remote browser setup](mobile-browser.md).
+
+An absent state-dir `auth-token` is created with a high-entropy random
+43-character base64url token from `secrets.token_urlsafe(32)`, owned by the server
+account with mode `0600`. Normal startup reuses it. Running clients retain their
+credential and can reconnect after routine restarts with the same state directory.
+The first startup of this implementation does not retain the old ephemeral
+token; it creates a persistent one, requiring one-time pairing after upgrading.
+Explicit startup with `--rotate-token` invalidates the old token when the new
+server starts, so all clients must pair with the new token. Add `--show-token` or
+a QR option for explicit pairing output. A state-directory lock prevents
+concurrent servers using the same directory; a failed listener bind does not
+rotate the token.
+
+Browser tokens remain in tab-session `sessionStorage`, so tab/browser closure may
+require pairing again. Native desktop tokens remain in memory only; no token
+`localStorage` or OS vault is added. A user-managed password manager or private QR
+is an optional way to retain pairing details. There is no new unauthenticated
+API; Host/Origin guards and private-network HTTPS requirements are unchanged.
 
 ## Build
 
@@ -56,7 +85,7 @@ python3 -m build --wheel
 
 Builds should run in a scratch staging directory if the checkout must stay free
 of generated output. Current development output:
-`dist/harken_server-0.3.0-py3-none-any.whl` (use the actual checkout version).
+`dist/harken_server-0.4.0-py3-none-any.whl` (use the actual checkout version).
 Publishing a release asset is a separate explicit action; no PyPI upload occurs.
 
 Validation includes an isolated wheel installation with bundled UI/license

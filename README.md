@@ -12,7 +12,9 @@ A super lightweight, voice-first orchestrator for AI coding agents.
 - **Your existing terminal sessions:** work with the same live coding-agent
   sessions, with no replacement agent or copied conversation.
 - **Fast thread navigation:** switch between numbered, searchable, reorderable
-  threads with keyboard shortcuts.
+  threads with keyboard shortcuts. Order and numbering stay synchronized across
+  clients connected to the same server. A private `thread-map.json` in the state
+  directory provides token-free local lookup, not permission to send.
 - **Direct CLI input:** send ordinary prompts while the agent is busy; the native
   CLI owns when to process them, not a Harken scheduler.
 - **Build wherever you are:** use a browser or Windows desktop app, with a compact,
@@ -30,18 +32,18 @@ composer:
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
 All examples use synthetic data, not real sessions. These existing 0.2.3-era
-browser captures have not been regenerated for development 0.3.0; any old queue
-controls or labels are not current behavior. See the
+browser captures have not been regenerated for development 0.4.0; old queue
+controls, More menu contents, and Settings layouts are not current behavior. See the
 [illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
 connection settings, and voice controls. They are not proof of real-device
 iPhone or native Windows behavior.
 
-## Development 0.3.0 and Published Beta
+## Development 0.4.0 and Published Beta
 
-This checkout documents development **0.3.0**, a breaking API change requiring
-matching **0.3.x UI, server, and native client** components. The public **0.2.3**
+This checkout documents development **0.4.0**, a breaking API change requiring
+matching **0.4.x UI, server, and native client** components. The public **0.2.3**
 packages linked below remain old and unmodified; installing them does not provide
-the architecture described here. No 0.3.0 release download is published here.
+the architecture described here. No 0.4.0 release download is published here.
 
 Harken presents existing Herdr-hosted coding sessions in a browser or Windows
 client. It does not start a replacement agent. The current session adapter
@@ -50,21 +52,32 @@ implemented. Phone use requires a working local SSH forward or a separately
 configured trusted HTTPS endpoint.
 
 Start with [Quick Start](docs/quick-start.md) and read
-[Known Limitations](docs/known-limitations.md) before enabling sending.
+[Known Limitations](docs/known-limitations.md) before starting the server.
 
 ## Install the Harken server
 
-Download the **0.2.3 beta** server wheel and unsigned Windows installer from the
-[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). The server
-requires Linux, Python 3.10+, compatible Herdr metadata, and an existing session.
-For development 0.3.0 use the source checkout and matching rebuilt clients;
-Herdr 0.8.0 supports its working/running prompt path.
-Install into your preferred Python environment:
+The server requires Linux, Python 3.10+, compatible Herdr metadata, and an
+existing session. For development 0.4.0 use this source checkout and matching
+rebuilt clients; Herdr 0.8.0 supports its working/running prompt path. Install
+into your preferred Python environment, then start it explicitly:
+
+```sh
+python3 -m pip install .
+harken-server --version
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
+```
+
+Replace the state-directory placeholder with private durable host-local storage
+outside HOME and temporary cleanup. Every server startup requires `--state-dir`;
+there is no default location or read-only server mode. See the storage guidance
+below before starting.
+
+The unchanged **0.2.3 beta** wheel and unsigned Windows installer remain on the
+[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). To install
+that old server instead, use the following URL only with matching 0.2.x clients:
 
 ```sh
 python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
-harken-server --version
-harken-server --discover
 ```
 
 Windows runs the desktop client, not the Linux session host. The unsigned
@@ -92,32 +105,70 @@ It is not signed or notarized, so Gatekeeper may block it on first launch.
 
 ## Sending to the Existing CLI
 
-Sending is disabled unless you explicitly start with `--enable-send` and a
-private persistent `--state-dir`. Example (choose a writable directory suitable
-for your host):
+Every server starts with coordinated sending available; there is no separate
+sending switch or read-only server mode. An explicit `--state-dir` is required
+for all startups, including browsing/search-only use. Choose a durable, private,
+host-local directory outside HOME and temporary cleanup:
 
 ```sh
-harken-server --discover --enable-send --state-dir "/scratch/$USER/harken-state"
+harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 ```
 
-The server binds only to 127.0.0.1:4317 and prints a private fragment-token URL.
-That token grants access to allowed conversations and enabled actions. Protect
-it and its QR image like a password. The browser stores it only in tab-scoped
-sessionStorage. A restart generates a new token. To reuse an existing browser
-tab, choose Settings > Connection and paste the new token, or click Update token
-in the connection notice after a token rejection (HTTP 401), not a network
-failure. Harken verifies it with the current server and reloads
-the same tab, retaining saved drafts/selection and never replaying prompts.
-Unsaved screenshot previews and page-only history do not survive that reload.
+Replace the placeholder with a directory owned by your account, mode `0700`.
+Keep the same directory across restarts: it holds sensitive prompts, delivery
+IDs, screenshots, and the persistent bearer credential in `auth-token`, owned by
+your account with mode `0600`. Losing the journal loses durable duplicate
+protection. Private file modes are not encryption.
+
+The server binds only to 127.0.0.1:4317. Default startup prints only the base URL,
+without a credential. For initial pairing, explicitly add `--show-token` to the
+startup command to print a private `/#token=...` URL; `--qr` and `--qr-file` are
+also explicit credential-bearing pairing outputs. See the
+[remote browser guide](docs/mobile-browser.md) for QR setup. Protect the token,
+pairing URL, QR, and saved QR file like a password: they grant access to allowed
+conversations and enabled actions.
+
+The server creates a high-entropy random 43-character base64url token with
+`secrets.token_urlsafe(32)` when `auth-token` is absent, and normally reuses it.
+The first startup of this implementation creates a persistent token; it does
+not retain the previous ephemeral token, so pair clients once after upgrading.
+Routine restarts with the same state directory do not require a new token;
+running clients retain their credential and can reconnect. To revoke that
+credential, explicitly start with `--rotate-token`; all clients need the new
+token when that server starts. A state-directory lock prevents concurrent
+servers from sharing it, and a failed listener bind does not rotate the token.
+
+Browser authentication remains in origin-scoped, tab-session `sessionStorage`;
+closing the tab/browser may lose the grant. A user-managed password manager or
+private QR is an optional way to keep pairing details, not built-in persistent
+client storage. The native desktop token remains in memory only. Neither token
+`localStorage` nor an OS credential vault is added. After rotation, use Settings >
+Connection or Update token after an HTTP 401, not a network failure. Harken
+verifies the new token with the current server and reloads the same tab,
+retaining saved drafts/selection and never replaying prompts. Unsaved screenshot
+previews and page-only history do not survive that reload. No unauthenticated API
+is added; existing Host/Origin guards and private-network HTTPS requirements
+remain unchanged.
 
 Personal skills are blocked by default. To enable selected skills, create a
 private (mode `0600`) `config.json` inside `--state-dir`, for example
 `{"allowed_skills": ["/pr", "/my-review"]}`, and restart the server. Settings >
-Personal skills shows the loaded whitelist. Commands, whitelisted skills, and
-model selection require idle/done and no earlier unconfirmed accepted input;
+Session > Personal skills shows the loaded whitelist. Commands, whitelisted
+skills, and model selection require idle/done and no earlier unconfirmed accepted input;
 exact argument-free `/compact` submits directly without an additional Harken
 confirmation. See [command policy](docs/commands.md)
 for the format, limits, and security implications.
+
+Optional project data is **push-to-inbox, not discovery**. An external collector
+can land a small normalized PR snapshot in Harken's private data directory;
+the **project data header button** reads only the selected project's delivered
+snapshot. Desktop uses an equal-width chat/data split by default, with a resizable
+right panel and Reset width beside Close; the table fits with wrapping cells.
+Phones use a dedicated
+full-screen scrolling PR view with every field and ownership-appropriate actions
+visible, without collapsed details or pagination. Settings > Data connectors contains setup/help only. No dashboard dependency, GitHub credentials/calls,
+collector, or scheduler is added to Harken. Configure with `--connectors-config`; see the self-contained
+[connector handoff contract](docs/connectors.md).
 
 **Coordinated control is not atomic safe concurrent control.** Herdr lacks an
 atomic expected-session/draft guard. Avoid simultaneous terminal typing, pane
@@ -148,6 +199,22 @@ without automatic resend, migration, or deletion. GET/POST `/api/queue` return
 410 Gone and the native `queue_action` bridge is removed. See
 [CLI-owned handling and migration](docs/queue.md) and
 [delivery reconciliation](docs/reconciliation.md).
+
+## Settings and composer
+
+Settings opens a T3-inspired workspace, up to 980 x 720 pixels on desktop with a
+section sidebar. On phones it fills the screen; scroll the section bar
+horizontally to reach General, Appearance, Voice, Session, Connection,
+Data connectors, Shortcuts, and About. This is not a claim of pixel-exact T3
+parity.
+
+Desktop keeps direct model, image-picker, and hands-free controls beside the
+input. The phone composer keeps the CLI/model picker, microphone, hands-free,
+and Send/Stop, plus a `+` More button for image selection and links to Session,
+Voice, and general Settings. Settings > Voice holds provider/readback configuration. Screenshot paste still works directly in
+the composer. While working with an empty draft, Send becomes Stop agent. With
+text or an image, Send stays available; Settings > Session > Stop agent provides
+the secondary action on all clients without discarding the draft.
 
 ## Voice and images
 

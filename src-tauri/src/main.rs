@@ -152,6 +152,14 @@ fn route(path: &str) -> Result<(), String> {
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" {
         return Ok(());
     }
+    if let Some(query) = path.strip_prefix("/api/project-prs?") {
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        if fields.len() == 1 && fields[0].0 == "thread" && fields[0].1.len() == 64
+            && fields[0].1.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+            return Ok(());
+        }
+        return Err("Exact live thread required.".into());
+    }
     if let Some(query) = path.strip_prefix("/api/messages?") {
         let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
         let thread = fields.iter().filter(|(key, _)| key == "thread").collect::<Vec<_>>();
@@ -175,7 +183,7 @@ fn route(path: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("Unsupported read-only route.".into())
+    Err("Unsupported GET route.".into())
 }
 async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
@@ -258,10 +266,14 @@ async fn wait_ready(connection: &mut Connection) -> Result<(), String> {
             return Err("SSH exited. Verify hostname, key authentication and existing known_hosts using Windows OpenSSH first.".into());
         }
         match request(connection, "/api/health").await {
-            Ok(value) if value["status"] == "ok" && value["mode"] == "read-only" => {
+            Ok(value) if value["status"] == "ok" => {
                 if let Err(error) = validate_health(&value) {
                     connection.stop();
                     return Err(error);
+                }
+                if value["mode"] != "coordinated" {
+                    connection.stop();
+                    return Err("Harken server does not provide coordinated control. Install matching client/server previews.".into());
                 }
                 return Ok(());
             }
@@ -306,7 +318,7 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
-    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?"))
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?"))
         && error.starts_with("Harken server returned HTTP ")
 }
 #[tauri::command]
@@ -331,8 +343,8 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
     match request(connection, &path).await {
         Ok(value) => Ok(value),
         Err(error) => {
-            // Stale/expired matches, bounded scans and a busy search are normal
-            // application responses, not evidence that the SSH tunnel failed.
+            // Optional search/project views can fail while core session reads
+            // remain healthy. Application HTTP errors do not reset the tunnel.
             if optional_read_error(&path, &error) { return Err(error); }
             connection.stop();
             connection.retry_after = Instant::now() + Duration::from_secs(10);
@@ -422,6 +434,30 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
         .send().await.map_err(|_| "Delivery unknown. Inspect submission status; do not resend.")?;
     if !response.status().is_success() { return Err("Submission not confirmed. Inspect status; do not resend.".into()); }
     response.json().await.map_err(|_| "Delivery unknown. Inspect status; do not resend.".into())
+}
+fn valid_thread_order(payload: &Value) -> bool {
+    let Some(object) = payload.as_object() else { return false; };
+    if object.len() != 2 || !object.contains_key("thread_ids") || !object.contains_key("revision") { return false; }
+    let Some(revision) = payload["revision"].as_str() else { return false; };
+    let Some(ids) = payload["thread_ids"].as_array() else { return false; };
+    let mut unique = std::collections::HashSet::new();
+    revision.len() == 32 && revision.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && ids.len() <= 1024 && ids.iter().all(|value| value.as_str().map(|id| id.len() == 64
+            && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && unique.insert(id)).unwrap_or(false))
+}
+#[tauri::command]
+async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_thread_order(&payload) { return Err("Invalid thread order. Nothing saved.".into()); }
+    let state = state.0.lock().await;
+    let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+    if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/thread-order", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
+        .send().await.map_err(|_| "Thread order save unconfirmed. Refresh before trying again; nothing retried.")?;
+    if !response.status().is_success() { return Err("Thread order changed or save was not confirmed. Refresh before trying again.".into()); }
+    response.json().await.map_err(|_| "Thread order response unavailable. Refresh; nothing retried.".into())
 }
 fn valid_interrupt_identifiers(thread: &str, request_id: &str) -> bool {
     thread.len() == 64
@@ -592,7 +628,7 @@ fn main() {
         .manage(Backend::default())
         .manage(native_stt::Shared::default())
         .manage(native_voice::Shared::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
             native_stt::native_stt_discard, native_voice::native_voices, native_voice::native_speak, native_voice::native_speak_stop])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
@@ -731,14 +767,14 @@ mod tests {
     }
     #[test]
     fn preview_versions_require_same_major_minor_and_protocol() {
-        for version in ["0.3.0", "0.3.1", "0.3.99", "0.3.2-rc.1+build.4"] {
+        for version in ["0.4.0", "0.4.1", "0.4.99", "0.4.2-rc.1+build.4"] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_ok(), "{}", version);
         }
-        for version in ["0.2.3", "0.4.0", "1.3.1", "0.1.9", "0.3", "0.3.01", "v0.3.1", "0.3.1junk", "0.3.1\n", "0.3.1-01", "0.3.1+", "0.3.18446744073709551616", ""] {
+        for version in ["0.2.3", "0.3.0", "1.4.1", "0.1.9", "0.4", "0.4.01", "v0.4.1", "0.4.1junk", "0.4.1\n", "0.4.1-01", "0.4.1+", "0.4.18446744073709551616", ""] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_err(), "{}", version);
         }
         for protocol in [serde_json::json!(null), serde_json::json!("1"), serde_json::json!(true), serde_json::json!(2)] {
-            assert!(validate_health(&serde_json::json!({"server_version":"0.3.0", "protocol_version":protocol})).is_err());
+            assert!(validate_health(&serde_json::json!({"server_version":"0.4.0", "protocol_version":protocol})).is_err());
         }
         assert!(validate_health(&serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":1})).is_ok());
         for value in [serde_json::json!({}), serde_json::json!({"server_version":"0.1.0", "protocol_version":1}), serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":2})] {
@@ -774,10 +810,32 @@ mod tests {
         }
     }
     #[test]
-    fn expired_search_is_an_application_error() {
+    fn optional_view_errors_do_not_reset_tunnel() {
+        let path = format!("/api/project-prs?thread={}", "a".repeat(64));
+        assert!(optional_read_error(&path, "Harken server returned HTTP 404 while requesting /api/project-prs."));
+        assert!(optional_read_error(&path, "Harken server returned HTTP 503 while requesting /api/project-prs."));
+        assert!(!optional_read_error(&path, "Harken server rejected the token."));
+        assert!(!optional_read_error(&path, "Harken server unavailable."));
+        assert!(!optional_read_error("/api/threads", "Harken server returned HTTP 503 while requesting /api/threads."));
         assert!(optional_read_error("/api/search/exchange?token=expired", "Harken server returned HTTP 410 while requesting /api/search/exchange."));
         assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server rejected the token."));
-        assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server unavailable."));
+    }
+    #[test]
+    fn project_pr_routes_are_exact() {
+        assert!(route(&format!("/api/project-prs?thread={}", "a".repeat(64))).is_ok());
+        for path in ["/api/project-prs", "/api/project-prs?thread=abc", "/api/project-prs?thread=../secret", "/api/project-prs?thread=a&path=x", "/api/project-prs?url=https://example.com"] {
+            assert!(route(path).is_err());
+        }
+        assert!(route(&format!("/api/project-prs?thread={}&thread={}", "a".repeat(64), "a".repeat(64))).is_err());
+    }
+    #[test]
+    fn thread_order_payload_is_exact_and_bounded() {
+        let id = "a".repeat(64); let revision = "b".repeat(32);
+        assert!(valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id,id],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":["bad"],"revision":revision})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":"bad"})));
+        assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision,"path":"/api/send"})));
     }
     #[test]
     fn only_read_routes() {

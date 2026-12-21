@@ -3,10 +3,23 @@
 Aligned with T3 Code's pinned user keybinding reference at revision e305ce735b1616446523182d6b9b661a346db173:
 https://github.com/pingdotgg/t3code/blob/e305ce735b1616446523182d6b9b661a346db173/docs/user/keybindings.md
 
-Mod means Ctrl on Windows/Linux and Cmd on macOS.
+Mod means Ctrl on Windows/Linux and Cmd on macOS. Settings uses Ctrl+, or
+Cmd+, like T3's desktop Settings menu. It works while drafting; Escape closes
+Settings and returns focus to the composer on desktop. On phones, dismissal
+focuses the Settings button instead, leaving the keyboard closed. The Close
+button and desktop backdrop dismissal follow the same focus policy. Repeated presses leave the current section intact,
+and the shortcut does not override another open dialog or IME composition.
+
+On desktop-sized fine-pointer browsers, a page reload focuses the composer once
+the saved live thread has loaded successfully. Any interaction during loading
+cancels this automatic focus, and later polls never steal focus. Phones retain
+their tap-to-focus behavior in portrait and landscape: thread selection and
+Settings dismissal never automatically focus the composer or open its keyboard.
 
 | Action | Shortcut |
 | --- | --- |
+| Open Settings | Mod+, |
+| Toggle right data connectors panel (desktop) | Mod+Alt+B (Cmd+Option+B on Mac) |
 | Search active-session prompts and responses | Mod+Shift+F |
 | Open thread switcher (browser and desktop) | Mod+Shift+K |
 | Open thread switcher (desktop only) | Mod+K |
@@ -29,21 +42,22 @@ Mod means Ctrl on Windows/Linux and Cmd on macOS.
 | Toggle browser dictation recording | Mod+Shift+D |
 | Discard recording or pending microphone permission | Escape |
 
-Use the Send shortcut setting in the header to choose Enter or Mod+Enter; it is saved per browser/app profile. In development 0.3.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
+Use Settings > General > Send shortcut to choose Enter or Mod+Enter; it is saved per browser/app profile. Settings > Shortcuts opens the keyboard reference. On phones, the CLI/model icon opens the picker directly from the composer; the model-picker shortcut remains available. The phone `+` More button opens image selection and Settings links. In development 0.4.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
 
-T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, interrupt, and application settings shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
+T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, and interrupt shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
 
 ![Synthetic thread-number search in the browser switcher](images/thread-switcher.png)
 
 Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.3.0: type a number or search by thread/project/server. No real session names
+0.4.0: type a number or search by thread/project/server. No real session names
 are shown; any old queue controls in illustrations are not current behavior.
 
 Shift adds ten to the digit: Ctrl+Shift+0 selects thread 10, Ctrl+Shift+1 selects
 11, through Ctrl+Shift+9 for 19. Alt+Shift has the same mapping; Cmd+Shift is also
-accepted on Mac. These use the displayed sidebar numbering, including filtering
-and reordering, preserve drafts, and focus the selected composer's input. Missing
-numbers do nothing. Numbered switching does not take over open dialogs/model
+accepted on Mac. These use the shared server numbering (filters hide rows without
+renumbering; reordering changes positions across clients), preserve drafts, and
+focus the selected composer's input on desktop only. Phone selection leaves the
+composer unfocused for reading results. Missing numbers do nothing. Numbered switching does not take over open dialogs/model
 pickers or IME composition. Physical top-row digit keys work even when Shift
 reports punctuation such as `!` or `@`. OS/browser shortcuts can still intercept
 keys before Harken receives them. For threads 20+, use the searchable switcher.
@@ -62,7 +76,8 @@ Recency is per connected endpoint for the current page lifetime, independent of
 sidebar filters and order. Only visited threads appear. Highlighting does not
 navigate or change recency; polling does not reorder an open list. Commit checks
 the exact live ID and connection generation; a disappeared thread is never
-replaced by a different row. Selection preserves drafts and focuses the composer.
+replaced by a different row. Selection preserves drafts and focuses the composer
+on desktop only; phones remain tap-to-type.
 Other dialogs and the model picker retain their keys. Losing window focus cancels
 the switch. These interactions are covered by browser/mocked-native tests; real
 Windows WebView shortcut delivery still needs runtime validation in a rebuilt app.
@@ -75,6 +90,39 @@ Unlike T3's Mod+K binding, browser Harken deliberately leaves Mod+K native becau
 
 Reorder threads with the narrow drag handle at the left of each row, or open its `...` menu and choose Move up / Move down. The menu works with touch, Enter/Space, arrow keys, and Escape; touch users can use these explicit moves instead of dragging. Dragging uses a movement threshold and captures only the handle, leaving ordinary row scrolling alone. Polls do not rebuild the sidebar while a drag or menu is active. If the filter, selected thread, host, or visible identities change during a move, the move is canceled rather than reinterpreted.
 
-Order is saved in this browser/app profile for each browser host (including port) or connected desktop SSH target. Newly discovered threads append; temporarily absent IDs retain their saved position. Filtered moves reorder only visible slots, leaving hidden threads in place. Sidebar numbers and Mod/Alt+1..9 follow visual order; an already-open switcher keeps its frozen number mapping. Storage-blocked profiles keep order only until reload.
+Order is saved on the Harken server and shared by every web, phone, and desktop client connected to that server/state directory. A successful move updates that client immediately; others pick it up during the existing three-second thread refresh. Sidebar numbers are positions in the full shared live-thread list. Filters hide rows without renumbering, so gaps are expected. Filtered moves reorder only visible slots, leaving hidden threads in place. Newly discovered identities append. Ended threads leave the live list, so later position numbers can change; use the binding ID plus current project/title for durable addressing, not a remembered number alone. Old browser-local order preferences are ignored.
+
+Moves send the full desired order with a revision check. A concurrent reorder or membership change rejects a stale move rather than overwriting another client; refresh before trying again. A failed/uncertain save is never automatically retried. An already-open switcher keeps its frozen mapping and refuses selection if the target number/identity changed.
+
+## Private thread lookup file
+
+Authenticated thread listings and order saves atomically publish
+`thread-map.json` inside the server's required state directory when the visible
+rows or order revision change. Unchanged polls do not update SQLite or rewrite/
+fsync the export. A partial Herdr discovery omits unavailable rows from the
+response/export but preserves their saved order slots and numbers; reorder is
+rejected until discovery is complete. Returning threads regain their prior slots.
+Only a complete discovery removes ended/absent identities from saved order. Overlapping GETs
+on one server share the same in-flight discovery/export result instead of each
+repeating slow discovery under the lock; later GETs discover afresh, and order
+saves always perform their own discovery and revision check. The file is owned
+by the server user, mode `0600`, inside the private `0700` directory. It contains
+`schema_version`, `updated_at`, `order_revision`, and the currently authorized
+live `threads` in shared order, each with `number`, `id`, `title`, `project`,
+`cli`, `status`, `server`, and `pane`. It includes no token, raw CLI session ID,
+terminal ID, conversation text, or private configuration.
+
+Same-user local CLI sessions can read this file without a bearer token; file
+permissions provide access control. Check `updated_at`: it is the last changed
+snapshot's successful export, not the last poll, a heartbeat, or a guarantee a
+thread is still live. An unchanged active server can leave an old timestamp. A stopped
+server or no connected clients can leave a stale file. Revalidate live identity
+before sending anything; the map is discovery, not permission or a dispatch API.
+The HTTP API still requires its bearer token. No lookup skill or transcript scan
+is needed. Do not equate a shared Harken number with a Herdr pane/tab number.
+
+Deployment requires a manual server restart and browser reload. Desktop order
+saving also requires a rebuilt app with the narrow `reorder_threads` bridge
+command; it is a single authenticated fixed-endpoint request, not CLI input.
 
 The existing slash shortcut for sidebar search remains as a Harken convenience. This is parity for supported operations, not a claim of complete T3 keyboard support.

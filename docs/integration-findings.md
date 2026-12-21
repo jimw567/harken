@@ -2,8 +2,10 @@
 
 Date: 2026-12-14. Initial read-only investigation, not a completed feasibility certification.
 
-Current development 0.3.0 supersedes the read-only-only decision below with
-explicitly opted-in coordinated sending, not atomic concurrent control. Ordinary
+Current development 0.4.0 supersedes the read-only-only decision below: every
+server starts with coordinated sending available and requires an explicit private
+durable `--state-dir` outside HOME. There is no read-only server mode, and this
+is not atomic concurrent control. Ordinary
 text/screenshots forward once even while working/running; the native CLI owns
 when to process them. Herdr 0.8.0 writes bracketed-paste text immediately and
 schedules Enter 300 ms later; the earlier help wording must not be read as an

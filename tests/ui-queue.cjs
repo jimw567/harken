@@ -16,8 +16,9 @@ async function scenario(browser, base, native, mobile) {
     const parsed = new URL(url, base), p = parsed.pathname; requests.push(p);
     assert.notEqual(p, '/api/queue', 'UI must not read retired scheduling API');
     if (disconnected) throw Error('Synthetic disconnected fixture');
-    if (p === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
-    if (p === '/api/threads') return {send_enabled:enabled,...(capability === undefined ? {} : {busy_send_enabled:capability}),queue_enabled:oldQueueCapability,interrupt_enabled:true,attachments_enabled:true,allowed_skills:['/pr'],threads:[
+    if (p === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    // Deliberately retain old fields here to prove they cannot gate control.
+    if (p === '/api/threads') return {send_enabled:enabled,...(capability === undefined ? {} : {busy_send_enabled:capability}),queue_enabled:oldQueueCapability,interrupt_enabled:false,attachments_enabled:true,allowed_skills:['/pr'],threads:[
       {id,title:'Direct fixture',project:'/fixture',server:'fixture',cli:'claude',status},
       {id:other,title:'Other fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}
     ]};
@@ -43,7 +44,7 @@ async function scenario(browser, base, native, mobile) {
   if (native) {
     await page.exposeFunction('fixtureInvoke',async (command,args) => {if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
       assert.notEqual(command,'queue_action');
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect' || command === 'disconnect') return {};
       if (command === 'get_json') return read(args.path);
       if (command === 'send_prompt') return mutate('send',{thread:args.thread,request_id:args.requestId,text:args.text,...(args.attachmentIds ? {attachment_ids:args.attachmentIds} : {})});
@@ -111,11 +112,11 @@ async function scenario(browser, base, native, mobile) {
     await input.fill(text); await input.press('Enter'); assert.match(await page.locator('.send-rejection').last().textContent(),/Commands and personal skills require an idle session/);
     assert.equal(await input.inputValue(),text); assert.equal(sends.length,2);
   }
-  if (mobile) await page.locator('#mobile-tools-trigger').click();
-  await page.locator('#model-trigger').click(); await page.locator('.model-choice').click();
+  assert.equal(await page.locator('.composer #model-trigger').isVisible(),true,'Model picker stays directly reachable on every client');
+  await page.locator('.composer #model-trigger').click(); await page.locator('.model-choice').click();
   assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
   await page.keyboard.press('Escape');
-  if (mobile && await page.locator('#mobile-tools-dialog').isVisible()) await page.locator('#mobile-tools-close').click();
+  if (mobile && await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
   await refreshView(); assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
   // Busy image+text uses upload then direct send with the same attachment ID.
   await input.fill('Inspect this busy image'); await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
@@ -143,20 +144,27 @@ async function scenario(browser, base, native, mobile) {
     assert.equal(sends.length,count); submission = {...submission,state:'discarded'}; await refreshView();
     assert.equal(await button.isEnabled(),true); assert.equal(sends.length,count);
   }
-  // Obsolete queue capability cannot authorize busy sends. Absent = idle-only.
-  capability = undefined; oldQueueCapability = true; submission = null; await refreshView();
-  await input.fill('Legacy unsent draft'); assert.equal(await button.getAttribute('aria-label'),'Send'); assert.equal(await button.isDisabled(),true);
-  await input.press('Enter'); assert.match(await page.locator('.send-rejection').last().textContent(),/Waiting for the session to become idle/);
-  const beforeIdle = sends.length; replyState = 'accepted';
+  // Retired capability fields are ignored, including absent/false/string values.
+  // Capture the draft before testing Enter so only explicit attempts can send.
+  capability = undefined; oldQueueCapability = true; submission = null; replyState = 'accepted'; await refreshView();
+  const beforeLegacy = sends.length;
+  for (const legacyCapability of [undefined,false,'true']) {
+    capability = legacyCapability; enabled = false; await refreshView();
+    const text = 'Busy input with ignored capability ' + String(legacyCapability);
+    await input.fill(text); assert.equal(await button.getAttribute('aria-label'),'Send'); assert.equal(await button.isEnabled(),true);
+    await input.press('Enter'); await page.waitForFunction(() => !sending && submissions.get(selected)?.state === 'accepted');
+    assert.equal(sends.at(-1).text,text);
+  }
+  assert.equal(sends.length,beforeLegacy+3);
+  const beforeIdle = sends.length;
   for (const state of ['idle','done']) {
     status = state; await refreshView(); await input.fill('Direct ' + state); await input.press('Enter'); await page.waitForFunction(() => !sending && submissions.get(selected)?.state === 'accepted');
   }
   assert.equal(sends.length,beforeIdle+2);
-  status = 'working'; capability = 'true'; await refreshView(); await input.fill('Not authorized by string'); assert.equal(await button.isDisabled(),true);
-  capability = true; await refreshView(); assert.equal(await button.isEnabled(),true);
+  status = 'working'; await refreshView(); await input.fill('Draft preserved across disconnect'); assert.equal(await button.isEnabled(),true);
   disconnected = true; await refreshView(); assert.equal(await button.isDisabled(),true); const beforeReconnect = sends.length;
-  disconnected = false; await refreshView(); assert.equal(await button.isEnabled(),true); assert.equal(await input.inputValue(),'Not authorized by string'); assert.equal(sends.length,beforeReconnect);
-  enabled = false; await refreshView(); assert.equal(await button.isDisabled(),true); enabled = true; await refreshView();
+  await input.press('Enter'); assert.equal(sends.length,beforeReconnect,'Disconnected drafts must never send');
+  disconnected = false; await refreshView(); assert.equal(await button.isEnabled(),true); assert.equal(await input.inputValue(),'Draft preserved across disconnect'); assert.equal(sends.length,beforeReconnect);
   submission = {...submission,state:'observed'}; await refreshView(); assert.equal(await page.locator('#outgoing-message').isVisible(),false);
   if (native) { await page.locator('#disconnect-button').click(); assert.equal(sends.length,beforeReconnect); await connect(); await choose('Direct fixture'); assert.equal(sends.length,beforeReconnect); }
   // Empty baseline plus repeated identical text consumes one transcript row
@@ -179,7 +187,7 @@ async function scenario(browser, base, native, mobile) {
   assert.deepEqual(emptyBaseline,[2,0,0],'Ambiguous repeats remain local until distinct transcript rows exist; retention must not resurrect echoes');
   assert.equal(requests.includes('/api/queue'),false); assert(mutations.every(action => ['send','attachment'].includes(action)));
   assert.equal(new Set(sends.map(send => send.request_id)).size,sends.length); assert.deepEqual(errors,[]);
-  await page.close(); console.log('PASS: busy direct text/images, accepted receipts, serialized POST, pending/no replay, idle-only controls/capability, no scheduling (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');
+  await page.close(); console.log('PASS: busy direct text/images, accepted receipts, serialized POST, pending/no replay, idle-only commands, ignored legacy capabilities/disconnect guards, no scheduling (' + (native ? 'native bridge' : mobile ? 'mobile browser' : 'browser') + ')');
 }
 (async () => {
   const server = http.createServer((req,res) => { const name = req.url === '/' ? 'index.html' : req.url.slice(1); if (!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name)) return res.writeHead(404).end(); res.setHeader('Content-Type',name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'); res.end(fs.readFileSync(path.join(root,name))); });

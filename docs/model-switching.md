@@ -1,8 +1,11 @@
 # CLI model selection
 
-Open the composer model picker. Harken loads modelPicker.options from the CLI's
-user settings, then project settings and local project settings for the selected
-session. It reads only model/label/description entries and replaces no settings.
+Open the model picker using the CLI/model button directly in the composer on
+desktop and phones, without opening the phone's `+` More menu. The picker retains its
+searchable provider/model interaction on both layouts. Harken loads
+modelPicker.options from the CLI's user settings, then project settings and local
+project settings for the selected session. It reads only model/label/description
+entries and replaces no settings.
 No private catalog values are committed or sent to an external model-list API.
 
 Only configured entries are shown: no hard-coded provider defaults or invented
@@ -10,8 +13,9 @@ catalog. A CLI may add built-in/account-specific choices not exposed in settings
 those cannot currently be enumerated. This is not guaranteed complete parity
 with every CLI's /model menu.
 
-In development 0.3.0, click a model only while the session is idle/done, sending
-is enabled, and no earlier accepted input remains unconfirmed. Ordinary prompts
+In development 0.4.0, click a model only while the session is idle/done, the
+connection is compatible and authorized, and no earlier accepted input remains
+unconfirmed. Coordinated sending is available from server startup. Ordinary prompts
 can be forwarded while working/running, but model changes cannot. A dedicated
 operation validates membership in the current catalog and sends the exact
 /model MODEL command through the coordinated, durable no-retry path. Arbitrary
@@ -32,6 +36,6 @@ are not yet resolved. Model changes retain identity checks, durable deduplicatio
 and residual terminal-draft races. Avoid terminal typing and other controllers.
 
 Tests use synthetic catalogs and mocked CLI calls; live switching is untested.
-Restart the development 0.3.0 server and refresh its matching UI. Native desktop
-requires a matching rebuilt 0.3.x client with model_select IPC support. Published
-0.2.3 packages are unchanged and incompatible with the 0.3.x API.
+Restart the development 0.4.0 server and refresh its matching UI. Native desktop
+requires a matching rebuilt 0.4.x client with model_select IPC support. Published
+0.2.3 packages are unchanged and incompatible with the 0.4.x API.

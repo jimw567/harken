@@ -22,7 +22,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     const count = name => calls.filter(c => c === name).length;
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
       if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'HF fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
@@ -31,7 +31,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
       throw Error('Unexpected fixture path ' + endpoint);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices:[]};
@@ -82,6 +82,17 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     await page.waitForFunction(() => Boolean(dictRecorder) && !dictStopping, null, {timeout: 8000});
     assert.equal(count('native_stt_start'), 2, 'the hands-free restart was lost');
     assert.equal(await page.evaluate(() => handsfree), true);
+    // CLI work discovered during native capture discards the clip, never transcribes it.
+    const beforeBusy = count('native_stt_start');
+    await page.evaluate(() => { threads.find(row=>row.id===selected).status='working';syncVoiceCapture(false); });
+    await page.waitForFunction(() => !dictRecorder && !dictStopping);
+    assert.equal(count('native_stt_stop'), 0, 'A paused native clip must go through discard, not transcription finalization');
+    assert.equal(count('native_stt_start'), beforeBusy);
+    await page.evaluate(() => { threads.find(row=>row.id===selected).status='idle';syncVoiceCapture(true); });
+    await page.waitForFunction(() => Boolean(dictRecorder) && !dictStopping, null, {timeout:8000});
+    assert.equal(count('native_stt_start'), beforeBusy + 1);
+    await page.locator('#handsfree').click();
+    await page.waitForFunction(() => !dictRecorder && !dictStopping);
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native hands-free stops on a failed microphone start and keeps its restart after an interrupted recording');
   } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}

@@ -14,7 +14,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try{
     const page=await browser.newPage(), calls=[], errors=[];
-    let delayResponse=false, releaseResponse;
+    let delayResponse=false, releaseResponse, transcriptOverride=null;
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
       window.micStops=0;
@@ -29,14 +29,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       };
     });
     await page.route('**/api/**',async route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
       const req=route.request(), url=new URL(req.url());let data;
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
         if(delayResponse) await new Promise(resolve=>releaseResponse=resolve);
-        data={provider:p.provider,model:'fixture',context:p.context,text:p.context?'Hints transcript':'Raw transcript'};
+        data={provider:p.provider,model:'fixture',context:p.context,text:transcriptOverride ?? (p.context?'Hints transcript':'Raw transcript')};
       } else if(url.pathname==='/api/dictation/providers') data={providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
-      else if(url.pathname==='/api/threads') data={send_enabled:true,threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+      else if(url.pathname==='/api/threads') data={threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       else if(url.pathname==='/api/submission') data={submission:null};
       else data={messages:[],notice:'Synthetic'};
       await route.fulfill({json:data});
@@ -44,26 +44,26 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     const native = process.env.HARKEN_TEST_NATIVE === '1';
     if (native) {
       await page.route('**/api/**', route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.3.0',protocol_version:1}}); throw new Error('Native voice must not use frontend HTTP: ' + route.request().url()); });
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}}); throw new Error('Native voice must not use frontend HTTP: ' + route.request().url()); });
       await page.exposeFunction('nativeFixture', async (command, args) => {
-        if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
-        if (command === 'get_json' && args.path === '/api/health') return {server_version:'0.3.0',protocol_version:1};
+        if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+        if (command === 'get_json' && args.path === '/api/health') return {server_version:'0.4.0',protocol_version:1};
         if (command === 'connect' || command === 'disconnect') return null;
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
           if (delayResponse) await new Promise(resolve=>releaseResponse=resolve);
-          return {provider:args.payload.provider, model:'fixture', text:args.payload.context?'Hints transcript':'Raw transcript'};
+          return {provider:args.payload.provider, model:'fixture', text:transcriptOverride ?? (args.payload.context?'Hints transcript':'Raw transcript')};
         }
         assert.equal(command, 'get_json');
         if (args.path === '/api/dictation/providers') return {providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'deepgram',model:'fixture',configured:true}]};
-        if (args.path === '/api/threads') return {send_enabled:true,threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+        if (args.path === '/api/threads') return {threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
         if (args.path.startsWith('/api/submission')) return {submission:null};
         return {messages:[],notice:'Synthetic',items:[]};
       });
       await page.addInitScript(()=>{
         window.__TAURI__={core:{invoke:(command,args)=>window.nativeFixture(command,args)}};
         window.spoken=[];
-        Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){window.spoken.push(u.text);}}});
+        Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else window.spoken.push(u.text);}}});
         window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
       });
     }
@@ -75,7 +75,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     }
     await page.locator('button.thread').filter({hasText:'Dictation fixture'}).click();
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
-    await page.locator('#dictation').evaluate(el=>el.open=true);
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#settings-close').click();
     await page.locator('#dict-record').click();
     assert.equal(calls.length,0);
@@ -92,6 +92,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.locator('#dict-results').evaluate(e=>e.replaceChildren());
     calls.length=0;
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
+    await page.locator('#settings-tab-voice').click();
     assert(!(await page.locator('#dict-compare').isDisabled()));
     assert.equal(await page.locator('#dict-provider').inputValue(),'local');
     assert((await page.locator('#dict-compare').textContent()).includes('local runs'));
@@ -111,6 +112,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.waitForFunction(()=>document.querySelectorAll('#dict-results section').length===3);
     assert.equal(calls[2].audio_base64,calls[0].audio_base64);assert.equal(calls[2].provider,'deepgram');
     await page.locator('#dict-delete').click();assert.equal(await page.locator('#dict-results section').count(),0);
+    assert.equal(await page.evaluate(()=>voiceCuePending),false,'Deleting audio cancels any in-flight ready cue');
     assert(await page.locator('#dict-transcribe').isDisabled());assert(await page.evaluate(()=>window.micStops>0));
     await page.locator('#dict-provider').selectOption('local');
     assert.equal(calls.length,3); // Selecting a provider alone makes no requests.
@@ -131,6 +133,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     assert.equal(calls.length,4);
     await page.evaluate(()=>{ selected='a'.repeat(64); });
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#dict-delete').click();
     await page.locator('#settings-close').click();
     await page.keyboard.press('Control+Shift+D');
@@ -142,7 +145,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.keyboard.press('Control+Shift+D');
     while(!releaseResponse) await new Promise(resolve=>setTimeout(resolve,10));
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
-    await page.locator('#dictation').evaluate(el=>el.open=true);
+    await page.locator('#settings-tab-voice').click();
     await page.locator('#dict-delete').click();
     releaseResponse();
     await page.waitForTimeout(100);
@@ -154,6 +157,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       assert.deepEqual(await page.evaluate(()=>window.spoken),['Synthetic native readback']);
       await page.locator('#speech-stop').click();
     }
+    // Ordinary dictation never executes the hands-free send phrase.
+    if (await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
+    delayResponse=false;transcriptOverride='over and out';
+    await page.locator('#prompt').fill('Manual draft');
+    await page.keyboard.press('Control+Shift+D');await page.keyboard.press('Control+Shift+D');
+    await page.waitForFunction(()=>!dictPending&&document.getElementById('prompt').value==='Manual draft\nover and out');
+    assert.equal(await page.evaluate(()=>handsfree),false);
+    assert.match(await page.locator('#voice-feedback').textContent(),/ordinary dictation mode: NOT sent/);
     assert.deepEqual(errors,[]);
     console.log('Mocked dictation ' + (native ? 'native IPC/readback' : 'browser') + ' tests passed');
   }finally{await browser.close();server.close();fs.rmSync(home,{recursive:true,force:true});}

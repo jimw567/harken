@@ -1,28 +1,60 @@
 # Quick Start
 
-Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.3.0 from the unchanged published 0.2.3 beta. Development 0.3.0 is a breaking API requiring matching 0.3.x UI/server/native components. Start with read-only access on a trusted Linux session host.
+Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.4.0 from the unchanged published 0.2.3 beta. Development 0.4.0 is a breaking API requiring matching 0.4.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
 
 ## Install and Start
 
-Requirements: Linux, Python 3.10 or newer, compatible Herdr (0.8.0 supports the working/running input path), and an existing supported session. The following URL installs the old published 0.2.3 wheel, not development 0.3.0:
+Requirements: Linux, Python 3.10 or newer, compatible Herdr (0.8.0 supports the working/running input path), and an existing supported session. For development 0.4.0, install from this source checkout:
+
+```sh
+python -m pip install .
+harken-server --version
+harken-server --allow-session SESSION_UUID --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
+```
+
+Replace the state-directory placeholder with a durable, private host-local
+directory outside HOME and temporary cleanup, owned by your account with mode
+`0700`. It is required even if you only intend to read conversations. Keep the
+same directory across restarts; losing it loses durable duplicate protection.
+
+Refresh the bundled UI and rebuild a matching 0.4.x native client if using
+desktop. There is no 0.4.0 release download implied here. The following URL
+installs only the old, unchanged published 0.2.3 wheel:
 
 ```sh
 python -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
-harken-server --version
-harken-server --allow-session SESSION_UUID
 ```
 
-For development 0.3.0, use `python -m pip install .` from this source checkout
-instead, refresh its bundled UI, and rebuild a matching 0.3.x native client if
-using desktop. There is no 0.3.0 release download implied here. The old Windows
-0.2.3 installer remains on the same [release page](https://github.com/jimw567/harken/releases/tag/v0.2.3)
-and requires a 0.2.x server, not this development server.
+The old Windows 0.2.3 installer remains on the same
+[release page](https://github.com/jimw567/harken/releases/tag/v0.2.3) and requires
+a 0.2.x server, not this development server.
 
 Harken lists only Claude sessions that Herdr reports with a session ID, which needs the Herdr Claude integration. Run `herdr integration install claude` once, then restart or resume existing Claude sessions. The server prints a warning at startup if the integration is missing.
 
-Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, `harken-server --discover` explicitly authorizes discovery and selected-thread reading of supported sessions for your account.
+Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, replace `--allow-session SESSION_UUID` with `--discover` to explicitly authorize discovery and selected-thread access to supported sessions for your account; keep the required `--state-dir`.
 
-Open the printed loopback URL on the same machine. The URL includes a bearer token: anyone holding it can access the allowed conversations and any enabled actions. Do not share it, log it, or include it in screenshots. Restarting the server changes the token. Reuse the tab through Settings > Connection; paste the new token and click Reconnect. Only a rejected token displays an Update token button in the main conversation. Connection failures show a retry notice without requesting a new token. Close the browser tab when finished.
+Default startup prints only the loopback base URL, without a credential. For
+initial pairing, explicitly add `--show-token` to the startup command and open
+the private `/#token=...` URL on the same machine. `--qr` and `--qr-file` are also
+explicit credential-bearing pairing outputs; see [QR setup](mobile-browser.md).
+Anyone holding the token can access allowed conversations and enabled actions.
+Do not share it, log it, or include it in screenshots.
+
+The server stores a high-entropy random 43-character base64url token from
+`secrets.token_urlsafe(32)` in state-dir `auth-token`, owned by your account with
+mode `0600`. Normal startup reuses it, so running clients retain their credential
+and can reconnect after routine restarts with the same state directory. The first
+startup of this implementation creates a persistent token rather than importing
+the previous ephemeral one: pair clients once after upgrading. A state-directory
+lock prevents concurrent servers sharing it; a failed listener bind does not
+rotate the token.
+
+To revoke the token, explicitly start with `--rotate-token`. When the new server
+starts, all clients need the new token; combine with `--show-token` or a QR option
+for explicit pairing output. In an existing browser tab, use Settings >
+Connection, paste only the new token, and click Reconnect. Only a rejected token
+displays Update token in the main conversation. Connection failures show a retry
+notice without requesting a new token. Close the browser tab when finished.
 
 For another computer, use your own SSH local forward rather than exposing the server:
 
@@ -30,11 +62,18 @@ For another computer, use your own SSH local forward rather than exposing the se
 ssh -N -L 4317:127.0.0.1:4317 USER@HOST
 ```
 
-Open the printed URL through that forward. Use a trusted browser/device. The token is kept in tab-scoped browser storage; some UI preferences persist locally.
+Open the explicit pairing URL through that forward. Use a trusted browser/device.
+The token remains in origin-scoped, tab-session `sessionStorage`; some UI
+preferences persist locally. Tab/browser closure may lose the grant. A
+user-managed password manager or private QR is an optional way to retain pairing
+details. Native desktop tokens remain in process memory only. Neither token
+`localStorage` nor an OS credential vault is added.
 
 For direct browser access without an SSH forward, use an optional trusted HTTPS
-reverse proxy and the exact `--public-origin`. Both routes keep token
-authentication; forwarding requires no certificate. Follow the
+reverse proxy and the exact `--public-origin` on an approved private LAN/VPN.
+Both routes keep token authentication; forwarding requires no certificate.
+Persistent authentication adds no unauthenticated API or change to Host/Origin
+guards. Follow the
 [remote browser guide](mobile-browser.md) for certificate, proxy, and phone setup.
 
 ## Browser Controls
@@ -42,23 +81,21 @@ authentication; forwarding requires no certificate. Follow the
 ![Connection settings with an empty token field and Reconnect button](images/connection-settings.png)
 
 Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.3.0: after a server restart, replace the token in Settings > Connection. The
-pictured password field is empty; no real credential is shown.
+0.4.0: use Settings > Connection after explicit token rotation, not every routine
+restart. The pictured password field is empty; no real credential is shown.
 See the [illustrated UI tour](ui-tour.md) for desktop, phone, screenshot-paste,
 thread-switcher, and voice examples.
 
-## Optional Sending
+## Coordinated Sending and State
 
-Read-only is the default. To enable coordinated submission, choose a durable, private, host-local state directory outside your home directory and temporary cleanup:
-
-```sh
-harken-server --allow-session SESSION_UUID --enable-send --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
-```
-
-Replace the placeholder; the directory must be owned by your account with mode 0700. Keep the same directory across restarts. It contains sensitive prompts, delivery records, and screenshots. File permissions are not encryption.
+Coordinated sending is available whenever the server is running; no additional
+startup switch or restart is needed to enable it. Requests still require
+session authorization, client compatibility, identity, and delivery checks.
+The required private state directory contains sensitive prompts, delivery
+records, and screenshots. File permissions are not encryption.
 
 Select the intended session and verify its identity. Click Send once. Development
-0.3.0 forwards ordinary text and screenshot references directly to the same CLI,
+0.4.0 forwards ordinary text and screenshot references directly to the same CLI,
 even while working/running; the native CLI owns when to process them. Commands,
 whitelisted skills, and model selection remain idle/done-only with no earlier
 unconfirmed accepted input; exact argument-free `/compact` submits directly

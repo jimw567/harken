@@ -3,15 +3,16 @@
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),os=require('node:os');
 const root=path.resolve(__dirname,'../ui');
-const fixtures=Array.from({length:12},(_,i)=>({id:'scroll-'+i,title:'Scroll fixture '+i,project:'/workspace/example',server:'fixture',cli:'claude',status:'idle'}));
+const fixtures=Array.from({length:12},(_,i)=>({id:'scroll-'+i,number:i+1,title:'Scroll fixture '+i,project:'/workspace/example',server:'fixture',cli:'claude',status:'idle'}));
 async function scenario(browser,base,native,mobile=false){
  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:900}}),errors=[],mutations=[];
  let revision=0;
  page.on('pageerror',error=>errors.push(error.message));
  const read=url=>{
   const parsed=new URL(url,base),p=parsed.pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
-  if(p==='/api/threads')return{threads:fixtures};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/threads')return{order_revision:'1'.repeat(32),threads:fixtures};
+  if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
   assert.equal(p,'/api/messages');
@@ -20,7 +21,7 @@ async function scenario(browser,base,native,mobile=false){
  };
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
    if(command==='connect')return{};
    assert.equal(command,'get_json');return read(args.path);
   });

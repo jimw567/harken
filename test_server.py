@@ -292,6 +292,14 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['server'], 'live')
         self.assertEqual(found[0]['project'], '/project')
+        self.assertFalse(found.complete)
+
+    def test_successful_empty_server_listing_is_complete(self):
+        listing = SimpleNamespace(returncode=0, stdout='name status\nlive running\n')
+        with patch.object(server.subprocess, 'run', return_value=listing), patch.object(server, 'run', return_value={'agents': []}):
+            found = server.discover()
+        self.assertEqual(found, [])
+        self.assertTrue(found.complete)
 
 
 class IntegrationCheckTests(unittest.TestCase):

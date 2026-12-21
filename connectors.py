@@ -1,0 +1,269 @@
+"""Read project snapshots landed in Harken's private inbox by other processes.
+
+No dashboard parsing, source discovery, collectors, subprocesses, credentials,
+network requests, or background jobs. Reads only <inbox>/<project-key>/prs.json.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import threading
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+
+MAX_CONFIG = 64 * 1024
+MAX_SNAPSHOT = 512 * 1024
+MAX_ROWS = 100
+PROJECT_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+
+
+def decode_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate JSON key')
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def read_fd(fd, limit):
+    """Private bounded regular file; detect in-place writes, never follow links."""
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size > limit):
+            raise ValueError('Private bounded regular file required')
+        raw = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+        if len(raw) > limit or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError('Snapshot changed during read')
+    return decode_json(raw)
+
+
+def private_directory(path, dir_fd=None):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(fd)
+        raise ValueError('Private owner-only directory required')
+    return fd
+
+
+def clean(value, limit=300):
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError('Bounded text required')
+    return ' '.join(''.join(c for c in value if ord(c) >= 32 and not 127 <= ord(c) <= 159).split())
+
+
+def repository(value):
+    """Exact forge/repository identity, never an owner/repo substring match."""
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', value):
+        raise ValueError('Expected host/owner/repo')
+    host, owner, repo = value.split('/')
+    if (owner in ('.', '..') or repo in ('.', '..') or len(host) > 253
+            or not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', part) for part in host.split('.'))):
+        raise ValueError('Invalid repository')
+    return '/'.join((host, owner, repo)).lower()
+
+
+def pr_url(value):
+    try:
+        if (not isinstance(value, str) or len(value) > 2048 or '\\' in value
+                or any(ord(c) <= 32 or ord(c) >= 127 for c in value)):
+            return None
+        parsed = urlsplit(value)
+        if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port is not None
+                or '?' in value or '#' in value or not parsed.hostname or parsed.netloc.lower() != parsed.hostname.lower()):
+            return None
+        match = re.fullmatch(r'/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})', parsed.path)
+        if not match:
+            return None
+        return repository(parsed.hostname + '/' + match[1] + '/' + match[2]), int(match[3])
+    except ValueError:
+        return None
+
+
+def title_link_url(value):
+    """Passive HTTPS navigation only; no service-specific destinations or lookup."""
+    try:
+        if (not isinstance(value, str) or not 1 <= len(value) <= 2048
+                or re.search(r'[^\x21-\x7e]|[\\\\<>"`]', value)
+                or re.search(r'%(?![0-9A-Fa-f]{2})|%(?:0[0-9A-Fa-f]|1[0-9A-Fa-f]|20|7[fF]|5[cC])', value)):
+            return None
+        parsed = urlsplit(value)
+        if (not value.startswith('https://') or parsed.scheme != 'https' or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None or parsed.port is not None
+                or parsed.netloc.lower() != parsed.hostname.lower() or len(parsed.hostname) > 253
+                or not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', part)
+                           for part in parsed.hostname.split('.'))):
+            return None
+        return value
+    except ValueError:
+        return None
+
+
+def title_links(value, title):
+    if not isinstance(value, list) or len(value) > 16:
+        raise ValueError('Bounded title links required')
+    links, labels, spans = [], set(), []
+    for link in value:
+        if not isinstance(link, dict):
+            raise ValueError('Invalid title link')
+        text = clean(link.get('text'), 100)
+        url = title_link_url(link.get('url'))
+        if not text or text != link['text'] or text not in title or text in labels or url is None:
+            raise ValueError('Invalid title link')
+        labels.add(text)
+        links.append({'text': text, 'url': url})
+        spans.extend((match.start(), match.end()) for match in re.finditer(re.escape(text), title))
+    ordered = sorted(spans)
+    if any(right[0] < left[1] for left, right in zip(ordered, ordered[1:])):
+        raise ValueError('Overlapping title links')
+    return links
+
+
+def stamp(value):
+    if not isinstance(value, str) or len(value) > 80:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def validate_snapshot(blob, repo):
+    """Small normalized contract, produced and filtered outside Harken."""
+    if (not isinstance(blob, dict) or type(blob.get('schema_version')) is not int or blob['schema_version'] != 1
+            or blob.get('repository') != repo or type(blob.get('stale')) is not bool
+            or stamp(blob.get('updated_at')) is None or not isinstance(blob.get('items'), list)
+            or len(blob['items']) > MAX_ROWS or type(blob.get('truncated', False)) is not bool):
+        raise ValueError('Invalid PR snapshot')
+    items, seen = [], set()
+    for row in blob['items']:
+        if not isinstance(row, dict):
+            raise ValueError('Invalid PR row')
+        identity = pr_url(row.get('url'))
+        number = row.get('number')
+        if (type(number) is not int or identity != (repo, number) or number in seen
+                or row.get('state') not in ('OPEN', 'DRAFT', 'MERGED', 'CLOSED', 'UNKNOWN')
+                or type(row.get('p0', False)) is not bool):
+            raise ValueError('Invalid PR identity')
+        seen.add(number)
+        items.append({'number': number, 'url': row['url'], 'title': clean(row.get('title', ''), 500),
+                      'author': clean(row.get('author', ''), 100), 'base': clean(row.get('base', ''), 100),
+                      'state': row['state'], 'review': clean(row.get('review', '-'), 100),
+                      'ci': clean(row.get('ci', '-'), 40), 'p0': row.get('p0', False),
+                      'my_review': clean(row.get('my_review', '-'), 100),
+                      'created': clean(row.get('created', '-'), 80),
+                      'updated': clean(row.get('updated', '-'), 80)})
+        if 'viewer_is_author' in row:
+            if type(row['viewer_is_author']) is not bool:
+                raise ValueError('Invalid PR ownership')
+            items[-1]['viewer_is_author'] = row['viewer_is_author']
+        items[-1]['title_links'] = title_links(row.get('title_links', []), items[-1]['title'])
+    return {'repository': repo, 'items': items, 'updated_at': blob['updated_at'],
+            'stale': blob['stale'], 'truncated': blob.get('truncated', False)}
+
+
+class ProjectPRs:
+    """Serve only a configured project's landed inbox file; never search sources."""
+    def __init__(self, config_path=None):
+        self.projects = []
+        self.inbox = None
+        self.last_good = {}
+        self.lock = threading.Lock()
+        if config_path is None:
+            return
+        try:
+            path = Path(config_path)
+            if not path.is_absolute():
+                raise ValueError()
+            config = read_fd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), MAX_CONFIG)
+            if not isinstance(config, dict) or set(config) != {'inbox', 'projects'}:
+                raise ValueError()
+            inbox = config['inbox']
+            if (not isinstance(inbox, str) or not Path(inbox).is_absolute()
+                    or Path(inbox).resolve().is_relative_to(Path.home().resolve())):
+                raise ValueError()
+            os.close(private_directory(inbox))
+            projects = config['projects']
+            if not isinstance(projects, list) or not 1 <= len(projects) <= 128:
+                raise ValueError()
+            seen, keys = set(), {}
+            for item in projects:
+                if not isinstance(item, dict) or set(item) != {'root', 'key', 'repository'}:
+                    raise ValueError()
+                root, key = item['root'], item['key']
+                if (not isinstance(root, str) or not Path(root).is_absolute() or root == '/'
+                        or not isinstance(key, str) or not PROJECT_KEY.fullmatch(key)):
+                    raise ValueError()
+                # Lexical roots: do not walk project trees or invoke git to map.
+                root = Path(os.path.normpath(root))
+                if root == Path('/') or root in seen:
+                    raise ValueError()
+                seen.add(root)
+                repo = repository(item['repository'])
+                if key in keys and keys[key] != repo:
+                    raise ValueError()
+                keys[key] = repo
+                self.projects.append((root, key, repo))
+            self.projects.sort(key=lambda item: len(item[0].parts), reverse=True)
+            self.inbox = inbox
+        except (OSError, ValueError, TypeError, RecursionError):
+            raise ValueError('Invalid connectors config: private 0600 JSON with inbox and project root/key/repository mappings required') from None
+
+    @property
+    def enabled(self):
+        return self.inbox is not None
+
+    def project_mapping(self, project):
+        if not isinstance(project, str) or not Path(project).is_absolute():
+            return None
+        path = Path(os.path.normpath(project))
+        return next(((key, repo) for root, key, repo in self.projects if path == root or root in path.parents), None)
+
+    def read(self, project):
+        mapping = self.project_mapping(project)
+        result = {'repository': mapping[1] if mapping else None, 'items': [], 'updated_at': None, 'stale': True,
+                  'status': 'unmapped' if self.enabled else 'disabled', 'truncated': False}
+        if not self.enabled or mapping is None:
+            return result
+        key, repo = mapping
+        if not self.lock.acquire(blocking=False):
+            return dict(self.last_good.get(key, result), status='unavailable', stale=True)
+        try:
+            inbox_fd = private_directory(self.inbox)
+            try:
+                project_fd = private_directory(key, dir_fd=inbox_fd)
+                try:
+                    fd = os.open('prs.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=project_fd)
+                    info = os.fstat(fd)
+                    blob = read_fd(fd, MAX_SNAPSHOT)
+                finally:
+                    os.close(project_fd)
+            finally:
+                os.close(inbox_fd)
+            parsed = validate_snapshot(blob, repo)
+            # File replacement identifies an export, even when cached source
+            # data and its collection timestamp are unchanged. Never expose
+            # host paths/inodes or freshen the producer's source timestamp.
+            identity = (key, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            parsed['snapshot_id'] = hashlib.sha256(repr(identity).encode()).hexdigest()
+            observed = stamp(parsed['updated_at'])
+            age = (datetime.now(timezone.utc) - observed).total_seconds()
+            parsed['stale'] = parsed['stale'] or not 0 <= age <= 7200
+            parsed['status'] = 'stale' if parsed['stale'] else 'ok'
+            self.last_good[key] = parsed
+            return parsed
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return dict(self.last_good.get(key, result), status='unavailable', stale=True)
+        finally:
+            self.lock.release()

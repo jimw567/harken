@@ -590,8 +590,129 @@ class JournalTests(unittest.TestCase):
             db.execute('UPDATE requests SET created_at=? WHERE request_id=?', (server.time.time() - 31, first))
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
         with self.journal.connect() as db:
-            db.execute("UPDATE requests SET state='accepted',created_at=?,source=NULL WHERE request_id=?", (server.time.time(), first))
+            db.execute("UPDATE requests SET state='accepted',created_at=?,source=NULL,observed_uuid=NULL WHERE request_id=?", (server.time.time(), first))
         self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+
+    def test_expired_identical_receipt_is_reserved_without_reviving_notification(self):
+        self.send()
+        first = self.request['request_id']
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=? WHERE request_id=?', (server.time.time() - 31, first))
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        def append(uid):
+            with self.source.open('a') as stream:
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': self.request['text']})) + '\n')
+        append('late-first')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        with self.journal.connect() as db:
+            expired = db.execute('SELECT * FROM requests WHERE request_id=?', (first,)).fetchone()
+            self.assertEqual((expired['state'], expired['observed_uuid']), ('discarded', 'late-first'))
+        append('actual-second')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'actual-second')
+        self.assertEqual(self.send()['state'], 'discarded')
+        self.assertEqual(self.dispatches, 2)
+
+    def test_expired_identical_without_baseline_reserves_one_candidate_not_all_future_receipts(self):
+        self.send()
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=?,source=NULL WHERE request_id=?',
+                       (server.time.time() - 31, self.request['request_id']))
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        self.source.write_text(''.join(json.dumps(dict(type='user', uuid=uid, message={'content': self.request['text']})) + '\n'
+                                       for uid in ('reserved-first', 'current-second')))
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'current-second')
+        with self.journal.connect() as db:
+            expired = db.execute('SELECT * FROM requests WHERE request_id=?', (self.request['request_id'],)).fetchone()
+            self.assertEqual((expired['state'], expired['observed_uuid']), ('discarded', 'reserved-first'))
+        self.assertEqual(self.dispatches, 2)
+
+    def test_expired_receipts_before_new_baseline_do_not_block_later_identical_send(self):
+        self.send()
+        self.source.write_text(json.dumps(dict(type='user', uuid='old-receipt', message={'content': self.request['text']})) + '\n')
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=?', (server.time.time() - 31,))
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', uuid='new-receipt', message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'new-receipt')
+        self.assertEqual(self.dispatches, 2)
+
+    def test_multiple_expired_identical_sends_reserve_distinct_records_across_baselines(self):
+        self.send()
+        first = self.request['request_id']
+        self.source.write_text(json.dumps(dict(type='assistant', uuid='progress', message={'content': 'Working'})) + '\n')
+        second = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(second)
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=?', (server.time.time() - 31,))
+            db.execute('UPDATE requests SET source=NULL WHERE request_id=?', (second['request_id'],))
+        third = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(third)
+        with self.source.open('a') as stream:
+            for uid in ('first-reserved', 'second-reserved'):
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', uuid='third-current', message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'third-current')
+        with self.journal.connect() as db:
+            rows = db.execute('SELECT state,observed_uuid FROM requests ORDER BY rowid').fetchall()
+            self.assertEqual([tuple(row) for row in rows], [('discarded', 'first-reserved'),
+                             ('discarded', 'second-reserved'), ('observed', 'third-current')])
+        self.assertEqual(self.dispatches, 3)
+
+    def test_expired_timeout_reserves_one_uuid_and_later_identical_send_can_confirm(self):
+        self.dispatch_fails = True
+        self.assertEqual(self.send()['state'], 'unknown')
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=?', (server.time.time() - 31,))
+        self.dispatch_fails = False
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.assertEqual(self.send(later)['state'], 'accepted')
+        self.source.write_text(json.dumps(dict(type='user', uuid='one', message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        with self.journal.connect() as db:
+            expired = db.execute('SELECT * FROM requests WHERE request_id=?', (self.request['request_id'],)).fetchone()
+            self.assertEqual((expired['state'], expired['observed_uuid'], expired['forwarded_at']), ('discarded', 'one', 0))
+            detail = expired['detail']
+        self.journal = server.SubmissionJournal(self.directory)
+        with self.source.open('a') as stream:
+            for uid in ('one', 'two'):
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.send(later)['observed_uuid'], 'two')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'two')
+        self.assertEqual(self.send()['state'], 'discarded')
+        with self.journal.connect() as db:
+            expired = db.execute('SELECT * FROM requests WHERE request_id=?', (self.request['request_id'],)).fetchone()
+            self.assertEqual((expired['state'], expired['detail'], expired['observed_uuid'], expired['forwarded_at']), ('discarded', detail, 'one', 0))
+        self.assertEqual(self.dispatches, 2)
+
+    def test_multiple_expired_timeouts_with_missing_baseline_reserve_distinct_records(self):
+        self.dispatch_fails = True
+        for index in range(2):
+            self.send(dict(self.request, request_id=str(uuid.uuid4())))
+            with self.journal.connect() as db:
+                db.execute('UPDATE requests SET created_at=?', (server.time.time() - 31,))
+                if index == 0:
+                    db.execute('UPDATE requests SET source=NULL')
+            self.source.write_text(json.dumps(dict(type='assistant', uuid='progress', message={'content': 'Working'})) + '\n')
+        self.dispatch_fails = False
+        later = dict(self.request, request_id=str(uuid.uuid4()))
+        self.send(later)
+        with self.source.open('a') as stream:
+            for uid, text in [('mismatch', 'Different text'), ('one', self.request['text']), ('one', self.request['text']), ('two', self.request['text'])]:
+                stream.write(json.dumps(dict(type='user', uuid=uid, message={'content': text})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['state'], 'accepted')
+        with self.source.open('a') as stream:
+            stream.write(json.dumps(dict(type='user', uuid='three', message={'content': self.request['text']})) + '\n')
+        self.assertEqual(self.journal.status(self.agent['id'])['observed_uuid'], 'three')
+        with self.journal.connect() as db:
+            rows = db.execute('SELECT state,observed_uuid FROM requests ORDER BY rowid').fetchall()
+            self.assertEqual([tuple(row) for row in rows], [('discarded', 'one'), ('discarded', 'two'), ('observed', 'three')])
+        self.assertEqual(self.dispatches, 3)
 
     def test_only_acknowledged_receipts_skip_mismatches(self):
         self.dispatch_fails = True

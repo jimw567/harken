@@ -1,6 +1,6 @@
 # Delivery Acknowledgment and Reconciliation
 
-Development 0.3.0 forwards ordinary prompts once directly to the same live CLI,
+Development 0.4.0 forwards ordinary prompts once directly to the same live CLI,
 including while working/running. The CLI owns when to process them. Harken's
 journal state `accepted`, displayed as **Sent to CLI**, is only Herdr transport
 acknowledgment: it is not proof of native queue insertion, transcript observation,
@@ -12,9 +12,13 @@ Observation requires exact text after the saved pre-dispatch offset. For
 acknowledged ordinary forwards (`accepted`), reconcile older requests first,
 skip transcript UUIDs already claimed by another request in the same session,
 and scan past unrelated input. This supports buffered prompts with shared or
-different baselines without reusing an earlier receipt. An older identical send
-without a receipt remains ambiguous even after its notification expires; expiry
-cannot donate that send's later transcript record to a newer request. Commands and unknown
+different baselines without reusing an earlier receipt. Expired acknowledged
+forwards can reserve delayed matching UUIDs without changing their `discarded`
+state or reviving a notification. If their baseline is unavailable, one exact
+candidate after the newer baseline is conservatively reserved per older send;
+a distinct next candidate can establish the newer receipt. Expiry alone never
+donates an older send's record. Expired unknown transport outcomes do not gain
+this acknowledged-forward reservation behavior. Commands and unknown
 transport outcomes still require the first eligible user record; they cannot
 skip interleaved input. Commands also have exact-envelope rules; see
 [Commands](commands.md).

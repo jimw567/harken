@@ -1,6 +1,6 @@
 [package]
 name = "harken"
-version = "0.3.0"
+version = "0.4.0"
 description = "Voice-first desktop client for Harken server"
 license = "MIT"
 authors = []

@@ -21,7 +21,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     const voices = [{name:'Albert',lang:'en-US'},{name:'Samantha',lang:'en-US'},{name:'Nathan (Enhanced)',lang:'en-US'},{name:'Bad News',lang:'en-US'},{name:'Ava (Premium)',lang:'en-US'}];
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.3.0',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
       if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'Voice fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
@@ -31,7 +31,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
       if (command === 'native_stt_status') throw Error('Native dictation is outside this fixture');
-      if (command === 'app_info') return {version:'0.3.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices};
@@ -73,7 +73,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     assert.deepEqual(await page.evaluate(() => window.webSpoken), []);
     // The picker lives in Voice settings.
     await page.locator('#settings-trigger').click();
-    if (!await page.locator('#dictation').evaluate(node => node.open)) await page.locator('#dictation summary').click();
+    await page.locator('#settings-tab-voice').click();
     // Choosing a voice is remembered and used by Play sample.
     await page.locator('#speech-voice').selectOption('native:Nathan (Enhanced)');
     assert.equal(await page.evaluate(() => localStorage.getItem('harken.localVoice')), 'native:Nathan (Enhanced)');
@@ -99,6 +99,13 @@ const root = path.resolve(__dirname, '../ui'), thread = 'b'.repeat(64);
     await page.waitForFunction(() => window.webSpoken.length === 2);
     assert.equal((await page.evaluate(() => window.webSpoken))[1], 'Exit failure text.');
     badExit = false;
+    await page.waitForFunction(() => !speaking);
+    for (const [kind, text] of [['draft','Draft ready'],['prompt','Ready for prompt'],['sent','Over and out'],['discard','Discarded'],['stopped','Stopped listening']]) {
+      const before = speakCalls.length;
+      assert.equal(await page.evaluate(kind => playVoiceReadyCue(() => true, kind), kind), true);
+      assert.equal(speakCalls.length, before + 1);
+      assert.deepEqual(speakCalls.at(-1), {voice:'Nathan (Enhanced)',text}, 'Command/readiness cues use the selected native local voice');
+    }
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native system voices are listed, ranked, spoken, sampled, stopped and fall back (desktop bridge)');
   } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}

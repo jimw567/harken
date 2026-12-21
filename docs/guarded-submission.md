@@ -1,13 +1,15 @@
 # Coordinated Submission and Input Guards
 
-Status: development 0.3.0, 2026-12-17. Opt-in coordinated submission does not
-provide atomic safe concurrent terminal/GUI control. Read-only remains the
-default. The strict guard described below remains a proposed backend contract,
-not a capability supplied by Harken's submission lock.
+Status: development 0.4.0, 2026-12-18. Every server starts with coordinated
+submission available and requires an explicit private durable `--state-dir`
+outside HOME and temporary cleanup. There is no read-only server mode. This does
+not provide atomic safe concurrent terminal/GUI control. The strict guard below
+remains a proposed backend contract, not a capability supplied by Harken's
+submission lock.
 
 ## Current Direct Input Path
 
-With `--enable-send --state-dir <durable-private-directory>` and client live-mode
+With the required `--state-dir <durable-private-directory>` and client live-mode
 acknowledgment, Harken authenticates input, pins and rechecks the selected
 server/pane/terminal/session identity, and journals request intent before
 forwarding once through Herdr. Ordinary prompts and screenshot file references
@@ -42,13 +44,14 @@ Substrings never count; combined or differently recorded input may stay unobserv
 Unknown acknowledgment blocks fresh sends for up to 30 seconds. Unconfirmed
 notifications expire after 30 seconds without replay; expiry releases the pending
 gate but proves neither delivery failure nor success. UUIDs/digests remain
-non-replayable after expiry and restart. Keep the private persistent journal
-intact. See [Reconciliation](reconciliation.md).
+non-replayable after expiry and restart. Keep the same owner-only (mode `0700`)
+state directory and private persistent journal intact across restarts; losing it
+loses durable duplicate protection. See [Reconciliation](reconciliation.md).
 
 There is no Harken scheduler or queue control. Existing SQLite queue/attachment
 items remain intact, paused and inert, with no automatic resend, migration, or
 deletion. GET/POST `/api/queue` return 410 Gone; native `queue_action` is removed.
-Use matching 0.3.x UI/server/native components, not the unchanged published
+Use matching 0.4.x UI/server/native components, not the unchanged published
 0.2.3 packages. See [CLI-Owned Handling](queue.md).
 
 ## Proposed Atomic Backend Contract (Not an Existing API)

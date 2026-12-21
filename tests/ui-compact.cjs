@@ -9,8 +9,8 @@ async function scenario(browser,base,native,mobile){
  page.on('pageerror',error=>errors.push(error.message));
  function read(url){
   const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
-  if(p==='/api/threads')return{send_enabled:true,busy_send_enabled:true,threads:[{id:thread,title:'Compact fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/threads')return{threads:[{id:thread,title:'Compact fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
   if(p==='/api/submission')return{submission};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
@@ -25,7 +25,7 @@ async function scenario(browser,base,native,mobile){
  }
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.3.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
    if(command==='connect')return{};
    if(command==='get_json')return read(args.path);
    assert.equal(command,'send_prompt');

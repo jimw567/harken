@@ -115,7 +115,7 @@ def gateway_available():
 def providers():
     cloud = [{'id': name, 'configured': bool(os.environ.get(key)) and os.environ.get(env, models[0]) in models, 'model': os.environ.get(env, models[0]) if os.environ.get(env, models[0]) in models else models[0], 'vocabulary': True, 'local': False, 'has_cost': True} for name, (key, env, models) in MODELS.items()]
     gateway = [{'id': GATEWAY_ID, 'name': _gateway['name'], 'configured': gateway_available(), 'model': _gateway['transcribe_model'] + ' (voice: ' + _gateway['model'] + ')', 'vocabulary': True, 'local': False, 'has_cost': True, 'handsfree': True, 'speech': True, 'voices': _gateway['voices'], 'voice': _gateway['voice']}] if _gateway else []
-    return {'providers': [{'id': 'local', 'configured': local_available(), 'model': local_model_label(), 'vocabulary': True, 'local': True, 'has_cost': False}] + cloud + gateway, 'max_audio_bytes': MAX_AUDIO, 'max_recording_seconds': 60}
+    return {'providers': [{'id': 'local', 'configured': local_available(), 'model': local_model_label(), 'vocabulary': True, 'local': True, 'has_cost': False}] + cloud + gateway, 'max_audio_bytes': MAX_AUDIO, 'max_recording_seconds': 30}
 
 
 def transcribe_local(audio, vocabulary, context):

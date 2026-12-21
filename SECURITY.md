@@ -7,8 +7,34 @@ against other processes running as the same operating-system user.
 
 - Keep the Harken server on loopback. Use SSH forwarding or an explicitly
   configured, VPN-reachable HTTPS reverse proxy with a trusted certificate.
-- Protect the printed bearer token and QR. Possession authorizes reading allowed
-  sessions and, with sending enabled, submitting work under the CLI account.
+- Protect the persistent bearer token, pairing URL, and QR. Possession authorizes
+  reading allowed sessions and coordinated control under the CLI account, including
+  prompt submission, interruption, and PR-action requests. Every server startup
+  enables these actions; there is no read-only mode or `--enable-send` switch.
+  Restarting does not revoke a leaked credential. If a token, pairing URL, or QR
+  is shared with anyone not authorized to control these sessions, stop the server
+  and restart with `--rotate-token`; all clients must pair with the new token.
+  Never rely on a routine restart for revocation. Default
+  startup prints only the base URL without credentials; `--show-token`, `--qr`,
+  and `--qr-file` are explicit credential-bearing pairing outputs.
+- Keep the required private durable host-local `--state-dir` outside HOME and
+  temporary cleanup, owned by the server account with mode `0700`. Its
+  `auth-token` is owned by the same account with mode `0600`, generated with
+  `secrets.token_urlsafe(32)` as a high-entropy random 43-character base64url token.
+  Normal startup reuses it. The first startup of this implementation creates a
+  persistent token rather than importing the old ephemeral token; pair clients
+  once after upgrading. Explicit `--rotate-token` startup invalidates the old
+  token when the new server starts; all clients need the new credential. A
+  state-directory lock prevents concurrent servers sharing it, and a failed
+  listener bind does not rotate the token.
+- Running clients retain their credential across routine server restarts and
+  can reconnect without a new token. Browser authentication remains in
+  origin-scoped tab-session `sessionStorage`, which may be lost on tab/browser
+  closure; native desktop tokens remain in process memory only. No token
+  `localStorage` or OS credential vault is added. Keeping pairing details in a
+  user-managed password manager or private QR is optional, not built-in grant
+  persistence. Persistent authentication adds no unauthenticated API and does
+  not relax Host/Origin guards or private-network HTTPS requirements.
 - The server validates Host independently and requires exact configured browser
   POST origins. Do not add permissive CORS, arbitrary forwarded-header trust,
   unauthenticated tunnels, or disabled TLS verification.
@@ -25,9 +51,10 @@ A screenshot or a lifecycle status is not proof of an empty input draft.
 
 Request IDs/digests remain durable after receipt expiry. Harken does not replay
 an uncertain request. Expiry releases the receipt gate after 30 seconds without
-proving delivery. Background queues can submit later work after expiry if the
-remaining identity/lifecycle gates pass. Disable background continuation or pause
-a queue when unattended submission is not appropriate.
+proving delivery. Legacy Harken queues remain retained but inert; no background
+queue dispatch or automatic resend occurs. A new explicit request still requires
+the remaining identity/lifecycle checks. Expired uncertain sends retain conservative
+receipt reservations, so one delayed record cannot confirm a different send.
 
 The normal CLI permission policy remains authoritative. Do not use Harken to
 bypass an approval. Hands-free command recognition is fallible and can misread

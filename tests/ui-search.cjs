@@ -6,12 +6,14 @@ const root=path.resolve(__dirname,'../ui'),a='a'.repeat(64),b='b'.repeat(64);
 async function scenario(browser,base,native,mobile){
  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1280,height:900}}),errors=[],mutations=[],requests=[];
  let incomplete=false,stale=false,delayed=false,release=null;
- const fixtures=[{id:a,title:'Alpha fixture',project:'/workspace/alpha',server:'fixture',cli:'claude',status:'idle'},{id:b,title:'Beta fixture',project:'/workspace/beta',server:'fixture',cli:'claude',status:'done'}];
+ const fixtures=[{id:a,number:1,title:'Alpha fixture',project:'/workspace/alpha',server:'fixture',cli:'claude',status:'idle'},{id:b,number:2,title:'Beta fixture',project:'/workspace/beta',server:'fixture',cli:'claude',status:'done'}];
+ let orderRevision='1'.repeat(32);
  const result={thread:b,message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;requests.push(p);
-  if(p==='/api/health')return{status:'ok',server_version:'0.3.0',protocol_version:1};
-  if(p==='/api/threads')return{threads:fixtures};
+  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/threads')return{order_revision:orderRevision,threads:fixtures};
+  if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models')return{options:[]};
   if(p==='/api/messages')return parsed.searchParams.has('revision')?{unchanged:true,revision:'a'.repeat(64)}:{revision:'a'.repeat(64),messages:[{id:'current',role:'user',text:'Current retained prompt'}]};
@@ -27,7 +29,7 @@ async function scenario(browser,base,native,mobile){
   }
   throw Error('Unexpected route '+p);
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.3.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',async route=>{
   if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}
   try{return await route.fulfill({json:await read(route.request().url())});}
@@ -44,13 +46,18 @@ async function scenario(browser,base,native,mobile){
  const initial=await page.evaluate(()=>selected);
  assert.equal(await page.locator('#conversation-search-trigger svg circle').count(),1,'Only conversation search uses a magnifier');
  assert.equal(await page.locator('#thread-switcher-trigger').count(),0,'Thread switching remains keyboard-only in the header');
- assert.deepEqual(await page.locator('.top-actions button').evaluateAll(nodes=>nodes.map(node=>node.id)),['conversation-search-trigger','settings-trigger']);
+ assert.deepEqual(await page.locator('.top-actions button:visible').evaluateAll(nodes=>nodes.map(node=>node.id)),['conversation-search-trigger','settings-trigger']);
  await page.locator('#conversation-search-trigger').click();
  assert.equal(await page.locator('#conversation-query').evaluate(node=>node===document.activeElement),true);
  await page.locator('#conversation-query').fill('keyboard focus');await page.locator('#conversation-query').press('Enter');
  await page.locator('.conversation-result').waitFor();
  assert.match(await page.locator('#conversation-search-status').textContent(),/2 authorized/);
  assert.match(await page.locator('.conversation-result strong').textContent(),/2\. Beta fixture/);
+ // A different client reorders the server list: fresh headings use its new number.
+ fixtures[0].number=2;fixtures[1].number=1;orderRevision='2'.repeat(32);
+ await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
+ await page.locator('#conversation-query').press('Enter');await page.waitForFunction(()=>!conversationSearchAbort);
+ assert.match(await page.locator('.conversation-result strong').textContent(),/1\. Beta fixture/);
  assert.equal(await page.locator('.conversation-result mark').textContent(),'keyboard focus');
  assert.equal(await page.locator('#conversation-results img').count(),0);
  assert.equal(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(await page.locator('#conversation-results').textContent()),false);

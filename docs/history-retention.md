@@ -65,7 +65,7 @@ byte/time/coverage limits and no persistent index.
 - Unsent drafts or the last-10-prompt Up/Down history.
 - Durable request IDs and pending/unknown delivery records.
 - Legacy SQLite queue/attachment items, preserved intact, paused and inert in
-  development 0.3.0; no automatic resend, migration, or deletion occurs.
+  development 0.4.0; no automatic resend, migration, or deletion occurs.
 - Uploaded screenshot files and their references. Harken no longer schedules
   prompts; native CLI buffered input is outside this display/cache policy.
 - Configured thread order, connection preferences, or authentication state.
