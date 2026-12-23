@@ -9,13 +9,13 @@ const rows=[{id:'a'.repeat(64),number:1,title:'Claude thread',cli:'claude',proje
 {id:'u'.repeat(64),number:4,title:'Unknown CLI thread',cli:'unknown',project:'/fixture/unmapped',status:'idle',server:'fixture'}];
 async function scenario(browser,base,width){
  const page=await browser.newPage({viewport:{width,height:900}}),errors=[],writes=[],projectReads=[];
- let counts={'/fixture/alpha-project':12,'/fixture/beta-project':0},shells=null;
+ let counts={'/fixture/alpha-project':12,'/fixture/beta-project':0},shells=null,updates={};
  page.on('pageerror',error=>errors.push(error.message));
  await page.route('**/api/**',route=>{
   const req=route.request(),p=new URL(req.url()).pathname;
   if(req.method()!=='GET'){writes.push(p);return route.abort();}
   if(p==='/api/project-prs')projectReads.push(p);
-  return route.fulfill({json:p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:rows.map((row,index)=>shells?{...row,...shells[index]}:row),project_prs_enabled:true,project_pr_counts:counts}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});
+  return route.fulfill({json:p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:rows.map((row,index)=>shells?{...row,...shells[index]}:row),project_prs_enabled:true,project_pr_counts:counts,project_pr_updates:updates}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});
  });
  await page.goto(base+'/#token=fixture');await page.waitForFunction(()=>threads.length===4&&!busy);
  if(width<=650)await page.locator('#sidebar-toggle').click();
@@ -28,6 +28,21 @@ async function scenario(browser,base,width){
  assert.equal(await page.locator('button.thread').last().locator('.thread-pr-count').count(),0,'Unknown count is omitted, never invented zero');
  assert.equal(await page.locator('button.thread .project-initials').first().getAttribute('title'),'/fixture/alpha-project / fixture');
  assert.equal(await page.locator('#projects').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+ const countsView=page.locator('button.thread .thread-pr-count');
+ assert.deepEqual(await countsView.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['false','false','false']);
+ const marker={repository:'forge.example/team/project',generation:'c'.repeat(32),version:2,unseen:true};
+ updates={'/fixture/alpha-project':marker};await page.evaluate(()=>refresh());
+ assert.deepEqual(await countsView.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['true','false','true'],'Both same-project threads highlight, unrelated zero stays neutral');
+ assert.equal(await countsView.first().evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)');
+ assert.notEqual(await countsView.nth(1).evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)');
+ assert.match(await countsView.first().getAttribute('aria-label'),/updates needing attention or unclassified by the producer/);
+ assert.deepEqual(await countsView.allTextContents(),['12','0','12'],'Color never changes the count');
+ assert.deepEqual(await page.locator('button.thread .thread-title').allTextContents(),rows.map(row=>row.title),'Title text remains unchanged');
+ updates={'/fixture/alpha-project':{...marker,unseen:false}};await page.evaluate(()=>refresh());
+ assert.notEqual(await countsView.first().evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)','Handled update restores normal count color');
+ updates={'/fixture/alpha-project':{...marker,generation:'invalid'}};await page.evaluate(()=>refresh());
+ assert.equal(await countsView.first().getAttribute('data-updated'),'false','Malformed metadata never invents update indication');
+ updates={};await page.evaluate(()=>refresh());
  const before=await page.locator('button.thread .thread-number').allTextContents();
  await page.locator('#cli-filter').selectOption('codex');
  assert.equal(await page.locator('button.thread').count(),1);assert.equal(await page.locator('button.thread .thread-number').textContent(),'2');

@@ -1,6 +1,6 @@
 # Remote browser access (desktop and mobile)
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken uses the same browser UI and bearer-token authentication on desktop and
 mobile. Current development 0.4.0 requires matching 0.4.x components; published
@@ -181,7 +181,11 @@ may lose it.
 
 When reconnecting through the token field, check Remember this device before
 Reconnect to save the newly verified token too. Persistence is off by default:
-opening a pairing link alone never opts you in.
+opening a pairing link alone never opts you in. A different link token must pass
+same-origin `verifyBrowserToken()` before Harken clears the previous remembered
+grant. An old/rejected link, network failure or malformed health response leaves
+that grant unchanged. A verified replacement stays tab-only until fresh opt-in;
+late verification never erases another tab's newer Remember/Forget decision.
 
 This stores a bearer credential in this origin's `localStorage`, not an encrypted
 vault. Anyone using this browser profile or able to execute same-origin scripts

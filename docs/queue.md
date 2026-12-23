@@ -1,6 +1,6 @@
 # CLI-Owned Prompt Handling
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 This describes development 0.4.0, not the published 0.2.3 packages. Harken no
 longer has a future-turn prompt scheduler or an active queue API/UI. Ordinary

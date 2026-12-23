@@ -97,6 +97,29 @@ class ConnectorTests(unittest.TestCase):
         self.blob.pop('change_tracking');self.blob['items'][0].pop('field_versions');self.publish()
         self.assertNotIn('change_tracking',self.read(),'Legacy snapshots remain unchanged without fabricated markers')
 
+    def test_attention_fields_are_explicit_producer_metadata(self):
+        for fields in ([], ['review'], ['merge'], ['my_review', 'ci'], ['review', 'my_review', 'ci'],
+                       ['review', 'my_review', 'ci', 'merge']):
+            self.blob['items'][0]['attention_fields'] = fields
+            self.publish()
+            self.assertEqual(self.read()['items'][0]['attention_fields'], fields)
+        for fields in (None, False, 'review', {}, ['title'], ['review', 'review'], [True], [[]], ['ci'] * 4):
+            bad = copy.deepcopy(self.blob)
+            bad['items'][0]['attention_fields'] = fields
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, self.blob['repository'])
+        self.blob['items'][0]['attention_fields'] = ['review']
+        self.publish()
+        last_good = self.read()
+        self.blob['items'][0]['attention_fields'] = ['typo']
+        self.publish()
+        invalid = self.read()
+        self.assertEqual(invalid['status'], 'unavailable')
+        self.assertEqual(invalid['items'], last_good['items'], 'Invalid attention cannot replace a valid alert with quiet data')
+        del self.blob['items'][0]['attention_fields']
+        self.publish()
+        self.assertNotIn('attention_fields', self.read()['items'][0])
+
     def test_snapshot_identity_changes_on_reexport_without_freshening_source(self):
         initial = self.read()
         self.assertRegex(initial['snapshot_id'], r'^[a-f0-9]{64}$')
@@ -150,6 +173,181 @@ class ConnectorTests(unittest.TestCase):
         row['review_tooltip'] = 'x' * 2000
         self.publish()
         self.assertEqual(len(self.read()['items'][0]['review_tooltip']), 2000)
+
+    def test_merge_status_is_optional_exact_and_producer_owned_without_side_effects(self):
+        self.assertNotIn('merge_status', self.read()['items'][0])
+        row = self.blob['items'][0]
+        row.update(head_sha='a' * 40, base='Display label', viewer_is_author=False)
+        source_stamp = self.blob['updated_at']
+        for head_length, base_length in ((40, 40), (64, 64), (40, 64), (64, 40)):
+            row['head_sha'] = 'a' * head_length
+            for state in ('CONFLICTING', 'CLEAN', 'BEHIND', 'UNKNOWN'):
+                for can_update in (True, False, None):
+                    row['merge_status'] = {'state':state, 'head_sha':row['head_sha'],
+                                           'base_sha':'b' * base_length, 'base_ref':'release/topic-1',
+                                           'can_update':can_update}
+                    original = copy.deepcopy(self.blob)
+                    with self.subTest(head=head_length, base=base_length, state=state, can_update=can_update), \
+                            patch.object(server.subprocess, 'run', side_effect=AssertionError('No repository operations')):
+                        result = connector.validate_snapshot(self.blob, self.blob['repository'])
+                    self.assertEqual(result['items'][0]['merge_status'], row['merge_status'])
+                    self.assertIsNot(result['items'][0]['merge_status'], row['merge_status'])
+                    self.assertEqual(self.blob, original)
+        self.publish()
+        before = self.path.read_bytes()
+        with patch.object(server.subprocess, 'run', side_effect=AssertionError('No discovery or Git')):
+            result = self.read()
+        self.assertEqual(result['items'][0]['merge_status'], row['merge_status'])
+        self.assertEqual(result['items'][0]['base'], 'Display label')
+        self.assertEqual(result['items'][0]['review'], 'pending 0/1')
+        self.assertEqual(result['updated_at'], source_stamp)
+        self.assertEqual(self.path.read_bytes(), before)
+        del row['merge_status']
+        self.publish()
+        self.assertNotIn('merge_status', self.read()['items'][0], 'Do not infer mergeability from PR labels')
+
+    def test_merge_status_rejects_malformed_metadata_and_mismatched_head(self):
+        row = self.blob['items'][0]
+        row.update(head_sha='a' * 40, merge_status={
+            'state':'CONFLICTING', 'head_sha':'a' * 40, 'base_sha':'b' * 40,
+            'base_ref':'main', 'can_update':True})
+        original = copy.deepcopy(self.blob)
+        invalid = []
+        for value in (None, True, [], '', 'CONFLICTING', 1, {}):
+            bad = copy.deepcopy(original)
+            bad['items'][0]['merge_status'] = value
+            invalid.append(bad)
+        for key in row['merge_status']:
+            bad = copy.deepcopy(original)
+            del bad['items'][0]['merge_status'][key]
+            invalid.append(bad)
+        for key, values in (
+                ('state', ('conflicting', 'OPEN', '', None, True, [], {})),
+                ('head_sha', ('b' * 40, 'A' * 40, 'a' * 39, 'a' * 41, 'a' * 64, None, True, [], {})),
+                ('base_sha', ('B' * 40, 'g' * 40, 'b' * 39, 'b' * 41, 'b' * 63, 'b' * 65,
+                              'b' * 40 + '\n', '', None, True, [], {})),
+                ('can_update', (0, 1, 'true', 'false', [], {})),
+                ('extra', ('not forwarded',))):
+            for value in values:
+                bad = copy.deepcopy(original)
+                bad['items'][0]['merge_status'][key] = value
+                invalid.append(bad)
+        for state in ('DRAFT', 'MERGED', 'CLOSED', 'UNKNOWN'):
+            bad = copy.deepcopy(original)
+            bad['items'][0]['state'] = state
+            invalid.append(bad)
+        bad = copy.deepcopy(original)
+        del bad['items'][0]['head_sha']
+        invalid.append(bad)
+        for head in ('a' * 39, 'A' * 40, 'a' * 40 + '\n', None, False, []):
+            bad = copy.deepcopy(original)
+            bad['items'][0]['head_sha'] = head
+            bad['items'][0]['merge_status']['head_sha'] = head
+            invalid.append(bad)
+        for bad in invalid:
+            with self.subTest(row=bad['items'][0]), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, bad['repository'])
+        self.assertEqual(self.blob, original)
+        self.publish()
+        valid = self.read()
+        row['merge_status']['head_sha'] = 'b' * 40
+        self.publish()
+        result = self.read()
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertTrue(result['stale'])
+        self.assertEqual(result['items'], valid['items'])
+        self.assertEqual(result['snapshot_id'], valid['snapshot_id'])
+
+    def test_merge_status_base_ref_uses_bounded_literal_safe_git_refs(self):
+        row = self.blob['items'][0]
+        row.update(head_sha='a' * 40, merge_status={
+            'state':'BEHIND', 'head_sha':'a' * 40, 'base_sha':'b' * 40,
+            'base_ref':'main', 'can_update':None})
+        for ref in ('main', 'release/2.0', 'refs/heads/main', 'topic_1+test', 'UPPER', 'a' * 200):
+            row['merge_status']['base_ref'] = ref
+            with self.subTest(ref=ref):
+                result = connector.validate_snapshot(self.blob, self.blob['repository'])
+                self.assertEqual(result['items'][0]['merge_status']['base_ref'], ref)
+        invalid = [None, True, 1, [], {}, '', 'a' * 201, '@', '-main', '/main', 'main/',
+                   'main//topic', 'main..topic', 'main@{1}', 'main.', '.main', 'main/.topic',
+                   'main.lock', 'main.lock/topic', 'main/topic.lock', 'main\\topic',
+                   *['main' + char + 'topic' for char in '~^:?*['],
+                   *['main' + chr(code) + 'topic' for code in range(33)],
+                   *['main' + chr(code) + 'topic' for code in range(127, 160)],
+                   'ma' + chr(233) + 'n']
+        for ref in invalid:
+            row['merge_status']['base_ref'] = ref
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                connector.validate_snapshot(self.blob, self.blob['repository'])
+
+    def test_merge_field_versions_are_producer_owned_and_strict(self):
+        self.blob['change_tracking'] = {'generation':'a' * 32, 'version':7}
+        self.blob['items'][0]['field_versions'] = {'merge':7}
+        result = connector.validate_snapshot(self.blob, self.blob['repository'])
+        self.assertEqual(result['items'][0]['field_versions'], {'merge':7})
+        for version in (True, None, 0, -1, 8, 7.0, '7', [], {}):
+            self.blob['items'][0]['field_versions']['merge'] = version
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                connector.validate_snapshot(self.blob, self.blob['repository'])
+
+    def test_resolution_metadata_is_strict_current_head_and_producer_owned(self):
+        row = self.blob['items'][0]
+        row.update(head_sha='a' * 40, viewer_is_author=True, review_resolution={
+            'head_sha':'a' * 40, 'review_decision':'APPROVED', 'complete':True,
+            'unresolved':4, 'outdated':3, 'can_resolve':True, 'required':True})
+        self.publish()
+        before = self.path.read_bytes()
+        result = self.read()['items'][0]
+        self.assertEqual(result['review_resolution'], row['review_resolution'])
+        self.assertEqual(result['review'], 'pending 0/1', 'Never calculate labels from resolution hints')
+        self.assertEqual(before, self.path.read_bytes())
+        for key, value in [('head_sha','b'*40), ('review_decision','approved'), ('complete',1),
+                           ('unresolved',True), ('unresolved',-1), ('unresolved',10001),
+                           ('outdated',5), ('outdated',1.5), ('can_resolve','true'),
+                           ('required',0), ('command','resolve everything')]:
+            bad = copy.deepcopy(self.blob); bad['items'][0]['review_resolution'][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                connector.validate_snapshot(bad, bad['repository'])
+        for changes in ({'complete':False}, {'unresolved':0,'outdated':0}, {'review_decision':'REVIEW_REQUIRED'}):
+            bad=copy.deepcopy(self.blob);bad['items'][0]['review_resolution'].update(changes)
+            with self.assertRaises(ValueError): connector.validate_snapshot(bad,bad['repository'])
+        for field,value in [('viewer_is_author',False),('state','MERGED'),('head_sha','b'*40)]:
+            bad=copy.deepcopy(self.blob);bad['items'][0][field]=value
+            with self.assertRaises(ValueError): connector.validate_snapshot(bad,bad['repository'])
+        for required in (True,False,None):
+            row['review_resolution'].update(required=required,can_resolve=False,complete=False)
+            self.publish()
+            self.assertIs(self.read()['items'][0]['review_resolution']['required'],required)
+        del row['review_resolution'];self.publish()
+        self.assertNotIn('review_resolution',self.read()['items'][0])
+
+    def test_resolve_action_metadata_uses_existing_receipt_contract(self):
+        action={'generation':'a'*32,'version':1,'snapshot_id':'b'*64,'number':42,'action':'resolve-comments'}
+        self.assertEqual(server.validate_pr_action(action),action)
+        for name in ('resolve','resolve_comments','resolve-comments --all','resolve-comments '):
+            with self.assertRaises(ValueError): server.validate_pr_action({**action,'action':name})
+
+    def test_resolve_conflicts_action_metadata_is_exact_and_shared_with_native(self):
+        import re
+        expected = {'review', 'rereview', 'approve', 'post', 'show-comments',
+                    'address-comments', 'commit-push', 'resolve-comments', 'resolve-conflicts'}
+        self.assertEqual(server.PR_ACTIONS, expected)
+        action = {'generation':'a' * 32, 'version':1, 'snapshot_id':'b' * 64,
+                  'number':42, 'action':'resolve-conflicts'}
+        self.assertEqual(server.validate_pr_action(action), action)
+        for name in ('resolve_conflicts', 'Resolve-conflicts', 'resolve-conflicts ',
+                     'resolve-conflicts --all', 'resolve-conflicts\n', 'merge', '', None, True, [], {}):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                server.validate_pr_action({**action, 'action':name})
+        for key in ('path', 'base_sha', 'head_sha', 'base_ref', 'command'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                server.validate_pr_action({**action, key:'not an operation grant'})
+        native = (ROOT / 'src-tauri/src/main.rs').read_text()
+        block = native[native.index('fn valid_pr_action_fields('):native.index('fn valid_prompt_pr_action(')]
+        names = re.search(r'Some\(("review".*?)\)\)', block)[1]
+        self.assertEqual(set(re.findall(r'"([a-z-]+)"', names)), expected)
+        self.assertIn('fn resolve_conflicts_uses_the_same_prompt_and_receipt_metadata_guards()', native)
+        # Source parity only; running the native Rust tests still requires Cargo.
 
     def test_awaiting_rereview_is_explicit_current_head_metadata(self):
         row = self.blob['items'][0]
@@ -384,7 +582,8 @@ class ConnectorTests(unittest.TestCase):
                 pass
             def server_close(self):
                 pass
-        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
+        no_shells = type('NoShellIndex', (), {'decorate': lambda self, agents: agents, 'close': lambda self: None})()
+        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server, 'BackgroundShellIndex', return_value=no_shells), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
             server.serve(4317, set(), discover_all=True, state_dir=self.root / 'state', connectors_config=str(self.config) if configured else None)
         return captured['handler']
 
@@ -402,7 +601,8 @@ class ConnectorTests(unittest.TestCase):
 
     def test_handler_auth_exact_query_live_scope_and_capability(self):
         handler = self.handler()
-        agent = {'id': 'a' * 64, 'session': 'fixture', 'project': '/work/example'}
+        agent = {'id': 'a' * 64, 'session': 'fixture', 'project': '/work/example',
+                 'server': 'fixture', 'pane': 'p1', 'terminal': 't1', 'cli': 'claude'}
         endpoint = '/api/project-prs?thread=' + agent['id']
         with patch.object(server, 'discover', return_value=[agent]), patch.object(server.subprocess, 'run', side_effect=AssertionError('No collector')):
             self.assertEqual(self.request(handler, endpoint, authorized=False)[0], 401)
@@ -433,12 +633,111 @@ class ConnectorTests(unittest.TestCase):
         replies=[];request.reply=lambda status,body,*args:replies.append((status,body));request.do_POST()
         return replies[0]
 
+    def test_attention_reaches_snapshot_and_sidebar_without_acknowledgment(self):
+        self.blob['change_tracking'] = {'generation': 'c' * 32, 'version': 2}
+        self.blob['items'][0].update(field_versions={'review': 2, 'ci': 2}, attention_fields=[])
+        self.publish()
+        handler = self.handler()
+        agent = {'id': 'a' * 64, 'session': 'fixture', 'project': '/work/example',
+                 'server': 'fixture', 'pane': 'p1', 'terminal': 't1', 'cli': 'claude'}
+        with patch.object(server, 'discover', return_value=[agent]), patch.object(server.subprocess, 'run', side_effect=AssertionError('No collector')):
+            data = self.request(handler, '/api/project-prs?thread=' + agent['id'])[1]
+            self.assertFalse(data['update_unseen'])
+            self.assertEqual(data['items'][0]['attention_fields'], [])
+            self.assertEqual(data['items'][0]['updated_fields'], ['review', 'ci'])
+            self.assertEqual(data['items'][0]['handled_version'], 0)
+            self.assertFalse(self.request(handler, '/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+            self.blob['change_tracking']['version'] = 3
+            self.blob['items'][0].update(field_versions={'review': 3, 'ci': 2}, attention_fields=['review'])
+            self.publish()
+            data = self.request(handler, '/api/project-prs?thread=' + agent['id'])[1]
+            self.assertTrue(data['update_unseen'])
+            self.assertEqual(data['items'][0]['attention_fields'], ['review'])
+            self.assertEqual(data['items'][0]['handled_version'], 0)
+            self.assertTrue(self.request(handler, '/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+
+    def test_resolve_conflicts_uses_authorized_matching_receipt_and_merge_unread_summary(self):
+        self.blob['change_tracking'] = {'generation':'c' * 32, 'version':2}
+        row = self.blob['items'][0]
+        row.update(head_sha='a' * 40, field_versions={'merge':2}, attention_fields=['merge'],
+                   merge_status={'state':'CONFLICTING', 'head_sha':'a' * 40, 'base_sha':'b' * 40,
+                                 'base_ref':'main', 'can_update':True})
+        self.publish()
+        handler = self.handler()
+        agent = {'id':'a' * 64, 'session':'fixture', 'project':'/work/example',
+                 'server':'fixture', 'pane':'p1', 'terminal':'t1', 'cli':'claude'}
+        request_id = '00000000-0000-4000-8000-000000000003'
+        endpoint = '/api/project-prs?thread=' + agent['id']
+        with patch.object(server, 'discover', return_value=[agent]), \
+                patch.object(server.subprocess, 'run', side_effect=AssertionError('No repository operations')):
+            first = self.request(handler, endpoint)[1]
+            self.assertEqual(first['items'][0]['merge_status'], row['merge_status'])
+            self.assertEqual(first['items'][0]['updated_fields'], ['merge'])
+            self.assertTrue(first['update_unseen'])
+            self.assertTrue(self.request(handler, '/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+            marker = {**self.blob['change_tracking'], 'snapshot_id':first['snapshot_id'],
+                      'number':42, 'action':'resolve-conflicts'}
+            prompt = {'thread':agent['id'], 'request_id':request_id,
+                      'text':'Synthetic ordinary conflict-resolution request', 'pr_action':marker}
+            acknowledgment = {'thread':agent['id'], 'request_id':request_id, **marker}
+            original = self.path.read_bytes()
+            with patch.object(server.SubmissionJournal, 'send', return_value={
+                    'thread':agent['id'], 'request_id':request_id, 'state':'accepted'}) as send:
+                self.assertEqual(self.post(handler, '/api/send', prompt, authorized=False)[0], 401)
+                self.assertEqual(self.post(handler, '/api/send', prompt,
+                                           headers={'Origin':'https://foreign.example'})[0], 403)
+                self.assertEqual(self.post(handler, '/api/send', dict(prompt, thread='f' * 64))[0], 409)
+                send.assert_not_called()
+                self.assertEqual(self.post(handler, '/api/send', prompt)[0], 200)
+                self.assertEqual(send.call_args.args[0], prompt, 'Original prompt only; no repo-operation channel')
+                before = send.call_count
+                self.assertEqual(self.post(handler, '/api/send', dict(prompt, pr_action={**marker, 'snapshot_id':'e' * 64}))[0], 409)
+                self.assertEqual(send.call_count, before)
+            self.assertEqual(self.post(handler, '/api/project-prs/action', acknowledgment)[0], 409)
+            self.assertEqual(self.post(handler, '/api/project-prs/action', acknowledgment, authorized=False)[0], 401)
+            journal = server.SubmissionJournal(self.root / 'state')
+            with journal.connect() as db:
+                db.execute('INSERT INTO requests (request_id,thread,payload,state,session_key,forwarded_at) '
+                           'VALUES (?,?,?,?,?,?)', (request_id, agent['id'], json.dumps(prompt),
+                                                  'accepted', 'fixture', server.time.time()))
+            for changes in ({'action':'resolve-comments'}, {'number':43}, {'version':1}):
+                self.assertEqual(self.post(handler, '/api/project-prs/action', {**acknowledgment, **changes})[0], 409)
+            for state, forwarded, session, thread in (
+                    ('unknown', 1, 'fixture', agent['id']), ('rejected', 1, 'fixture', agent['id']),
+                    ('accepted', 0, 'fixture', agent['id']), ('accepted', 1, 'other-session', agent['id']),
+                    ('accepted', 1, 'fixture', 'f' * 64)):
+                with journal.connect() as db:
+                    db.execute('UPDATE requests SET state=?,forwarded_at=?,session_key=?,thread=?',
+                               (state, forwarded, session, thread))
+                self.assertEqual(self.post(handler, '/api/project-prs/action', acknowledgment)[0], 409)
+            with journal.connect() as db:
+                db.execute('UPDATE requests SET state=?,forwarded_at=?,session_key=?,thread=?,created_at=?',
+                           ('accepted', server.time.time(), 'fixture', agent['id'], server.time.time()))
+            code, result = self.post(handler, '/api/project-prs/action', acknowledgment)
+            self.assertEqual(code, 200)
+            self.assertEqual(result['handled_version'], 2)
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertFalse(self.request(handler, endpoint)[1]['update_unseen'])
+            self.assertFalse(self.request(handler, '/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+            row['merge_status']['state'] = 'CLEAN'
+            self.publish()
+            self.assertFalse(self.request(handler, endpoint)[1]['update_unseen'], 'Never diff producer values')
+            self.blob['change_tracking']['version'] = 3
+            row['field_versions']['merge'] = 3
+            self.publish()
+            self.assertEqual(self.post(handler, '/api/project-prs/action', acknowledgment)[0], 409)
+            current = self.request(handler, endpoint)[1]
+            self.assertTrue(current['update_unseen'])
+            self.assertEqual(current['items'][0]['updated_fields'], ['merge'])
+            self.assertTrue(self.request(handler, '/api/threads')[1]['project_pr_updates']['/work/example']['unseen'])
+
     def test_action_ack_requires_exact_accepted_receipt_and_preserves_producer(self):
         import sqlite3
         self.blob['change_tracking']={'generation':'c'*32,'version':2}
         self.blob['items'][0]['field_versions']={'ci':2,'review':1}
         self.publish();handler=self.handler()
-        agent={'id':'a'*64,'session':'fixture','project':'/work/example'}
+        agent={'id':'a'*64,'session':'fixture','project':'/work/example',
+               'server':'fixture','pane':'p1','terminal':'t1','cli':'claude'}
         endpoint='/api/project-prs?thread='+agent['id'];ack='/api/project-prs/action'
         request_id='00000000-0000-4000-8000-000000000001'
         with patch.object(server,'discover',return_value=[agent]),patch.object(server.subprocess,'run',side_effect=AssertionError('No collector')):
@@ -483,7 +782,8 @@ class ConnectorTests(unittest.TestCase):
         self.blob['change_tracking']={'generation':'c'*32,'version':2}
         self.blob['items'][0]['field_versions']={'review':2}
         self.publish();handler=self.handler()
-        agent={'id':'a'*64,'session':'fixture','project':'/work/example'}
+        agent={'id':'a'*64,'session':'fixture','project':'/work/example',
+               'server':'fixture','pane':'p1','terminal':'t1','cli':'claude'}
         request_id='00000000-0000-4000-8000-000000000002'
         with patch.object(server,'discover',return_value=[agent]),patch.object(server.SubmissionJournal,'send',return_value={'thread':agent['id'],'request_id':request_id,'state':'accepted'}) as send:
             snapshot=self.request(handler,'/api/project-prs?thread='+agent['id'])[1]

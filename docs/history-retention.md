@@ -1,6 +1,6 @@
 # Conversation History Retention
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken is a recent working view of the existing CLI session, not a second
 transcript archive.

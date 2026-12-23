@@ -1,6 +1,6 @@
 # Composer Dictation
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 The browser and native Windows Tauri UI share composer dictation and readback
 controls, gated by actual browser/WebView APIs and user microphone permission.

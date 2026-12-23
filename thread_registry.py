@@ -223,16 +223,18 @@ class ThreadRegistry:
             except FileNotFoundError:
                 pass
 
-    def lookup(self, discover_authorized, *, reorder=None):
+    def lookup(self, discover_authorized, *, reorder=None, fresh=False):
         """Coalesce overlapping read-only listings; never cache later reads.
 
         One server owns this registry/authorization callback. Clients already
         waiting on the same discovery share its result instead of each repeating
         slow Herdr subprocesses behind the export lock. CAS writes never coalesce.
+        fresh=True also bypasses and invalidates flights for a caller performing
+        a display-metadata save inside the serialized discovery callback.
         Order saves remain serialized by the existing cross-process registry
         lock and perform their own fresh discovery and revision check.
         """
-        if reorder is not None:
+        if reorder is not None or fresh:
             try:
                 return self._lookup(discover_authorized, reorder=reorder)
             finally:

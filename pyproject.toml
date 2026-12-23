@@ -23,6 +23,7 @@ Source = "https://github.com/jimw567/harken"
 
 [project.scripts]
 harken-server = "harken_server.server:main"
+harken-statusline = "harken_server.response_status:main"
 
 [tool.setuptools]
 packages = ["harken_server"]

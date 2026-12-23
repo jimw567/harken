@@ -1,6 +1,6 @@
 # Coordinated Submission and Input Guards
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Status: development 0.4.0, 2026-12-18. Every server starts with coordinated
 submission available and requires an explicit private durable `--state-dir`

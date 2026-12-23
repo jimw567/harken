@@ -1,6 +1,6 @@
 # Quick Start
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.4.0 from the unchanged published 0.2.3 beta. Development 0.4.0 is a breaking API requiring matching 0.4.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
 

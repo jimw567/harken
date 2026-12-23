@@ -1,6 +1,6 @@
 # Supported slash commands
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Development 0.4.0 forwards ordinary text directly even while working/running,
 but every command, whitelisted skill, and model-selection action requires
@@ -22,7 +22,7 @@ Exactly `/compact` (no whitespace, arguments, or extra lines) submits directly o
 
 `/compact` receipt requires a matching argument-free local-command envelope in the original transcript; plain `/compact` text, idle status, context changes, or assistant output do not establish receipt or completion. An observed envelope means receipt only: Harken does not claim compaction succeeded. If no supported envelope is saved, delivery remains unconfirmed until the normal 30-second notification expiry releases the pending gate without replay or a success/failure claim. End-to-end compaction behavior has not been live-tested.
 
-`/rename <name>` is supported with a nonempty single-line name, at most 120 UTF-8 bytes, no leading/trailing whitespace or control characters. Bare `/rename` (interactive picker), additional lines, and other commands remain blocked. The name is passed as literal text, not shell syntax. Delivery can match the exact `/rename` command envelope and its exact arguments; the sidebar title changes only when discovered session metadata reports it. Receipt is not proof that the title changed. Existing no-retry and coordinated-control restrictions apply. Renaming does not change the thread routing identity. Live rename behavior has not been tested during implementation.
+`/rename <name>` is supported with a nonempty single-line name, at most 120 UTF-8 bytes, no leading/trailing whitespace or control characters. Bare `/rename` (interactive picker), additional lines, and other commands remain blocked. The name is passed as literal text, not shell syntax. Delivery can match the exact `/rename` command envelope and its exact arguments; the sidebar title changes only when discovered session metadata reports it. Receipt is not proof that the title changed. Existing no-retry and coordinated-control restrictions apply. Renaming does not change the thread routing identity. Live rename behavior has not been tested during implementation. With Claude Code's `terminalTitleFromRename` set to `false`, `/rename` keeps the saved session name but no longer overrides the automatic terminal title. Harken's optional Settings > Session > Thread name pin is separate display metadata: it sends no `/rename` and does not affect native session names.
 
 Blocked sends produce a timestamped warning at that point in the conversation. It stays in the thread's local history (up to 10 warnings per thread in this tab) and scrolls away as newer prompts and replies arrive; polling never pins it above the composer. Reloading preserves its timestamp and position relative to available transcript messages. Warnings saved by older clients without timestamps receive a one-time migration timestamp. Drafts and pending delivery receipts are preserved.
 

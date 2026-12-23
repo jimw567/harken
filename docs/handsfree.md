@@ -1,6 +1,6 @@
 # Hands-free browser MVP
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Open Settings > Voice and select a configured local transcription provider.
 Click Start hands-free in the composer on desktop or phones. The phone composer

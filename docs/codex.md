@@ -1,6 +1,6 @@
 # Codex Sessions
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken discovers existing Codex sessions across named Herdr servers with
 `--discover`. It never starts an agent, installs hooks, changes permissions or
@@ -54,6 +54,13 @@ user-role context, reasoning, tool output, or duplicate event mirrors. Record ID
 are preserved with a provider prefix. History keeps the latest 20 exchanges plus
 24-hour activity within a 2 MiB tail; search has its own bounded full-file budget.
 Unknown formats may omit history, never justify scanning another conversation.
+For sidebar response summaries only, an unchanged full process/conversation binding,
+rollout path and device/inode/size/mtime/ctime may reuse transcript verification
+for up to 15 seconds. Polling does not extend that deadline. Binding or observed
+file-stat changes, removal, lost structured support, read/verification errors and
+clock rollback discard the cached verification. Discovery still verifies the live
+binding on every discovery; message reads and sends perform their own uncached
+verification. This display cache never authorizes input or proves completion.
 Compaction retains the native display history without rendering replacement model
 context. Unsupported rollback/history-replacement records refuse structured
 reads/search rather than displaying an invented active history.

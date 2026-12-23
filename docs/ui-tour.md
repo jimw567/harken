@@ -1,6 +1,6 @@
 # Harken UI Tour
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 This guide describes development 0.4.0; the images remain existing Harken 0.2.3-era
 browser captures and have not been regenerated. Old queue controls, More menu contents,
@@ -25,6 +25,24 @@ This is a best-effort Claude CLI footer hint, separate from the unread-response
 dot, and never changes input, voice, or music readiness. Hover/accessibility text
 explains the number. Codex background-shell counts are not currently available.
 
+Completed Claude answers can have one small, muted status line below the text,
+without a box: actual input-context token count, native context percentage, and
+estimated cumulative session cost. Model name and cache warm/cold state are not
+shown; missing fields are omitted and metadata with no displayed fields creates no line.
+Status is excluded from readback. Complete saved response usage supplies the
+input count (uncached plus cache reads/writes, excluding output); other metrics
+need the optional public native status-line adapter, with exact response matching
+and immutable snapshots. No private skill is required and no
+existing terminal status line is replaced automatically. See [Response Status](response-status.md).
+
+Code blocks have **Expand** beside Copy. Verified producer-supplied file/line
+references open commit-pinned source with highlighting, line numbers, Go to line,
+and Copy. The temporary viewer takes the PR panel's space on desktop and fills
+the screen on phones. Back restores the conversation or PR panel, keeping the
+draft and conversation position. Full supplied files are navigable; partial
+ranges are labeled explicitly. Unverified references remain plain text. See
+[Code and File Viewer](code-viewer.md) for the optional producer handoff.
+
 ![Synthetic desktop conversation with flat numbered threads](images/desktop-conversation.png)
 
 The same live CLI session remains in control. Harken does not start a replacement
@@ -46,7 +64,7 @@ organization is T3-inspired; pixel-exact T3 parity has not been verified.
 | General | Send shortcut and Copy on select |
 | Appearance | Conversation width, font, and font size |
 | Voice | Provider, vocabulary, consent, transcription results/comparison, auto-read, and readback Stop |
-| Session | Secondary Stop agent and personal skill policy |
+| Session | Auto/pinned thread name, secondary Stop agent, and personal skill policy |
 | Connection | Browser token replacement; desktop SSH connection guidance |
 | Data connectors | Snapshot configuration status and handoff help only |
 | Shortcuts | Keyboard shortcut reference |
@@ -95,6 +113,30 @@ unconfirmed accepted input; exact argument-free `/compact` submits directly
 without an additional Harken confirmation. Legacy SQLite queue/attachment items
 stay intact, paused and inert with no automatic resend, migration, or deletion. See [CLI-owned handling](queue.md).
 
+## Automatic and Pinned Thread Names
+
+Threads default to **Auto**, following the current native terminal title delivered
+by Herdr. Harken does not generate titles or make additional model calls. Native
+CLI title updates follow that CLI's own timing; Harken shows them on its normal
+thread refresh. When no live Claude title is available, saved session metadata
+is a fallback, not a promise of a continuously updating topic. Codex titles follow
+its available native title; Harken does not add a separate title generator.
+
+To keep Claude Code's automatic topic title even after using `/rename` or
+`--name`, set `"terminalTitleFromRename": false` in your Claude Code settings.
+This supported setting leaves saved names available to `/resume` and the native
+session picker. Harken never edits those settings or removes existing names.
+See the [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#terminaltitlefromrename).
+
+For a fixed Harken label, open **Settings > Session > Thread name**, choose
+**Pinned**, enter up to 120 UTF-8 bytes of printable text, and select **Save name**.
+Choose **Auto** and save to follow the native title again. Preferences are shared
+through the same server's private state directory and survive Harken restarts;
+they do not rename native sessions, send prompts, clear unread state, or change
+thread IDs, numbers, order, history, drafts, or routing. A changed session binding
+(including an adopted `/clear`) discards the old pin. Concurrent edits require
+**Reload name**, not an automatic retry. Older servers omit these controls.
+
 ## Find a Thread by Number or Name
 
 Press Ctrl/Cmd+Shift+K, then type a thread number or
@@ -113,7 +155,11 @@ The phone layout keeps the CLI/model picker, microphone, hands-free, and Send/St
 beside the draft. The `+` More button opens image selection and links to Session,
 Voice, and general Settings. Session holds Stop agent and skill policy; Voice
 holds provider/readback configuration. Tap Threads to open the numbered
-navigation drawer.
+navigation drawer. On iPhone, an accepted PR-panel action closes the panel and
+returns to the conversation without focusing the keyboard. Canceled, rejected,
+or unconfirmed actions leave it open. Forwarding a prompt does not mean the PR
+action has completed. Desktop and other browser layouts keep their existing panel
+behavior.
 
 ![Synthetic phone-width browser conversation](images/mobile-conversation.png)
 

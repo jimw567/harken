@@ -1,6 +1,6 @@
 # Version Compatibility
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 This checkout is development **0.4.0**, a breaking API change. The desktop/native
 client, bundled web UI, and server must all be from the **0.4.x** release line

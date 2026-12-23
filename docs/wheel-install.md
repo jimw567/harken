@@ -1,6 +1,6 @@
 # Install the server wheel
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Distribution name and command: `harken-server`. Wheel filenames use underscores
 because the Python wheel standard normalizes distribution names.

@@ -1,6 +1,6 @@
 # Prototype integration findings
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Date: 2026-12-14. Initial read-only investigation, not a completed feasibility certification.
 

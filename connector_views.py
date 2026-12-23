@@ -4,7 +4,10 @@ Store(journal).decorate(snapshot) returns snapshot/item copies with ack_policy
 'action', update_unseen, the legacy seen_version baseline, and per-item
 handled_version/updated_fields. Display reads never store acknowledgment state.
 Only producer versions are compared; PR values, timestamps and export identities
-never establish a baseline. Snapshots without tracking remain unmarked.
+never establish a baseline. Optional producer attention_fields filters the shared
+update_unseen summary, not raw updated_fields or handled watermarks. An explicit
+empty list means waiting/no viewer task; missing metadata keeps legacy behavior.
+Snapshots without tracking remain unmarked.
 
 acknowledge_action(snapshot, generation, version, snapshot_id, number) requires
 the exact fresh, complete current snapshot re-read by the caller. The caller owns
@@ -27,7 +30,7 @@ import sqlite3
 MAX_VERSION = 9007199254740991
 MAX_NUMBER = 9999999999
 FIELDS = ('number', 'title', 'author', 'base', 'state', 'review', 'my_review',
-          'ci', 'created', 'updated', 'p0')
+          'ci', 'merge', 'created', 'updated', 'p0')
 _GENERATION = re.compile(r'[0-9a-f]{32}')
 _SNAPSHOT_ID = re.compile(r'[0-9a-f]{64}')
 _REPOSITORY = re.compile(r'[a-z0-9.-]+/[a-z0-9_.-]+/[a-z0-9_.-]+')
@@ -104,6 +107,13 @@ def _prepare(snapshot):
             for version in versions.values():
                 _version(version, tracking[2])
             row['field_versions'] = dict(versions)
+        if 'attention_fields' in item:
+            fields = item['attention_fields']
+            if (not isinstance(fields, list) or len(fields) > 4
+                    or any(not isinstance(field, str) or field not in ('review', 'my_review', 'ci', 'merge') for field in fields)
+                    or len(set(fields)) != len(fields)):
+                raise ValueError('Invalid producer attention fields')
+            row['attention_fields'] = list(fields)
         items.append(row)
     result['items'] = items
     return result, tracking
@@ -117,7 +127,13 @@ def _present(snapshot, top, baseline, actions):
         item.update(handled_version=handled,
                     updated_fields=[field for field in FIELDS
                                     if versions is not None and versions.get(field, 0) > handled])
-        current = max(versions.values(), default=0) if versions is not None else top
+        attention = item.get('attention_fields')
+        if attention is None:  # Unknown/legacy policy preserves existing alerts.
+            current = max(versions.values(), default=0) if versions is not None else top
+        elif versions is None:
+            current = top if attention else 0
+        else:
+            current = max((versions.get(field, 0) for field in attention), default=0)
         if current > handled:
             snapshot['update_unseen'] = True
     return snapshot

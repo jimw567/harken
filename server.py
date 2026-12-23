@@ -52,6 +52,15 @@ _activity_spec.loader.exec_module(thread_activity)
 _views_spec = importlib.util.spec_from_file_location('harken_connector_views', ROOT / 'connector_views.py')
 connector_views = importlib.util.module_from_spec(_views_spec)
 _views_spec.loader.exec_module(connector_views)
+_names_spec = importlib.util.spec_from_file_location('harken_thread_names', ROOT / 'thread_names.py')
+thread_names = importlib.util.module_from_spec(_names_spec)
+_names_spec.loader.exec_module(thread_names)
+_status_spec = importlib.util.spec_from_file_location('harken_response_status', ROOT / 'response_status.py')
+response_status = importlib.util.module_from_spec(_status_spec)
+_status_spec.loader.exec_module(response_status)
+_code_spec = importlib.util.spec_from_file_location('harken_code_viewer', ROOT / 'code_viewer.py')
+code_viewer = importlib.util.module_from_spec(_code_spec)
+_code_spec.loader.exec_module(code_viewer)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -525,8 +534,19 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             continue
         if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>',
                                                         '<local-command-stdout>', '<local-command-caveat>')):
-            messages.append({'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
-                             'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None})
+            visible = {'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
+                       'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None}
+            # Final saved prose, not a tool/intermediate update or idle heuristic.
+            # Native status snapshots may enrich only this explicitly final row.
+            native = row.get('message')
+            if (row['type'] == 'assistant' and isinstance(native, dict)
+                    and native.get('stop_reason') == 'end_turn'
+                    and isinstance(content, list)
+                    and not any(isinstance(block, dict) and block.get('type') == 'tool_use' for block in content)):
+                fields = response_status.public_fields({'model': native.get('model'),
+                    'context_input_tokens': response_status.input_context_tokens(native.get('usage'))})
+                visible['response_status'] = fields
+            messages.append(visible)
     if limit is not None:
         selected = messages[-limit:]
         pruned = len(messages) > limit
@@ -694,21 +714,48 @@ class BackgroundShellIndex:
 
 
 class ResponseIndex:
-    """Bounded per-binding transcript fingerprints; never terminal activity/mtime alone."""
+    """Bounded response summaries, never operational authorization.
+
+    Unchanged Codex binding/file metadata reuse verification for at most 15
+    seconds, without renewal on cache hits. Messages, sends and discovery still
+    perform their own full live verification.
+    """
+    CODEX_VERIFY_SECONDS = 15
+
     def __init__(self):
         self.lock = threading.Lock()
         self.cache = {}
+        self.codex_paths = {}
 
     def scan(self, agents, *, include_times=False):
         result, timestamps, budget = {}, {}, 32 * 1024 * 1024
         with self.lock:
             for agent in agents:
                 if agent.get('cli') == 'codex' and not agent.get('capabilities', {}).get('structured_messages'):
+                    self.codex_paths.pop(agent['id'], None)
+                    self.cache.pop(agent['id'], None)
                     continue  # A terminal preview cannot prove a response exists.
                 try:
-                    path = transcript(agent)
-                    before = path.stat()
-                    stamp = (agent['session'], str(path), before.st_dev, before.st_ino,
+                    binding = tuple(agent.get(key) for key in ('id', 'cli', 'server', 'pane', 'terminal',
+                                                              'session', 'project', 'conversation', 'codex_home'))
+                    verified = self.codex_paths.get(agent['id']) if agent.get('cli') == 'codex' else None
+                    now = time.monotonic()
+                    if (verified and verified[0] == binding and 0 <= now - verified[1] < self.CODEX_VERIFY_SECONDS):
+                        path = verified[2]
+                        before = path.stat()
+                        current = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        if current != verified[3]:
+                            verified = None
+                    else:
+                        verified = None
+                    if verified is None:
+                        self.codex_paths.pop(agent['id'], None)
+                        path = transcript(agent)
+                        before = path.stat()
+                        if agent.get('cli') == 'codex':
+                            identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                            self.codex_paths[agent['id']] = (binding, now, path, identity)
+                    stamp = (binding, str(path), before.st_dev, before.st_ino,
                              before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                     cached = self.cache.get(agent['id'])
                     if cached and cached[0] == stamp:
@@ -723,6 +770,8 @@ class ResponseIndex:
                     after = path.stat()
                     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                             after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        self.codex_paths.pop(agent['id'], None)
+                        self.cache.pop(agent['id'], None)
                         continue
                     fingerprint = response_fingerprint(data)
                     timestamp = response_timestamp(data)
@@ -730,9 +779,12 @@ class ResponseIndex:
                     result[agent['id']] = fingerprint
                     timestamps[agent['id']] = timestamp
                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                    self.codex_paths.pop(agent['id'], None)
+                    self.cache.pop(agent['id'], None)
                     continue  # Unknown evidence never clears/rearms read state.
             live = {agent['id'] for agent in agents}
             self.cache = {key: value for key, value in self.cache.items() if key in live}
+            self.codex_paths = {key: value for key, value in self.codex_paths.items() if key in live}
         return (result, timestamps) if include_times else result
 
 
@@ -1072,7 +1124,7 @@ class ConversationSearch:
         return result
 
 
-PR_ACTIONS = frozenset(('review', 'rereview', 'approve', 'post', 'show-comments', 'address-comments', 'commit-push'))
+PR_ACTIONS = frozenset(('review', 'rereview', 'approve', 'post', 'show-comments', 'address-comments', 'commit-push', 'resolve-comments', 'resolve-conflicts'))
 
 
 def validate_pr_action(value):
@@ -1782,11 +1834,14 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         except ImportError as exc:
             raise ValueError('--qr requires the optional harken-server[qr] extra') from exc
     project_prs = connectors.ProjectPRs(connectors_config)
+    code_sources = code_viewer.Store(project_prs)
     journal = SubmissionJournal(state_dir)
     music = music_library.Store(journal)
     music_upload_slot = threading.BoundedSemaphore(1)
     registry = thread_registry.ThreadRegistry(state_dir)
     activity = thread_activity.Store(journal)
+    names = thread_names.Store(journal)
+    response_statuses = response_status.Store(state_dir)
     project_views = connector_views.Store(journal)
     response_index = ResponseIndex()
     background_shells = BackgroundShellIndex()
@@ -1799,21 +1854,28 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
                 for sid in allowed)))), complete=getattr(discovered, 'complete', True))
 
-    def ordered_threads(reorder=None):
+    def ordered_threads(reorder=None, rename=None):
         # Bind /clear and authorize before assigning/exporting. Discovery runs
         # under the registry's cross-process lock. Never route CLI work by number.
         def discover_ordered():
             agents = live_agents()
             current = [a for a in agents
                 if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')]
+            named = names.decorate(current)
+            if rename is not None:
+                agent = next((a for a in current if a['id'] == rename['thread']), None)
+                if agent is None:
+                    raise LookupError('Session ended, changed, or not allowed')
+                fields = names.save(agent, rename['mode'], rename['title'], rename['revision'])
+                next(a for a in named if a['id'] == agent['id']).update(fields)
             responses, response_times = response_index.scan(current, include_times=True)
-            decorated = activity.observe(current, responses, response_times)
+            decorated = activity.observe(named, responses, response_times)
             hints = background_shells.decorate(decorated)
             return thread_registry.Discovery(hints, complete=getattr(agents, 'complete', True))
-        result = registry.lookup(discover_ordered, reorder=reorder)
+        result = registry.lookup(discover_ordered, reorder=reorder, fresh=rename is not None)
         pr_counts, pr_updates = project_prs.summaries((a.get('project') for a in result['threads']), project_views)
         return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
-                'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'order_revision': result['order_revision'],
+                'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'thread_names_enabled': True, 'order_revision': result['order_revision'],
                 'project_pr_counts': pr_counts, 'project_pr_updates': pr_updates,
                 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home', 'response_token')} for a in result['threads']]}
 
@@ -1945,6 +2007,30 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(400, {'error': 'Exact thread and producer view version required'})
                 except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
                     return self.reply(503, {'error': 'Project view acknowledgment unavailable; nothing retried'})
+            if self.path == '/api/thread-name':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if (len(self.headers.get_all('Content-Length', [])) != 1
+                            or not 0 < length <= thread_names.MAX_BODY or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'):
+                        self.close_connection = True
+                        return self.reply(400, {'error': 'Bounded thread name JSON required'})
+                    self.connection.settimeout(10)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError('Incomplete thread name request')
+                    payload = thread_names.parse_payload(raw)
+                    # Fresh discovery, shared display CAS and map export are serialized
+                    # with listing/order exports. Never send /rename or agent input.
+                    return self.reply(200, ordered_threads(rename=payload))
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Exact live thread, mode, bounded title and revision required'})
+                except LookupError:
+                    return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                except thread_names.TitleConflict:
+                    return self.reply(409, {'error': 'Thread name changed; refresh before saving again'})
+                except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
+                    return self.reply(503, {'error': 'Thread name save unconfirmed; refresh before trying again; nothing retried'})
             if self.path == '/api/thread-activity':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -2165,6 +2251,25 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                             return self.reply(200, result)
                         except SearchError as exc:
                             return self.reply(exc.status, {'error': exc.detail})
+                    if parsed.path == '/api/code':
+                        try:
+                            query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+                            if (parsed.fragment or set(query) != {'thread', 'source'}
+                                    or any(len(values) != 1 or not re.fullmatch(r'[a-f0-9]{64}', values[0])
+                                           for values in query.values())):
+                                raise ValueError()
+                        except ValueError:
+                            return self.reply(400, {'error': 'Exact thread and source IDs required'})
+                        agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
+                        if not agent or code_viewer.binding(agent) is None:
+                            return self.reply(404, {'error': 'Code source unavailable'})
+                        snapshot = code_sources.snapshot(agent)
+                        result = code_sources.read_source(snapshot, query['source'][0])
+                        if (result is None or not code_sources.is_current(snapshot)
+                                or not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                           for a in live_agents())):
+                            return self.reply(404, {'error': 'Code source unavailable'})
+                        return self.reply(200, result)
                     if parsed.path == '/api/project-prs':
                         try:
                             query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
@@ -2175,10 +2280,15 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        code_snapshot = code_sources.snapshot(agent)
                         result = project_views.decorate(project_prs.read(agent.get('project')))
-                        # Do not return project data after the selected identity
-                        # vanished or changed while a snapshot was read.
-                        if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
+                        result = code_sources.decorate_prs(code_snapshot, result)
+                        if not code_sources.is_current(code_snapshot):
+                            for row in result.get('items', []):
+                                row.pop('code_sources', None)
+                        # Project data remains bound to the complete live terminal identity.
+                        if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                   and code_viewer.binding(a) is not None for a in live_agents()):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                         return self.reply(200, result)
                     if parsed.path == '/api/models':
@@ -2250,14 +2360,32 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         if len(paths) != 1:
                             return self.reply(409, {'error': 'Transcript ambiguous'})
                         info = paths[0].stat()
+                        status_revision, status_mapping = response_statuses.snapshot(agent, paths[0])
+                        code_snapshot = code_sources.snapshot(agent)
                         stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size,
-                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60))
+                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60), status_revision,
+                                 code_snapshot.revision)
                         revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
                         if query.get('revision') == [revision]:
-                            return self.reply(200, {'unchanged': True, 'revision': revision})
+                            code_current = code_sources.snapshot(agent).revision == code_snapshot.revision
+                            if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                       and code_viewer.binding(a) is not None for a in live_agents()):
+                                return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                            if code_current:
+                                return self.reply(200, {'unchanged': True, 'revision': revision})
                         result = recent(paths[0])
+                        result = response_statuses.decorate(agent, paths[0], result, status_mapping)
+                        result['messages'] = code_sources.decorate_messages(code_snapshot, result.get('messages', []))
                         after = paths[0].stat()
-                        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        code_current = code_sources.snapshot(agent).revision == code_snapshot.revision
+                        if not code_current:
+                            for message in result['messages']:
+                                message.pop('code_references', None)
+                        if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                   and code_viewer.binding(a) is not None for a in live_agents()):
+                            return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        if (code_current and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                                == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                             result['revision'] = revision
                         result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                         return self.reply(200, result)
@@ -2268,6 +2396,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                      '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
                      '/favicon.png': ('favicon.png', 'image/png'),
                      '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+                     '/code-viewer.js': ('code-viewer.js', 'text/javascript; charset=utf-8'),
+                     '/vendor/highlight.min.js': ('vendor/highlight.min.js', 'text/javascript; charset=utf-8'),
                      '/vendor/marked.js': ('vendor/marked.js', 'text/javascript; charset=utf-8'),
                      '/vendor/purify.js': ('vendor/purify.js', 'text/javascript; charset=utf-8'),
                      '/style.css': ('style.css', 'text/css; charset=utf-8')}

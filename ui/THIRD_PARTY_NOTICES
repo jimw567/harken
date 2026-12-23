@@ -1,3 +1,11 @@
+highlight.js
+============
+Version: 11.11.1 (common browser build)
+Source: https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js
+SHA256: c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381
+License: BSD-3-Clause, reproduced in ui/vendor/highlight-LICENSE.
+Bundled locally for read-only syntax presentation. No CDN is contacted at runtime.
+
 T3 Code adaptation
 ==================
 Source: https://github.com/pingdotgg/t3code

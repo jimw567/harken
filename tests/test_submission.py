@@ -63,6 +63,37 @@ class JournalTests(unittest.TestCase):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 self.send(dict(self.request,request_id=str(uuid.uuid4()),pr_action=bad))
 
+    def test_resolve_comments_action_receipt_is_durable_and_not_replayed(self):
+        action={'generation':'c'*32,'version':2,'snapshot_id':'d'*64,'number':42,'action':'resolve-comments'}
+        payload=dict(self.request,pr_action=action)
+        self.assertEqual(self.send(payload)['state'],'accepted')
+        self.assertEqual(self.send(payload)['state'],'accepted')
+        self.assertEqual(self.dispatches,1)
+        with self.journal.connect() as db:
+            saved=db.execute('SELECT payload FROM requests WHERE request_id=?',(payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload'])['pr_action'],action)
+        with self.assertRaises(ValueError): self.send(dict(payload,pr_action={**action,'action':'review'}))
+        self.assertEqual(self.dispatches,1)
+
+    def test_resolve_conflicts_forwards_only_original_prompt_with_durable_receipt(self):
+        action = {'generation':'c' * 32, 'version':2, 'snapshot_id':'d' * 64,
+                  'number':42, 'action':'resolve-conflicts'}
+        payload = dict(self.request, pr_action=action)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        with self.journal.connect() as db:
+            saved = db.execute('SELECT payload,forwarded_at FROM requests WHERE request_id=?',
+                               (payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload']), payload)
+        self.assertGreater(saved['forwarded_at'], 0)
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, pr_action={**action, 'action':'resolve-comments'}))
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, request_id=str(uuid.uuid4()), attachment_ids=[]))
+        self.assertEqual(self.dispatches, 1, 'No replay, rewrite, or direct repository operation')
+
     def test_interrupt_sends_only_one_escape_without_native_queue_claim(self):
         self.agent['status'] = self.current['agent_status'] = 'working'
         payload = dict(thread=self.agent['id'], request_id=str(uuid.uuid4()))

@@ -1,6 +1,6 @@
 # Harken
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 A super lightweight, voice-first orchestrator for AI coding agents.
 
@@ -17,6 +17,12 @@ A super lightweight, voice-first orchestrator for AI coding agents.
   directory provides token-free local lookup, not permission to send.
 - **Direct CLI input:** send ordinary prompts while the agent is busy; the native
   CLI owns when to process them, not a Harken scheduler.
+- **Response status:** a small, plain-text line below completed Claude answers
+  shows optional frozen context and native session-cost
+  snapshots, with no private skill dependency. See [setup and limits](docs/response-status.md).
+- **Read-only code viewer:** expand response snippets or open producer-supplied,
+  commit-pinned files at a referenced line, with syntax highlighting and full-file
+  navigation. See [setup and limits](docs/code-viewer.md).
 - **Build wherever you are:** use a browser or Windows desktop app, with a compact,
   phone-friendly web interface for building on the go.
 

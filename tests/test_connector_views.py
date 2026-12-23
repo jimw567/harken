@@ -20,7 +20,7 @@ REPO = 'forge.example/example/project'
 GENERATION = '0123456789abcdef' * 2
 SNAPSHOT_ID = '0123456789abcdef' * 4
 FIELDS = ('number', 'title', 'author', 'base', 'state', 'review', 'my_review',
-          'ci', 'created', 'updated', 'p0')
+          'ci', 'merge', 'created', 'updated', 'p0')
 
 
 class Journal:
@@ -102,6 +102,108 @@ class ConnectorViewTests(unittest.TestCase):
             self.assertEqual(self.store.decorate(value), result)
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.rows('connector_views'), [])
+
+    def test_waiting_attention_filters_alerts_without_acknowledging_history(self):
+        value = snapshot()
+        item = value['items'][0]
+        item['attention_fields'] = []
+        original = copy.deepcopy(value)
+        for store in (self.store, self.other_store()):
+            result = store.decorate(value)
+            self.assertFalse(result['update_unseen'])
+            self.assertEqual(result['items'][0]['updated_fields'], ['number', 'title', 'ci'])
+            self.assertEqual(result['items'][0]['handled_version'], 0)
+            result['items'][0]['attention_fields'].append('review')
+        self.assertEqual(value, original)
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.rows('connector_views'), [])
+        item['attention_fields'] = ['review']
+        item['field_versions']['review'] = 3
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        self.assertFalse(self.acknowledge(value)['update_unseen'])
+        value['change_tracking']['version'] = 4
+        item['attention_fields'] = []
+        item['field_versions']['review'] = 4
+        self.assertFalse(self.store.decorate(value)['update_unseen'])
+        self.assertEqual(self.rows()[0]['handled_version'], 3)
+        value['change_tracking']['version'] = 5
+        item['attention_fields'] = ['review']
+        item['field_versions']['review'] = 5
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        self.assertEqual(self.rows()[0]['handled_version'], 3)
+
+    def test_attention_applies_only_to_unhandled_selected_fields_and_shared_summary(self):
+        value = snapshot()
+        value['items'][0]['attention_fields'] = ['my_review']
+        self.assertFalse(self.store.decorate(value)['update_unseen'])
+        value['items'][0]['attention_fields'] = ['ci']
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        other = copy.deepcopy(value['items'][0])
+        other.update(number=43, attention_fields=[])
+        value['items'].append(other)
+        self.assertFalse(self.acknowledge(value)['update_unseen'])
+        del other['attention_fields']
+        self.assertTrue(self.store.decorate(value)['update_unseen'], 'Unknown producer keeps legacy behavior')
+        self.assertEqual(self.store.decorate(value)['items'][1]['handled_version'], 0)
+
+    def test_attention_without_field_versions_is_conservative_and_invalid_data_rejects(self):
+        value = snapshot()
+        item = value['items'][0]
+        del item['field_versions']
+        item['attention_fields'] = ['review']
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        item['attention_fields'] = []
+        self.assertFalse(self.store.decorate(value)['update_unseen'])
+        for fields in (None, True, {}, 'ci', ['title'], ['ci', 'ci'], [False], [[]], ['ci'] * 4):
+            item['attention_fields'] = fields
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.store.decorate(value)
+
+    def test_merge_attention_and_versions_use_shared_per_pr_action_watermarks(self):
+        value = snapshot()
+        item = value['items'][0]
+        item.update(field_versions={'merge':3}, attention_fields=['merge'])
+        original = copy.deepcopy(value)
+        for store in (self.store, self.other_store()):
+            result = store.decorate(value)
+            self.assertTrue(result['update_unseen'])
+            self.assertEqual(result['items'][0]['updated_fields'], ['merge'])
+            self.assertEqual(result['items'][0]['handled_version'], 0)
+        self.assertEqual(self.rows(), [])
+        self.assertFalse(self.acknowledge(value)['update_unseen'])
+        self.assertFalse(self.other_store().decorate(value)['update_unseen'])
+        self.assertEqual(value, original)
+        # A metadata/value change without a producer version is not a new update.
+        item['merge_status'] = {'state':'CONFLICTING'}
+        self.assertFalse(self.store.decorate(value)['update_unseen'])
+        value['change_tracking']['version'] = 4
+        item['field_versions']['merge'] = 4
+        self.assertTrue(self.other_store().decorate(value)['update_unseen'])
+        self.assertEqual(self.rows()[0]['handled_version'], 3)
+        item['attention_fields'] = []
+        result = self.store.decorate(value)
+        self.assertFalse(result['update_unseen'])
+        self.assertEqual(result['items'][0]['updated_fields'], ['merge'])
+        item['attention_fields'] = ['review', 'my_review', 'ci', 'merge']
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        result = self.acknowledge(value)
+        self.assertFalse(result['update_unseen'])
+        self.assertEqual(result['items'][0]['updated_fields'], [])
+        self.assertEqual(self.rows()[0]['handled_version'], 4)
+
+    def test_merge_versions_without_attention_keep_legacy_policy(self):
+        value = snapshot()
+        item = value['items'][0]
+        item['field_versions'] = {'merge':3}
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        self.assertFalse(self.acknowledge(value)['update_unseen'])
+        value['change_tracking']['version'] = 4
+        item['field_versions']['merge'] = 4
+        self.assertTrue(self.store.decorate(value)['update_unseen'])
+        for version in (True, None, 0, -1, 5, 4.0, '4', [], {}):
+            item['field_versions']['merge'] = version
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.store.decorate(value)
 
     def test_exact_action_and_item_copies_never_mutate_producer(self):
         value = snapshot()
@@ -228,13 +330,13 @@ class ConnectorViewTests(unittest.TestCase):
     def test_only_fields_newer_than_each_pr_handled_watermark_are_marked(self):
         self.acknowledge()
         value = snapshot(8)
-        value['items'][0]['field_versions'] = dict(zip(FIELDS, [1, 2, 3, 4, 5, 3, 7, 8, 1, 4, 8]))
+        value['items'][0]['field_versions'] = dict(zip(FIELDS, [1, 2, 3, 4, 5, 3, 7, 8, 6, 1, 4, 8]))
         value['items'].append({'number': 43, 'field_versions': {'ci': 3, 'p0': 8}})
         value['items'].append({'number': 44, 'field_versions': {}})
         value['items'].append({'number': 45})
         result = self.store.decorate(value)
         self.assertEqual(result['items'][0]['updated_fields'],
-                         ['base', 'state', 'my_review', 'ci', 'updated', 'p0'])
+                         ['base', 'state', 'my_review', 'ci', 'merge', 'updated', 'p0'])
         self.assertEqual(result['items'][1]['updated_fields'], ['ci', 'p0'])
         self.assertEqual(result['items'][2]['updated_fields'], [])
         self.assertEqual(result['items'][3]['updated_fields'], [])

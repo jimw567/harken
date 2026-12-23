@@ -357,6 +357,25 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(current, saved)
         self.assertEqual([row['id'] for row in current['threads']], desired)
 
+    def test_metadata_save_is_fresh_and_invalidates_old_read_flight_without_reordering(self):
+        from concurrent.futures import Future
+        old = self.registry.lookup(lambda: [agent(1), agent(2)])
+        obsolete = Future()
+        obsolete.set_result(old)
+        self.registry._read_flight = obsolete
+        self.registry._read_flight_generation = self.registry._write_generation
+        calls = []
+        def discover():
+            calls.append(True)
+            return [agent(1, title='Pinned display name'), agent(2)]
+        saved = self.registry.lookup(discover, fresh=True)
+        self.assertEqual(len(calls), 1, 'Metadata saves must perform their own discovery')
+        self.assertEqual(saved['order_revision'], old['order_revision'])
+        current = self.registry.lookup(discover)
+        self.assertEqual(current, saved)
+        self.assertEqual(len(calls), 2, 'Post-save GET cannot join a pre-save flight')
+        self.assertEqual(current['threads'][0]['title'], 'Pinned display name')
+
     def test_coalesced_discovery_failure_does_not_poison_next_listing(self):
         with self.assertRaises(RegistryError):
             self.registry.lookup(lambda: None)

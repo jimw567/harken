@@ -1,6 +1,6 @@
 # Windows Desktop Quick Start
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 This guide covers development 0.4.0 and distinguishes the unchanged published
 0.2.3 Beta downloads. Development requires matching 0.4.x UI/server/native

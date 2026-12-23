@@ -158,6 +158,17 @@ fn route(path: &str) -> Result<(), String> {
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" || path == "/api/music" {
         return Ok(());
     }
+    if let Some(query) = path.strip_prefix("/api/code?") {
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        if fields.len() == 2
+            && fields.iter().filter(|(key, _)| key == "thread").count() == 1
+            && fields.iter().filter(|(key, _)| key == "source").count() == 1
+            && fields.iter().all(|(_, value)| value.len() == 64
+                && value.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())) {
+            return Ok(());
+        }
+        return Err("Exact live thread and supplied source identity required.".into());
+    }
     if let Some(query) = path.strip_prefix("/api/project-prs?") {
         let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
         if fields.len() == 1 && fields[0].0 == "thread" && fields[0].1.len() == 64
@@ -325,7 +336,7 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
-    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?") || path == "/api/music")
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?") || path.starts_with("/api/code?") || path == "/api/music")
         && error.starts_with("Harken server returned HTTP ")
 }
 #[tauri::command]
@@ -416,7 +427,7 @@ fn valid_pr_action_fields(payload: &Value) -> bool {
     // as_u64 rejects floats and booleans, including integral-looking 1.0.
     payload["version"].as_u64().map(|version| (1..=9_007_199_254_740_991).contains(&version)).unwrap_or(false)
         && payload["number"].as_u64().map(|number| (1..=9_999_999_999).contains(&number)).unwrap_or(false)
-        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push"))
+        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push" | "resolve-comments" | "resolve-conflicts"))
 }
 fn valid_prompt_pr_action(pr_action: Option<&Value>, has_attachments: bool) -> bool {
     let Some(payload) = pr_action else { return true; };
@@ -566,6 +577,48 @@ async fn thread_activity(payload: Value, state: tauri::State<'_, Backend>) -> Re
         .send().await.map_err(|_| "Thread activity save unconfirmed. Refresh; nothing retried.")?;
     if !response.status().is_success() { return Err("Thread activity was not saved or confirmed. Refresh; nothing retried.".into()); }
     response.json().await.map_err(|_| "Thread activity response unavailable. Refresh; nothing retried.".into())
+}
+fn valid_thread_name(payload: &Value) -> bool {
+    let Some(object) = payload.as_object() else { return false; };
+    let fields = ["thread", "mode", "title", "revision"];
+    if object.len() != fields.len() || object.keys().any(|key| !fields.contains(&key.as_str())) { return false; }
+    for (key, length) in [("thread", 64), ("revision", 32)] {
+        let Some(id) = payload[key].as_str() else { return false; };
+        if id.len() != length || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return false;
+        }
+    }
+    let valid_title = match payload["mode"].as_str() {
+        Some("auto") => payload["title"].is_null(),
+        Some("pinned") => payload["title"].as_str().map(|title| {
+            !title.is_empty() && title == title.trim() && title.len() <= 120
+                // Conservative local guard for controls and common hidden format
+                // characters. The server remains authoritative for Unicode policy.
+                && !title.chars().any(|c| c.is_control() || matches!(c,
+                    '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'))
+        }).unwrap_or(false),
+        _ => false,
+    };
+    valid_title && serde_json::to_vec(payload).map(|body| body.len() <= 1024).unwrap_or(false)
+}
+#[tauri::command]
+async fn thread_name(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_thread_name(&payload) { return Err("Invalid thread name metadata. Nothing saved.".into()); }
+    let state = state.0.lock().await;
+    let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+    if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+    // Metadata only: hold the same lock as thread_activity through one fixed POST.
+    // Never rename an agent session, retry, reconnect or change the tunnel here.
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/thread-name", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
+        .send().await.map_err(|_| "Thread name save unconfirmed. Refresh before trying again; nothing retried.")?;
+    // Includes revision conflicts (409); never surface untrusted response text.
+    if !response.status().is_success() { return Err("Thread name changed or save was not confirmed. Refresh before trying again; nothing retried.".into()); }
+    response.json().await.map_err(|_| "Thread name response unavailable. Refresh before trying again; nothing retried.".into())
 }
 fn valid_interrupt_identifiers(thread: &str, request_id: &str) -> bool {
     thread.len() == 64
@@ -939,7 +992,7 @@ fn main() {
         .manage(Backend::default())
         .manage(native_stt::Shared::default())
         .manage(native_voice::Shared::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, project_prs_seen, thread_activity, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, music_settings, music_upload, music_audio, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, project_prs_seen, thread_activity, thread_name, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, music_settings, music_upload, music_audio, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
             native_stt::native_stt_discard, native_voice::native_voices, native_voice::native_speak, native_voice::native_speak_stop])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
@@ -1201,6 +1254,19 @@ mod tests {
         assert!(!optional_read_error("/api/search/exchange?token=expired", "Harken server rejected the token."));
     }
     #[test]
+    fn code_source_route_is_exact_and_optional() {
+        let path = format!("/api/code?thread={}&source={}", "a".repeat(64), "b".repeat(64));
+        assert!(route(&path).is_ok());
+        assert!(optional_read_error(&path, "Harken server returned HTTP 404 while requesting /api/code."));
+        for query in ["thread=a&source=b", "thread=a&path=src/file.py", "url=https://example.com", "source=b", "thread=a&thread=b"] {
+            assert!(route(&format!("/api/code?{}", query)).is_err());
+        }
+        assert!(route(&format!("{}&extra=1", path)).is_err());
+        assert!(route(&format!("{}&thread={}", path, "a".repeat(64))).is_err());
+        assert!(route(&format!("/api/code?thread={}&source={}", "a".repeat(64), "B".repeat(64))).is_err());
+    }
+
+    #[test]
     fn project_pr_routes_are_exact() {
         assert!(route(&format!("/api/project-prs?thread={}", "a".repeat(64))).is_ok());
         for path in ["/api/project-prs", "/api/project-prs?thread=abc", "/api/project-prs?thread=../secret", "/api/project-prs?thread=a&path=x", "/api/project-prs?url=https://example.com"] {
@@ -1258,7 +1324,7 @@ mod tests {
         for digit in ["0", "f"] {
             for version in [1_u64, 2, 9_007_199_254_740_990, 9_007_199_254_740_991] {
                 for number in [1_u64, 2, 9_999_999_999] {
-                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push"] {
+                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push", "resolve-comments", "resolve-conflicts"] {
                         let payload = serde_json::json!({"generation":digit.repeat(32),"version":version,"snapshot_id":digit.repeat(64),"number":number,"action":action});
                         assert!(valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
                         let mut acknowledgment = payload;
@@ -1327,13 +1393,31 @@ mod tests {
         }
     }
     #[test]
+    fn resolve_conflicts_uses_the_same_prompt_and_receipt_metadata_guards() {
+        let mut prompt = sample_prompt_pr_action();
+        prompt["action"] = serde_json::json!("resolve-conflicts");
+        assert!(valid_prompt_pr_action(Some(&prompt), false));
+        assert!(!valid_prompt_pr_action(Some(&prompt), true));
+        let mut receipt = sample_project_prs_seen();
+        receipt["action"] = serde_json::json!("resolve-conflicts");
+        assert!(valid_project_prs_seen(&receipt));
+        for key in ["path", "base_ref", "head_sha", "base_sha", "command"] {
+            let mut invalid_prompt = prompt.clone();
+            invalid_prompt[key] = serde_json::json!("not an operation grant");
+            assert!(!valid_prompt_pr_action(Some(&invalid_prompt), false));
+            let mut invalid_receipt = receipt.clone();
+            invalid_receipt[key] = serde_json::json!("not an operation grant");
+            assert!(!valid_project_prs_seen(&invalid_receipt));
+        }
+    }
+    #[test]
     fn project_pr_actions_reject_unknown_and_non_string_actions() {
         for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
             let mut payload = sample_project_prs_seen();
             payload["action"] = invalid;
             assert_invalid_pr_action(payload);
         }
-        for action in ["", "Review", "REREVIEW", " review", "review ", "review\n", "show_comments", "address_comments", "commit", "push", "commit-push --force", "/pr review", "/api/send", "approve\u{00e9}"] {
+        for action in ["", "Review", "REREVIEW", " review", "review ", "review\n", "show_comments", "address_comments", "commit", "push", "commit-push --force", "resolve_conflicts", "Resolve-conflicts", "resolve-conflicts ", "resolve-conflicts --all", "/pr review", "/api/send", "approve\u{00e9}"] {
             let mut payload = sample_project_prs_seen();
             payload["action"] = serde_json::json!(action);
             assert_invalid_pr_action(payload);
@@ -1446,6 +1530,113 @@ mod tests {
     #[test]
     fn thread_activity_rejects_false_null_noop() {
         assert!(!valid_thread_activity(&serde_json::json!({"thread":"a".repeat(64),"response_token":null,"visited":false})));
+    }
+    fn sample_thread_name() -> Value {
+        serde_json::json!({"thread":"0123456789abcdef".repeat(4),"mode":"pinned","title":"A thread name","revision":"fedcba9876543210".repeat(2)})
+    }
+    #[test]
+    fn thread_name_accepts_pinned_and_auto_metadata() {
+        for digit in ["0", "f"] {
+            let mut payload = sample_thread_name();
+            payload["thread"] = serde_json::json!(digit.repeat(64));
+            payload["revision"] = serde_json::json!(digit.repeat(32));
+            assert!(valid_thread_name(&payload));
+            payload["mode"] = serde_json::json!("auto");
+            payload["title"] = Value::Null;
+            assert!(valid_thread_name(&payload));
+        }
+        for title in ["Name", "Two  internal spaces", "Quotes \" and backslash \\", "\u{00e9}\u{4e2d}\u{1f680}", "/rename stays metadata"] {
+            let mut payload = sample_thread_name();
+            payload["title"] = serde_json::json!(title);
+            assert!(valid_thread_name(&payload), "{:?}", title);
+        }
+        for path in ["/api/thread-name", "/api/thread-name?thread=abc", "/api/thread-name/"] {
+            assert!(route(path).is_err(), "{}", path);
+        }
+    }
+    #[test]
+    fn thread_name_requires_exactly_four_fields() {
+        let payload = sample_thread_name();
+        for key in ["thread", "mode", "title", "revision"] {
+            let mut invalid = payload.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(!valid_thread_name(&invalid), "missing {}", key);
+        }
+        for key in ["path", "url", "text", "request_id", "name", "git"] {
+            let mut invalid = payload.clone();
+            invalid[key] = serde_json::json!("unexpected");
+            assert!(!valid_thread_name(&invalid), "extra {}", key);
+            invalid.as_object_mut().unwrap().remove("title");
+            assert!(!valid_thread_name(&invalid), "replacement {}", key);
+        }
+        let mut automatic = payload;
+        automatic["mode"] = serde_json::json!("auto");
+        automatic.as_object_mut().unwrap().remove("title");
+        assert!(!valid_thread_name(&automatic));
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("name"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_thread_name(&invalid), "{:?}", invalid);
+        }
+    }
+    #[test]
+    fn thread_name_requires_canonical_ids_and_strict_types() {
+        for (key, length) in [("thread", 64), ("revision", 32)] {
+            let id = "0123456789abcdef".repeat(length / 16);
+            for invalid in [String::new(), "a".repeat(length - 1), "a".repeat(length + 1), id.to_ascii_uppercase(), format!("{}g", &id[..length - 1]), format!(" {}", &id[..length - 1]), format!("{}\n", &id[..length - 1]), format!("{}\u{00e9}", &id[..length - 2]), "../secret".into()] {
+                let mut payload = sample_thread_name();
+                payload[key] = serde_json::json!(invalid);
+                assert!(!valid_thread_name(&payload), "{} {:?}", key, payload);
+            }
+        }
+        for key in ["thread", "mode", "title", "revision"] {
+            for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!(1.0), serde_json::json!([]), serde_json::json!({})] {
+                let mut payload = sample_thread_name();
+                payload[key] = invalid;
+                assert!(!valid_thread_name(&payload), "{} {:?}", key, payload);
+            }
+        }
+    }
+    #[test]
+    fn thread_name_requires_exact_modes_and_auto_null_title() {
+        for mode in ["", "Auto", "PINNED", " auto", "auto ", "pinned\n", "rename", "/rename"] {
+            let mut payload = sample_thread_name();
+            payload["mode"] = serde_json::json!(mode);
+            assert!(!valid_thread_name(&payload), "{:?}", mode);
+        }
+        for title in [serde_json::json!("Name"), serde_json::json!(""), serde_json::json!(true), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
+            let mut payload = sample_thread_name();
+            payload["mode"] = serde_json::json!("auto");
+            payload["title"] = title;
+            assert!(!valid_thread_name(&payload), "{:?}", payload);
+        }
+    }
+    #[test]
+    fn thread_name_title_is_trimmed_and_bounded_in_utf8_bytes() {
+        for title in ["x".repeat(120), "\u{00e9}".repeat(60), "\u{4e2d}".repeat(40), "\u{1f680}".repeat(30), "\\".repeat(120), "\"".repeat(120)] {
+            let mut payload = sample_thread_name();
+            payload["title"] = serde_json::json!(title);
+            assert!(valid_thread_name(&payload));
+            assert!(serde_json::to_vec(&payload).unwrap().len() <= 1024);
+        }
+        for title in [String::new(), " ".into(), " leading".into(), "trailing ".into(), "\u{00a0}Name".into(), "Name\u{2000}".into(), "x".repeat(121), "\u{00e9}".repeat(61), "\u{4e2d}".repeat(41), "\u{1f680}".repeat(31), "x".repeat(1024)] {
+            let mut payload = sample_thread_name();
+            payload["title"] = serde_json::json!(title);
+            assert!(!valid_thread_name(&payload), "{:?}", payload);
+        }
+        let mut oversized = sample_thread_name();
+        oversized["title"] = serde_json::json!("x".repeat(1024));
+        assert!(serde_json::to_vec(&oversized).unwrap().len() > 1024);
+        assert!(!valid_thread_name(&oversized));
+    }
+    #[test]
+    fn thread_name_rejects_controls_and_basic_hidden_format_characters() {
+        let hidden = [0x00ad, 0x061c, 0x180e, 0xfeff]
+            .into_iter().chain(0x200b..=0x200f).chain(0x2028..=0x202e)
+            .chain(0x2060..=0x206f).chain(0xfff9..=0xfffb).chain(0xe0000..=0xe007f);
+        for code in (0..=31).chain(127..=159).chain(hidden) {
+            let mut payload = sample_thread_name();
+            payload["title"] = serde_json::json!(format!("Name{}hidden", char::from_u32(code).unwrap()));
+            assert!(!valid_thread_name(&payload), "U+{:04X}", code);
+        }
     }
     #[test]
     fn music_read_route_is_exact_and_optional() {

@@ -19,7 +19,7 @@ MAX_SNAPSHOT = 512 * 1024
 MAX_ROWS = 100
 PROJECT_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 CHANGE_FIELDS = frozenset(('number', 'title', 'author', 'base', 'state', 'review', 'my_review',
-                          'ci', 'created', 'updated', 'p0'))
+                          'ci', 'merge', 'created', 'updated', 'p0'))
 MAX_CHANGE_VERSION = 9007199254740991
 
 
@@ -138,6 +138,15 @@ def title_links(value, title):
     return links
 
 
+def safe_base_ref(value):
+    """Validate a producer's literal Git ref without resolving or invoking Git."""
+    return (isinstance(value, str) and 1 <= len(value) <= 200
+            and value != '@' and not value.startswith(('-', '/')) and not value.endswith(('/', '.'))
+            and not any(ord(char) <= 32 or ord(char) >= 127 or char in '\\~^:?*[' for char in value)
+            and not any(part in value for part in ('..', '@{', '//'))
+            and all(not part.startswith('.') and not part.endswith('.lock') for part in value.split('/')))
+
+
 def stamp(value):
     if not isinstance(value, str) or len(value) > 80:
         return None
@@ -183,6 +192,18 @@ def validate_snapshot(blob, repo):
             if not isinstance(head, str) or not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', head):
                 raise ValueError('Invalid PR head')
             items[-1]['head_sha'] = head
+        if 'merge_status' in row:
+            value = row['merge_status']
+            if (not isinstance(value, dict) or set(value) != {'state', 'head_sha', 'base_sha', 'base_ref', 'can_update'}
+                    or row['state'] != 'OPEN' or 'head_sha' not in items[-1]
+                    or value['head_sha'] != items[-1]['head_sha']
+                    or value['state'] not in ('CONFLICTING', 'CLEAN', 'BEHIND', 'UNKNOWN')
+                    or not isinstance(value['base_sha'], str)
+                    or not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', value['base_sha'])
+                    or not safe_base_ref(value['base_ref'])
+                    or (value['can_update'] is not None and type(value['can_update']) is not bool)):
+                raise ValueError('Invalid PR merge status')
+            items[-1]['merge_status'] = dict(value)
         if 'review_followup' in row:
             followup = row['review_followup']
             if (not isinstance(followup, dict)
@@ -199,6 +220,27 @@ def validate_snapshot(blob, repo):
             if type(row['viewer_is_author']) is not bool:
                 raise ValueError('Invalid PR ownership')
             items[-1]['viewer_is_author'] = row['viewer_is_author']
+        if 'review_resolution' in row:
+            value = row['review_resolution']
+            if (not isinstance(value, dict) or set(value) != {'head_sha', 'review_decision', 'complete', 'unresolved', 'outdated', 'can_resolve', 'required'}
+                    or row['state'] != 'OPEN' or value.get('head_sha') != items[-1].get('head_sha')
+                    or 'head_sha' not in items[-1]
+                    or value.get('review_decision') not in ('APPROVED', 'REVIEW_REQUIRED', 'CHANGES_REQUESTED', 'UNKNOWN')
+                    or type(value.get('complete')) is not bool or type(value.get('can_resolve')) is not bool
+                    or (value.get('required') is not None and type(value['required']) is not bool)
+                    or type(value.get('unresolved')) is not int or not 0 <= value['unresolved'] <= 10000
+                    or type(value.get('outdated')) is not int or not 0 <= value['outdated'] <= value['unresolved']
+                    or (value['can_resolve'] and (not value['complete'] or value['unresolved'] == 0
+                        or value['review_decision'] != 'APPROVED' or items[-1].get('viewer_is_author') is not True))):
+                raise ValueError('Invalid review resolution metadata')
+            items[-1]['review_resolution'] = dict(value)
+        if 'attention_fields' in row:
+            fields = row['attention_fields']
+            if (not isinstance(fields, list) or len(fields) > 4
+                    or any(not isinstance(field, str) or field not in ('review', 'my_review', 'ci', 'merge') for field in fields)
+                    or len(set(fields)) != len(fields)):
+                raise ValueError('Invalid producer attention fields')
+            items[-1]['attention_fields'] = list(fields)
         items[-1]['title_links'] = title_links(row.get('title_links', []), items[-1]['title'])
         if 'field_versions' in row:
             versions = row['field_versions']

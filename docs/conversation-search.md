@@ -1,6 +1,6 @@
 # Search Active Conversations
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Use the conversation-search icon in the header or **Ctrl+Shift+F**
 (**Cmd+Shift+F** on Mac). Enter a keyword or literal phrase and press Enter.

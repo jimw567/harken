@@ -1,6 +1,6 @@
 # Security scope
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken is a developer preview, not a multi-tenant service or a security boundary
 against other processes running as the same operating-system user.
@@ -50,6 +50,20 @@ against other processes running as the same operating-system user.
   listener port on a shared host. The default port is not automatically allocated.
 - Preserve WebView/browser microphone prompts and OS privacy settings. Never
   automatically grant permissions or load untrusted pages into privileged IPC.
+
+## Read-Only Code Exports
+
+The optional code viewer reads only owner-private `code.json` files under an
+explicit connector mapping. Repository paths are display metadata, never host
+paths; API callers supply only exact live thread and content IDs. Harken does
+not walk repositories, run Git, fetch source URLs or expose arbitrary files.
+Producers must verify commit/message provenance and exclude secrets before
+publishing; all paired clients authorized for that project can read its exports.
+Content hashing pins bytes, not trust in the producer or permission to edit.
+Source text is inert and syntax markup is sanitized. Missing, unsafe, replaced,
+oversized or malformed exports never fall back to current workspace files.
+The explicit standalone producer example reads named pinned Git blobs only and
+is not run by Harken. See [the handoff and limits](docs/code-viewer.md).
 
 ## Session actions
 
