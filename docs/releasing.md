@@ -158,8 +158,14 @@ matrix jobs. These are configured gates, not completed validation results.
 ### Release Candidate Checks
 
 [`.github/workflows/release-checks.yml`](../.github/workflows/release-checks.yml)
-is manual/callable. On Ubuntu with Node 22 it installs the project, QR support
-and `websockets` in an isolated environment, runs `test_server.py` and full Python
+runs for PRs to main that change it and is also manual/callable. The independent
+[`workflow-lint.yml`](../.github/workflows/workflow-lint.yml) check uses pinned
+`actionlint` to check syntax and expression scopes on workflow changes, even if
+a release job cannot start. Run `actionlint -shellcheck= -pyflakes=` from the
+repository root for the same check locally.
+
+On Ubuntu with Node 22, release-checks installs the project, QR support and
+`websockets` in an isolated environment, runs `test_server.py` and full Python
 test discovery, and installs pinned Playwright `1.58.2` with Chromium. It syntax-checks
 `ui/app.js` and every `tests/ui-*.cjs` file, then runs **all** those UI suites.
 Synthetic browser results do not establish live-agent or physical-device behavior.

@@ -35,14 +35,16 @@ jobs:
       run:
         shell: bash
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/harken-target
-      CARGO_HOME: ${{ runner.temp }}/cargo-home
-      RUSTUP_HOME: ${{ runner.temp }}/rustup-home
-      npm_config_cache: ${{ runner.temp }}/npm-cache
       # The pinned whisper-rs-sys forwards GGML_* options to CMake. Do not
       # specialize distributed binaries for the CI machine's CPU features.
       GGML_NATIVE: 'OFF'
     steps:
+      - name: Configure temporary build paths
+        run: |
+          printf 'CARGO_TARGET_DIR=%s/harken-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_HOME=%s/cargo-home\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'RUSTUP_HOME=%s/rustup-home\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
