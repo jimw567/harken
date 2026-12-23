@@ -20,7 +20,11 @@ jobs:
     steps:
       - name: Configure temporary check paths
         run: |
-          printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          set -euo pipefail
+          # On hosted Ubuntu, RUNNER_TEMP is under HOME. Harken's state
+          # directory guard rejects test fixtures placed there.
+          test_tmp=$(mktemp -d /tmp/harken-release-checks.XXXXXX)
+          printf 'TMPDIR=%s\n' "$test_tmp" >> "$GITHUB_ENV"
           printf 'PIP_CACHE_DIR=%s/pip-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s/playwright-browsers\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"

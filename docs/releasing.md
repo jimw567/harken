@@ -166,7 +166,9 @@ repository root for the same check locally.
 
 On Ubuntu with Node 22, release-checks installs the project, QR support and
 `websockets` in an isolated environment, runs `test_server.py` and full Python
-test discovery, and installs pinned Playwright `1.58.2` with Chromium. It syntax-checks
+test discovery, and installs pinned Playwright `1.58.2` with Chromium. Test
+fixtures use a private directory under `/tmp`: the hosted runner's `RUNNER_TEMP`
+is under `HOME`, where Harken rejects state directories. It syntax-checks
 `ui/app.js` and every `tests/ui-*.cjs` file, then runs **all** those UI suites.
 Synthetic browser results do not establish live-agent or physical-device behavior.
 
@@ -270,9 +272,11 @@ Each job uses Node 22, Rust stable, temporary Cargo/npm paths and
 2. Runs `cargo test --manifest-path src-tauri/Cargo.toml --locked --target <target>`.
    Manual microphone tests remain ignored; CI does not exercise real recording.
 3. Builds with `npm run desktop:build -- --ci --target <target> --bundles app`.
-   `src-tauri/tauri.macos.conf.json` sets `signingIdentity: "-"` for ad-hoc signing.
-   No Developer ID, notarization or Apple credentials are used.
-4. Before ZIP creation, checks the bundle plist version, `com.harken.desktop`
+   `src-tauri/tauri.macos.conf.json` sets `signingIdentity: "-"` for ad-hoc signing
+   and the macOS 10.15 deployment floor needed by the bundled Whisper backend.
+   That floor is not a claim of testing on macOS 10.15. No Developer ID,
+   notarization or Apple credentials are used.
+4. Before ZIP creation, checks the bundle plist versions, `com.harken.desktop`
    identifier, nonempty microphone usage description, executable architecture
    and strict/deep `codesign --verify`. Packages with `ditto` ZIP, then extracts
    and rechecks only the signature and executable permission before upload.

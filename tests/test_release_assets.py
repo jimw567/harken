@@ -94,6 +94,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         config = json.loads((ROOT / 'src-tauri/tauri.macos.conf.json').read_text())
         self.assertEqual(config['bundle']['targets'], ['app'])
         self.assertEqual(config['bundle']['macOS']['signingIdentity'], '-')
+        self.assertEqual(config['bundle']['macOS']['minimumSystemVersion'], '10.15')
         self.assertIn('icons/icon.icns', config['bundle']['icon'])
 
     def test_release_workflows_gate_both_architectures_and_all_checks(self):
