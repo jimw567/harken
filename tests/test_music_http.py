@@ -52,6 +52,11 @@ class MusicHTTPTests(unittest.TestCase):
                                 self.assertEqual(request('POST',query,raw,headers={'Content-Type':'application/octet-stream',**headers})[0],code)
                             code, body, _ = request('POST',query,raw,headers={'Content-Type':'application/octet-stream'})
                             self.assertEqual(code,200); result=json.loads(body);self.assertEqual(result['track']['id'],uid)
+                            with patch.object(server.music_library, 'UPLOAD_SECONDS', 0):
+                                self.assertEqual(request('POST',query,raw,headers={'Content-Type':'application/octet-stream'})[0],408)
+                            # The timeout releases the sole slot; a fresh explicit
+                            # retry is admitted and preserves idempotency.
+                            self.assertEqual(request('POST',query,raw,headers={'Content-Type':'application/octet-stream'})[0],200)
                             code, body, _ = request('GET','/api/music'); self.assertEqual(code,200);library=json.loads(body)
                             settings={k:library[k] for k in ('revision','playlist','selected','volume','enabled')};settings.update(volume=0.25,enabled=True,saved_playlists=[{'id':'11111111-1111-4111-8111-111111111111','name':'Focus','tracks':[uid]}])
                             self.assertEqual(request('POST','/api/music/settings',json.dumps(settings),headers={'Content-Type':'application/json'})[0],200)
@@ -66,6 +71,17 @@ class MusicHTTPTests(unittest.TestCase):
                         self.assertEqual(request('GET','/api/music/audio/'+uid,headers={'Range':'bytes=9999-'})[0],416)
                         self.assertEqual(request('GET','/api/music/audio/../../auth-token')[0],404)
                         self.assertEqual(request('GET','/api/music/audio/'+uid+'?token=no')[0],400)
+                        # Storage errors before audio headers must return HTTP,
+                        # not silently close the connection.
+                        with patch.object(server.music_library.Store, 'open_track', side_effect=server.music_library.StorageUnavailable('private details')):
+                            code, body, _ = request('GET','/api/music/audio/'+uid)
+                            self.assertEqual(code,503);self.assertNotIn(b'private details',body)
+                        with patch.object(server.os, 'lseek', side_effect=OSError('stream failed after headers')):
+                            with self.assertRaises(http.client.IncompleteRead):
+                                request('GET','/api/music/audio/'+uid)
+                        if iteration:
+                            (Path(directory)/'music'/(uid+'.audio')).unlink()
+                            self.assertEqual(request('GET','/api/music/audio/'+uid)[0],503)
                     finally:
                         captured[0].shutdown();worker.join(5);self.assertFalse(worker.is_alive())
 

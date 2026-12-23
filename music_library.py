@@ -19,15 +19,18 @@ orphans; nothing deletes recorded songs or reclaims orphan files automatically.
 """
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
 import sqlite3
 import stat
+import time
 import unicodedata
 import uuid
 
 
+UPLOAD_SECONDS = 180
 MAX_FILE = 256 * 1024 * 1024
 MAX_TOTAL = 1024 * 1024 * 1024
 MAX_TRACKS = 50
@@ -55,6 +58,10 @@ class ValidationError(ValueError):
 
 class Conflict(ValueError):
     """Stale preferences revision or a reused upload identity."""
+
+
+class UploadTimeout(TimeoutError):
+    """The entire upload body exceeded its monotonic deadline."""
 
 
 class StorageUnavailable(OSError):
@@ -160,15 +167,27 @@ def _media(mime, data, length):
     return mime == 'audio/flac' and data[:4] == b'fLaC'
 
 
-def _consume(stream, length, fd=None):
-    """Hash one declared body, retaining only a small prefix and one chunk."""
+def _consume(stream, length, fd=None, *, deadline, set_timeout=None):
+    """Hash a bounded body without letting incremental reads renew its deadline."""
     digest, prefix, remaining = hashlib.sha256(), b'', length
+    # BufferedReader.read(n) can hide arbitrarily many trickling socket receives.
+    # read1 performs at most one underlying read, so the deadline is rechecked.
+    read = stream.read1 if isinstance(stream, io.BufferedReader) else stream.read
     while remaining:
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise UploadTimeout('Music upload deadline exceeded')
+        if set_timeout is not None:
+            set_timeout(min(120, budget))
         amount = min(_CHUNK, remaining)
         try:
-            chunk = stream.read(amount)
+            chunk = read(amount)
+        except TimeoutError:
+            raise UploadTimeout('Music upload deadline exceeded') from None
         except ValueError:
             raise ValidationError('Invalid audio stream') from None
+        if time.monotonic() >= deadline:
+            raise UploadTimeout('Music upload deadline exceeded')
         if not isinstance(chunk, bytes) or not 0 < len(chunk) <= amount:
             raise ValidationError('Invalid or truncated audio body')
         remaining -= len(chunk)
@@ -306,7 +325,8 @@ class Store:
             self._save(db, preferences)
             return self._snapshot(db, directory)
 
-    def upload(self, stream, length, upload_id, name, mime):
+    def upload(self, stream, length, upload_id, name, mime, *, set_timeout=None):
+        deadline = time.monotonic() + UPLOAD_SECONDS
         uid, name, mime = _identity(upload_id), _name(name), _mime(mime)
         if type(length) is not int or not 0 < length <= MAX_FILE:
             raise ValidationError('Invalid audio length')
@@ -332,7 +352,7 @@ class Store:
                             os.ftruncate(fd, length)
                     # Network reads and file writes never hold the shared session
                     # journal lock or a SQLite transaction, including retry bodies.
-                    digest, prefix = _consume(stream, length, fd)
+                    digest, prefix = _consume(stream, length, fd, deadline=deadline, set_timeout=set_timeout)
                     if fd is not None:
                         info = os.fstat(fd)
                         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -385,6 +405,8 @@ class Store:
                                 os.unlink(temporary, dir_fd=directory)
                             except FileNotFoundError:
                                 pass
+        except UploadTimeout:
+            raise
         except (OSError, sqlite3.Error):
             raise StorageUnavailable('Music storage is unavailable') from None
 

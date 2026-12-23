@@ -107,6 +107,64 @@ class ActivityHTTPTests(unittest.TestCase):
                 with patch.object(server, 'transcript', side_effect=ValueError('Unavailable')):
                     self.assertNotIn(row['id'],index.scan([row]),'Unavailable evidence is omitted, never a false empty response')
 
+    def test_codex_summary_verification_ttl_binding_stat_and_failure(self):
+        row = fixture.agent(cli='codex', conversation='fixture-conversation', codex_home='/fixture',
+                            capabilities={'structured_messages':True})
+        data = {'messages':[{'id':'answer','role':'assistant','text':'Saved answer'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'rollout.jsonl'; path.write_text('first')
+            index = server.ResponseIndex()
+            with patch.object(server, 'transcript', return_value=path) as verify, \
+                 patch.object(server.codex_adapter, 'recent', return_value=data) as parse, \
+                 patch.object(server.time, 'monotonic', return_value=10) as clock:
+                expected = index.scan([row])
+                self.assertIsNotNone(expected[row['id']])
+                for now in (10.1, 11, 12.9):
+                    clock.return_value = now
+                    self.assertEqual(index.scan([row]), expected)
+                self.assertEqual(verify.call_count, 1)
+                self.assertEqual(parse.call_count, 1)
+                clock.return_value = 13
+                self.assertEqual(index.scan([row]), expected)
+                self.assertEqual(verify.call_count, 2, 'Hits do not renew the TTL')
+                path.write_text('changed bytes')
+                self.assertEqual(index.scan([row]), expected)
+                self.assertEqual(verify.call_count, 3, 'Changed stat invalidates verification immediately')
+                for key in ('server','pane','terminal','session','project','conversation','codex_home'):
+                    before = verify.call_count
+                    self.assertEqual(index.scan([dict(row, **{key:'changed'})]), expected)
+                    self.assertEqual(verify.call_count, before+1, key)
+                    index.scan([row])
+                clock.return_value = 9
+                index.scan([row])
+                count = verify.call_count
+                self.assertGreater(count, 3, 'Clock rollback is not a warm hit')
+                clock.return_value = 20
+                verify.side_effect = ValueError('Live identity changed')
+                self.assertEqual(index.scan([row]), {})
+                self.assertNotIn(row['id'], index.codex_paths)
+                verify.side_effect = None
+                index.scan([row]); count = verify.call_count
+                index.scan([]); index.scan([row])
+                self.assertEqual(verify.call_count, count+1, 'Removed bindings cannot retain verification')
+
+    def test_codex_summary_cache_does_not_cache_authoritative_transcript(self):
+        row = fixture.agent(cli='codex', conversation='fixture-conversation', codex_home='/fixture',
+                            capabilities={'structured_messages':True})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'rollout.jsonl'; path.write_text('fixture')
+            info = path.stat()
+            current = {'_codex_rollout_identity':(info.st_dev,info.st_ino)}
+            with patch.object(server.codex_adapter, 'verified', return_value=current) as verify, \
+                 patch.object(server.codex_adapter, 'transcript', return_value=path), \
+                 patch.object(server.codex_adapter, 'recent', return_value={'messages':[]}):
+                index = server.ResponseIndex(); index.scan([row]); index.scan([row])
+                self.assertEqual(verify.call_count, 1)
+                verify.side_effect = ValueError('Session replaced')
+                with self.assertRaises(ValueError):
+                    server.transcript(row)
+                self.assertEqual(verify.call_count, 2, 'Messages/send transcript checks bypass summary cache')
+
     def test_preview_codex_never_marks_terminal_output_unread(self):
         row = fixture.agent(cli='codex',capabilities={'structured_messages':False})
         with patch.object(server, 'transcript', side_effect=AssertionError('No preview read')):

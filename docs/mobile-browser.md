@@ -181,7 +181,10 @@ may lose it.
 
 When reconnecting through the token field, check Remember this device before
 Reconnect to save the newly verified token too. Persistence is off by default:
-opening a pairing link alone never opts you in.
+opening a pairing link alone never opts you in. If it supplies a different token
+from a remembered grant (for example after server rotation), the old grant is
+cleared so later visits cannot restore that revoked token. Enable Remember this
+device again to persist the replacement after verification.
 
 This stores a bearer credential in this origin's `localStorage`, not an encrypted
 vault. Anyone using this browser profile or able to execute same-origin scripts

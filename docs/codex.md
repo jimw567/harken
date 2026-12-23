@@ -53,6 +53,11 @@ The rollout reader targets the observed Codex 0.179 format. It takes actual user
 user-role context, reasoning, tool output, or duplicate event mirrors. Record IDs
 are preserved with a provider prefix. History keeps the latest 20 exchanges plus
 24-hour activity within a 2 MiB tail; search has its own bounded full-file budget.
+Thread-list response summaries reuse live verification for at most three seconds
+only while the exact binding and rollout file metadata remain unchanged. Changed
+bindings/files reverify immediately. This cache is display-only: message reads
+and sends retain full independent live verification. Discovery itself may still
+perform live provider queries; this is not a latency guarantee.
 Unknown formats may omit history, never justify scanning another conversation.
 Compaction retains the native display history without rendering replacement model
 context. Unsupported rollback/history-replacement records refuse structured

@@ -205,6 +205,17 @@ function rememberedBrowserToken() {
   try { const value = localStorage.getItem(rememberedTokenKey); return /^[A-Za-z0-9_-]{1,1024}$/.test(value || '') ? value : ''; } catch { return ''; }
 }
 if (!desktop) {
+  // A newly supplied pairing credential supersedes a remembered revoked one.
+  // Clear the old grant, but never persist the new token without fresh opt-in.
+  if (token) {
+    try {
+      const remembered = rememberedBrowserToken();
+      if (remembered && remembered !== token) {
+        try { invalidateAuthStorage(); } catch {} // Quota may block writes but still allow removal.
+        localStorage.removeItem(rememberedTokenKey);
+      }
+    } catch {} // Pairing still works when browser storage is unavailable.
+  }
   if (!token) { try { token = sessionStorage.getItem('harken.token') || ''; } catch {} }
   if (!token) token = rememberedBrowserToken();
   if (token) { try { sessionStorage.setItem('harken.token', token); } catch {} }
@@ -254,10 +265,10 @@ async function rememberBrowserDevice() {
   }
   checkbox.disabled = true; status.textContent = 'Verifying sign-in before saving on this device...';
   try {
-    const revision = authStorageRevision();
+    const revision = authStorageRevision(), previousGrant = rememberedBrowserToken();
     await verifyBrowserToken(candidate);
     if (epoch !== browserAuthEpoch || token !== candidate || !checkbox.checked) return;
-    if (authStorageRevision() !== revision) throw new Error('Saved sign-in changed in another tab. Review Remember this device again.');
+    if (authStorageRevision() !== revision || rememberedBrowserToken() !== previousGrant) throw new Error('Saved sign-in changed in another tab. Review Remember this device again.');
     localStorage.setItem(rememberedTokenKey, candidate);
     if (localStorage.getItem(rememberedTokenKey) !== candidate) throw new Error('Storage write failed');
     status.textContent = 'This browser will remember sign-in for this server address. Do not use on a shared device.';
@@ -301,9 +312,9 @@ async function updateBrowserToken(event) {
     status.textContent = 'Wait for the current action to finish before updating the token. Nothing retried.'; return;
   }
   const epoch = ++browserAuthEpoch, remember = $('remember-device').checked;
-  let storageRevision;
+  let storageRevision, previousGrant;
   if (remember) {
-    try { storageRevision = authStorageRevision(); }
+    try { storageRevision = authStorageRevision(); previousGrant = rememberedBrowserToken(); }
     catch { status.textContent = 'Device storage is blocked. Uncheck Remember this device for tab-only sign-in.'; return; }
   }
   closeProjectPrs();
@@ -316,7 +327,7 @@ async function updateBrowserToken(event) {
     if (epoch !== browserAuthEpoch) return;
     if (remember) {
       try {
-        if (authStorageRevision() !== storageRevision) throw new Error('Remembered grant changed');
+        if (authStorageRevision() !== storageRevision || rememberedBrowserToken() !== previousGrant) throw new Error('Remembered grant changed');
         localStorage.setItem(rememberedTokenKey, candidate);
         if (localStorage.getItem(rememberedTokenKey) !== candidate) throw new Error('Storage write failed');
       } catch { throw new Error('Device storage is blocked. Uncheck Remember this device for tab-only sign-in, or allow site storage.'); }
