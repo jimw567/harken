@@ -1942,8 +1942,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                             self.close_connection = True
                             return self.reply(429, {'error': 'A music upload is in progress; no retry was scheduled'})
                         try:
-                            self.connection.settimeout(120)
-                            return self.reply(200, music.upload(self.rfile, length, query['upload_id'][0], query['name'][0], query['mime'][0]))
+                            return self.reply(200, music.upload(self.rfile, length, query['upload_id'][0], query['name'][0], query['mime'][0], set_timeout=self.connection.settimeout))
                         finally:
                             music_upload_slot.release()
                     if music_path.query or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
@@ -1953,6 +1952,9 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     if len(raw) != length:
                         raise ValueError('Incomplete music settings')
                     return self.reply(200, music.update(json.loads(raw)))
+                except music_library.UploadTimeout:
+                    self.close_connection = True
+                    return self.reply(408, {'error': 'Music upload deadline exceeded; no automatic retry'})
                 except music_library.Conflict:
                     return self.reply(409, {'error': 'Music library changed on another device; reload it before saving'})
                 except (ValueError, UnicodeError):
@@ -2183,7 +2185,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 if parsed.path.startswith('/api/music/audio/'):
                     if parsed.query or parsed.fragment or len(self.headers.get_all('Range', [])) > 1:
                         return self.reply(400, {'error': 'Exact music track and one byte range required'})
-                    fd = None
+                    fd, headers_started = None, False
                     try:
                         fd, track = music.open_track(parsed.path[len('/api/music/audio/'):])
                         size = track['size']; start, end = 0, size - 1
@@ -2191,10 +2193,13 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         if requested:
                             match = re.fullmatch(r'bytes=([0-9]{1,12})-([0-9]{0,12})', requested)
                             if not match:
+                                headers_started = True
                                 return self.reply(416, {'error': 'Single bounded byte range required'})
                             start = int(match[1]); end = min(int(match[2]) if match[2] else end, end)
                             if start >= size or end < start:
+                                headers_started = True
                                 return self.reply(416, {'error': 'Music byte range unavailable'})
+                        headers_started = True
                         self.send_response(206 if requested else 200)
                         self.send_header('Content-Type', track['mime'])
                         self.send_header('Content-Length', str(end - start + 1))
@@ -2216,10 +2221,15 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         self.close_connection = True
                         return
                     except (ValueError, FileNotFoundError):
-                        return self.reply(404, {'error': 'Music track unavailable'})
+                        self.close_connection = True
+                        if not headers_started:
+                            return self.reply(404, {'error': 'Music track unavailable'})
+                        return
                     except (OSError, sqlite3.Error):
                         self.close_connection = True
-                        return  # Headers may already have been sent; never reply twice.
+                        if not headers_started:
+                            return self.reply(503, {'error': 'Music storage unavailable'})
+                        return  # A partial audio response must never get a second reply.
                     finally:
                         if fd is not None:
                             os.close(fd)

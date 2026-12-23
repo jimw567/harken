@@ -76,6 +76,49 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(self.store.list()['tracks'], [])
         self.assertEqual(list(self.store.root.iterdir()), [])
 
+    def test_upload_deadline_cleans_reservation_and_preserves_existing_retry(self):
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                uid = str(uuid.uuid4())
+                if retry:
+                    self.upload(uid=uid)
+                before = self.store.list()
+                clock = [0.0]
+                class Trickle(io.BytesIO):
+                    def read(inner, size):
+                        clock[0] += 1
+                        return super().read(1)
+                timeouts = []
+                with patch.object(music, 'UPLOAD_SECONDS', 2), patch.object(music.time, 'monotonic', side_effect=lambda: clock[0]):
+                    with self.assertRaises(music.UploadTimeout):
+                        self.store.upload(Trickle(MP3), len(MP3), uid, 'Fixture.mp3', 'audio/mpeg', set_timeout=timeouts.append)
+                self.assertEqual(timeouts, [2, 1])
+                self.assertEqual(self.store.list(), before)
+                self.assertFalse(list(self.store.root.glob('*.tmp')))
+
+    def test_buffered_socket_read_checks_deadline_between_trickles(self):
+        clock = [0.0]
+        class Raw(io.RawIOBase):
+            def readable(inner):
+                return True
+            def readinto(inner, buffer):
+                clock[0] += 1
+                buffer[0] = 65
+                return 1
+        with io.BufferedReader(Raw()) as stream, patch.object(music, 'UPLOAD_SECONDS', 2), patch.object(music.time, 'monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaises(music.UploadTimeout):
+                self.store.upload(stream, len(MP3), str(uuid.uuid4()), 'Fixture.mp3', 'audio/mpeg')
+        self.assertEqual(clock[0], 2, 'read(n) must not hide an entire slowly arriving body')
+        self.assert_clean()
+
+    def test_socket_timeout_is_not_misreported_as_storage_failure(self):
+        class TimedOut:
+            def read(inner, size):
+                raise TimeoutError('socket timeout')
+        with self.assertRaises(music.UploadTimeout):
+            self.store.upload(TimedOut(), len(MP3), str(uuid.uuid4()), 'Fixture.mp3', 'audio/mpeg')
+        self.assert_clean()
+
     def test_defaults_and_public_contract(self):
         self.assertEqual(self.store.list(), dict(revision=0, tracks=[], playlist=[], selected=None, volume=0.5,
                                                  enabled=False, saved_playlists=[]))

@@ -51,6 +51,11 @@ against other processes running as the same operating-system user.
 - Preserve WebView/browser microphone prompts and OS privacy settings. Never
   automatically grant permissions or load untrusted pages into privileged IPC.
 
+Music uploads have a 180-second total monotonic body deadline as well as bounded
+socket reads. Incremental bytes do not renew the deadline. A timed-out upload
+closes its connection, releases the upload slot and removes only its temporary
+reservation; saved tracks remain intact and no retry is automatic.
+
 ## Read-Only Code Exports
 
 The optional code viewer reads only owner-private `code.json` files under an

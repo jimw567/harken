@@ -389,7 +389,7 @@ class CodexStructuredTests(unittest.TestCase):
             phase='final_answer',content=[dict(type='output_text',text=text)]))
 
     def test_exact_rollout_metadata_ambiguity_symlink_and_wrong_id_rejected(self):
-        self.assertEqual(adapter.transcript(self.sid,self.home),self.path)
+        self.assertEqual(adapter.transcript(self.sid,self.home),self.path.resolve())
         self.write(dict(type='session_meta',payload={'id':str(uuid.uuid4())}))
         with self.assertRaises(ValueError):adapter.transcript(self.sid,self.home)
         self.write(dict(type='session_meta',payload={'id':self.sid}))
@@ -453,7 +453,7 @@ class CodexStructuredTests(unittest.TestCase):
         (directory/'44').symlink_to(self.path)
         real_path=Path
         with patch.object(adapter,'Path',side_effect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)):
-            self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
+            self.assertEqual(adapter.live_rollout(123,self.sid).resolve(),self.path.resolve())
             with self.assertRaises(ValueError):adapter.live_rollout(123,str(uuid.uuid4()))
             other_id=str(uuid.uuid4());other=self.directory/('rollout-other-'+other_id+'.jsonl')
             other.write_text(json.dumps({'type':'session_meta','payload':{'id':other_id}})+'\n')
@@ -472,7 +472,7 @@ class CodexStructuredTests(unittest.TestCase):
         write_child(child,self.sid,45);write_child(grandchild,child,46)
         real_path=Path
         with patch.object(adapter,'Path',side_effect=lambda name:real_path(self.temp.name)/'proc' if name=='/proc' else real_path(name)):
-            self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
+            self.assertEqual(adapter.live_rollout(123,self.sid).resolve(),self.path.resolve())
             with self.assertRaises(ValueError):adapter.live_rollout(123,child)
             (directory.parent/'environ').write_bytes(('CODEX_HOME='+str(self.home)).encode()+b'\0')
             def query(*args):
@@ -484,7 +484,7 @@ class CodexStructuredTests(unittest.TestCase):
                 self.assertEqual(len(rows),1,'Child rollouts do not hide or duplicate the main Codex thread')
                 self.assertTrue(rows[0]['capabilities']['structured_messages'])
                 self.assertEqual(rows[0]['conversation'],self.sid)
-                self.assertEqual(server.transcript(rows[0]),self.path)
+                self.assertEqual(server.transcript(rows[0]),self.path.resolve())
                 key=rows[0]['id']
                 (directory/'46').unlink()  # A closed child is not a new main identity.
                 self.assertEqual(server.discover()[0]['id'],key)
@@ -539,7 +539,7 @@ class CodexStructuredTests(unittest.TestCase):
             for fd in ('45','46'):(directory/fd).unlink()
             # Multiple descriptors for the same main file are not two conversations.
             (directory/'45').symlink_to(self.path)
-            self.assertEqual(adapter.live_rollout(123,self.sid),self.path)
+            self.assertEqual(adapter.live_rollout(123,self.sid).resolve(),self.path.resolve())
             # Following a target symlink must not bypass regular-file verification.
             alias=self.directory/('rollout-alias-'+self.sid+'.jsonl');alias.symlink_to(self.path)
             (directory/'45').unlink();(directory/'44').unlink();(directory/'44').symlink_to(alias)

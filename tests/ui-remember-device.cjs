@@ -62,6 +62,7 @@ async function scenario(browser,base,mobile){
  assert.equal(await paired.locator('#remember-device').isChecked(),false);
  const fresh=await page();await fresh.locator('#update-token').waitFor();assert.equal(await fresh.evaluate(()=>token),'');await fresh.close();
  await settings(paired);await paired.locator('#remember-device').check();await paired.waitForFunction(({key,value})=>localStorage.getItem(key)===value,{key:remembered,value:current});await paired.close();
+ // A stale tab session is not silently changed by another tab pairing. Re-pair it.
  await second.goto('about:blank');await second.goto(base+'/#token='+current);await second.waitForFunction(()=>connectionReady&&!busy);
  // Opt-out removes persistence without signing out the current tab.
  await settings(second);await second.locator('#remember-device').uncheck();assert.equal(await second.evaluate(key=>localStorage.getItem(key),remembered),null);
