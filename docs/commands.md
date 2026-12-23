@@ -1,5 +1,7 @@
 # Supported slash commands
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Development 0.4.0 forwards ordinary text directly even while working/running,
 but every command, whitelisted skill, and model-selection action requires
 idle/done and no earlier unconfirmed accepted input. Harken does not schedule

@@ -1,5 +1,7 @@
 # T3 Code reuse assessment
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Initial read-only assessment, 2026-12-14. The assessment itself copied no upstream code and executed no upstream code. A subsequent user-authorized UI adaptation follows the selective-reuse recommendation; see ui/THIRD_PARTY_NOTICES for implemented attribution and exact scope. The assessment below describes the inspected upstream, not a claim that its entire UI was imported.
 
 ## Recommendation

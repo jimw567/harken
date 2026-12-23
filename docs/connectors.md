@@ -1,5 +1,7 @@
 # Project Data Connectors
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Harken is a reader, not a collector. External tools or cron jobs land small,
 normalized snapshots in a private Harken inbox. Harken never searches dashboard
 files, runs collectors, calls GitHub/Jira, reads their credentials, or schedules
@@ -42,6 +44,7 @@ Example data (synthetic values):
       "base": "main",
       "state": "OPEN",
       "review": "pending 0/1",
+      "review_tooltip": "0 approvals out of 1 tracked human reviewer. Pending: reviewer-one. This is not a required-approval quota or a count of comments resolved.",
       "my_review": "REQUESTED",
       "ci": "running",
       "created": "12-01",
@@ -66,7 +69,11 @@ Producer requirements:
 - `updated_at`: ISO-8601 timestamp with UTC `Z` or explicit numeric offset for
   when this PR data was actually collected. Do not use the exporter run time to
   freshen reused/stale source data. Convert source timezone information in the
-  exporter, not Harken; do not pass ambiguous abbreviations such as MST.
+  exporter, not Harken; do not pass ambiguous abbreviations such as MST. The
+  connector header formats this explicit instant in the viewer's browser/device
+  local time, including its timezone and daylight-saving offset, with no alternate
+  timestamp tooltip. This changes presentation only, not
+  source freshness, stale detection, or the producer's per-PR display labels.
 - `stale`: required boolean. Set true if collection failed, was incomplete, or
   reused old data. Harken also marks data older than two hours or future-dated
   as stale. Stale never means an authoritative empty result.
@@ -85,6 +92,33 @@ Producer requirements:
   labels, not dates for Harken to interpret or calculate. These three fields are
   optional backward-compatible v1 additions and default to `-`; missing `p0`
   defaults false. Do not freshen the source `updated_at` when formatting dates.
+- `review_tooltip`: optional plain text, <=2000 characters, supplied by the producer
+  from its verified review details. Use it to explain the review ratio and name
+  approving, changes-requested, commented, pending, or re-requested reviewers;
+  do not include review bodies, commands, credentials, or markup. Harken displays
+  it as the Review cell's desktop hover tooltip or iPhone tap-to-expand details,
+  without parsing or recomputing verdicts.
+  Missing, empty, or identical-to-cell text produces no Review tooltip. Old
+  snapshots remain valid. Other cell labels and the source timestamp are unchanged.
+- `head_sha`: optional lowercase full 40- or 64-character hexadecimal source-head
+  identity. It is required with `review_followup`, not inferred from local files.
+- `review_followup`: optional current-head workflow metadata, for example:
+  `{"state":"AWAITING_REREVIEW","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requested_at":"2026-12-18T17:00:00Z","reviewers":["reviewer-one"]}`.
+  This is separate from the last formal `review` verdict. Harken displays
+  the compact **Re-review** label in the Review column. Hover/iPhone tap details
+  explain **Awaiting re-review** and include **Last review: changes 0/1**, rather
+  than pretending an outstanding changes-requested verdict is approval. Allowed only for `OPEN`
+  PRs, with a matching `head_sha`, a timestamp no later than snapshot collection,
+  and 1-50 unique reviewer logins. The producer must verify fixes were pushed and
+  re-review was requested from those reviewers for that head, after their earlier
+  actionable feedback. It must remove/update this metadata if the head changes,
+  a requested reviewer submits a subsequent review, the request is withdrawn, or
+  the PR stops being open. Partial responses may retain only verified outstanding
+  reviewers. Do not infer this state from clicking Address comments, local edits,
+  newer commits alone, outdated/resolved threads, or a stale changes-requested
+  verdict. Harken never contacts the forge or declares feedback code-verified
+  fixed; collection and that lifecycle aggregation belong in the producer.
+  Until the producer supplies this metadata, the old display remains unchanged.
 - `viewer_is_author`: optional strict boolean, computed by the external producer
   for its verified viewer account on that exact forge. `true` means the viewer
   authored this PR; `false` means a verified different author. Omit it when
@@ -107,6 +141,27 @@ Producer requirements:
   object fields are not forwarded. Harken validates/renders generic metadata;
   reference recognition and service-specific URL construction belong exclusively
   in the external producer. No metadata means the title stays plain text.
+- `change_tracking`: optional top-level producer-owned object with exactly
+  `{"generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":7}`. Generation is
+  32 lowercase hex characters; version is a strict integer from 1 through
+  9007199254740991. Keep generation/version stable on unchanged exports. Increment
+  version only for meaningful producer-defined content, additions or removals;
+  a changed-back value still advances. Persist these across ordinary producer
+  restarts. Reset generation when deliberately resetting incompatible tracking
+  state; never reuse an old generation with lower versions. Collection/export
+  timestamps and Harken's `snapshot_id` are not content change versions.
+- `field_versions`: optional per-item map, allowed only with `change_tracking`,
+  mapping any of `number`, `title`, `author`, `base`, `state`, `review`, `my_review`,
+  `ci`, `created`, `updated`, `p0` to its last-changed version (strict integers
+  1..current version). A producer initializes newly introduced fields/rows at
+  their current version, and retains the last-changed value on unchanged exports.
+  Missing fields are unmarked, not inferred changed by Harken. Fold displayed
+  review detail/follow-up changes into `review` and title-link changes into
+  `title`. Harken highlights updated text only in **Review**, **My Review**, and
+  **CI**; other field versions remain valid producer metadata but do not add
+  cell highlights. The producer owns all field comparison/aggregation. Harken only compares these versions to the version last
+  acted on through Harken for that PR (plus any migrated view baseline). Do not publish misleading tracking through stale/incomplete/truncated
+  collection; preserve producer comparison history for the next complete export.
 - `truncated`: optional boolean, default false. Set true when the exporter had
   more than 100 matching PRs. Decide selection/order in the exporter; Harken
   preserves item order. Never silently imply a truncated list is complete.
@@ -294,7 +349,7 @@ the header button opens a dedicated full-screen project view, not Settings.
 Each PR card shows every delivered field immediately: PR key/priority, full
 wrapping title, author, base, state, review, personal review, CI, created, and
 updated. Applicable PR actions are direct touch-sized buttons, not an Actions
-menu. Own PRs show Show comments and Address comments; other
+menu. Own PRs show Show comments, Address comments, and Commit & push; other
 PRs show Review, Re-review, Approve, and Post comments. Nothing is hidden behind Details. Metadata and snapshot freshness wrap
 without clipping. The complete delivered list scrolls vertically through as many
 screens as needed, with no pagination or horizontal table scrolling. The Back
@@ -306,7 +361,22 @@ control is added. Changing desktop dock mode closes the view. Closing the panel,
 losing the connection, or losing authorization
 cancels pending display updates; old project responses cannot populate a newly
 selected project. The panel does not fetch while hidden or on every conversation
-poll. Open, project switch, and explicit Refresh read the landed snapshot only.
+poll or when a newer producer version is announced. Refresh is event-driven:
+opening the view, switching to a different thread while the desktop dock is open
+(including another thread in the same project), or explicit Refresh reads the
+landed snapshot. Reselecting the current thread does not reload the table. A
+closed connector stays closed and does not fetch on thread switches. On phones,
+switching threads closes the connector dialog; reopening reads the destination's
+snapshot. Ordinary thread polls may update the header highlight, but never reload the
+open table just because the producer version changed.
+The thread sidebar additionally shows the delivered project list's size as a bare
+number. The existing authenticated `/api/threads` response includes
+`project_pr_counts`, keyed only by currently authorized workspace paths, using
+local validated snapshots (one read per shared mapping per listing). Known zero
+is shown; unmapped/unavailable data is omitted, and stale counts remain snapshot
+counts rather than live service claims. This adds no browser endpoint calls,
+collector execution, or GitHub queries. A truncated snapshot's count is the size
+actually delivered, not an inferred larger total.
 
 The Data connectors Settings section only shows configuration status and
 explains the private-inbox handoff; it does not show or launch PR browsing. The
@@ -319,6 +389,51 @@ Opening/refreshing the PR view does not alter drafts, receipts, read-aloud, CLI
 input, or transcript history. Refresh reads the inbox only; it never triggers a
 collector. PR links open in the normal external browser.
 
+### Producer-Reported Update Highlights
+
+The data-connector header button turns **bright yellow** when the producer's
+current rows include producer-marked updates not yet acted on through Harken. Only
+producer-marked updates in **Review**, **My Review**, and **CI** use bright yellow
+text, on phone cards and desktop tables. No extra update dots are shown. All
+other columns keep their normal text color even when the producer marks them
+changed. Accessibility descriptions retain the update indication; iPhone review
+disclosures remain tappable. Conversation unread dots are unchanged. No change
+in status labels, cell values, sorting, or collector behavior is inferred by
+Harken. Legacy snapshots without version metadata show no update highlights. Identical periodic exports do not create updates;
+removed PRs do not leave a sticky header update because there is no current row to act on.
+
+Harken stores per-PR action acknowledgments in its private journal, keyed by
+repository, producer generation, and PR number, shared across phone/web/desktop.
+Opening, focus, refresh, thread switching, and polling never clear highlights.
+Any applicable PR action button can handle that PR's displayed update only after
+its exact prompt receives a matching accepted/observed send receipt. This means
+**action forwarded**, not review/approval completion, success, or a changed forge
+status. Canceled, rejected, failed, or uncertain sends do not clear updates.
+
+Snapshot GETs advertise `ack_policy: "action"` and a per-item `handled_version`.
+Tracked actions attach bounded `pr_action` metadata (generation, version,
+`snapshot_id`, PR number, action name) to the normal `/api/send` request. It is
+journaled with the exact request, not inserted into the CLI prompt. Only after
+confirmed forwarding does `POST /api/project-prs/action` send that metadata plus
+live thread ID and send `request_id`. The server verifies the accepted/observed,
+forwarded receipt for the same live session and exact metadata, re-reads the
+fresh complete producer snapshot, then acknowledges only that PR/version.
+Changed/stale/unavailable/truncated snapshots, wrong receipts, and old identities
+are rejected. Other PRs and newer updates stay marked. No retry of either the
+prompt or uncertain acknowledgment is scheduled. The retired `/seen` endpoint
+rejects old clients rather than silently clearing updates on view.
+
+Confirmed acknowledgment immediately clears only that PR's current highlights;
+subsequent event-driven reads use shared per-PR handled versions. Previously
+stored viewed versions are retained only as migration baselines; new views never
+advance them. All state is Harken-owned: no producer file writes, field-value
+diffing, collection, forge calls, or fabricated completion. The existing thread
+poll carries only authorized-project update summaries. If an update arrives
+while you stay on one thread, use Refresh or switch away and back to load it.
+Backend restart, UI reload, and a native rebuild are required for this policy;
+the native `project_prs_seen` IPC name is retained but validates the new exact
+seven-field action receipt and posts only to `/api/project-prs/action`.
+
 ### One-Click CLI Actions
 
 Each PR has its own full-width action row below the data, on desktop and phone.
@@ -326,7 +441,7 @@ Actions use the producer's explicit ownership hint:
 
 | Snapshot ownership | Available actions |
 | --- | --- |
-| Your PR (`viewer_is_author: true`) | Show comments, Address comments |
+| Your PR (`viewer_is_author: true`) | Show comments, Address comments, Commit & push |
 | Another user's PR (`viewer_is_author: false`) | Review, Re-review, Approve, Post comments |
 | Unknown (field omitted) | All actions shown disabled with an explanation |
 
@@ -338,9 +453,11 @@ wrap into additional lines when needed instead of abbreviating or clipping
 labels. Existing guards determine whether those buttons are enabled. Tooltips
 and accessibility labels also explain author notifications for Approve/Post comments.
 Actions send one fixed natural-language prompt through the **same submission path
-as the composer**, without requiring Enter. Approve and Post comments first show
-an explicit confirmation naming the validated PR URL and external GitHub/messaging
-writes; Cancel sends nothing. Other actions remain direct. Guards run again after
+as the composer**, without requiring Enter. Approve, Post comments, and
+Commit & push first show an explicit confirmation naming the validated PR URL
+and the requested external writes; Cancel sends nothing. Commit & push explains
+that local fixes will be published to the PR source branch, without force push,
+review requests, or messages. Other actions remain direct. Guards run again after
 confirmation, so a changed thread/snapshot cannot reuse stale consent. The full
 validated PR URL identifies the repository/number. Snapshot titles or
 producer-provided commands are never interpolated into a prompt. Every action
@@ -357,12 +474,21 @@ the live PR author and messaging service, never PR-supplied destinations.
 - **Approve** requires confirmation, then requests the CLI's PR skill to pin the
   live head SHA and verify that exact code was reviewed in this CLI conversation.
   No prior verified review requires a full current-diff review; an older reviewed
-  SHA requires reviewing all intervening changes. Unreviewed code, incomplete
-  coverage and unresolved findings block approval. All of the user's actionable
-  feedback must also be verified addressed. Immediately before approval, refresh
-  the live head, stop if it moved, and explicitly submit against the reviewed
-  commit SHA. If anything remains unresolved/unverified it must report blockers
-  without approving or messaging. Only after confirmed approval may the CLI's
+  SHA requires reviewing all intervening changes. The confirmation explicitly
+  allows known, independently verified non-blocking P3 findings to remain open,
+  including P3 test-assertion or optimized-path coverage weaknesses. A known test
+  weakness is not itself incomplete review coverage. Unreviewed code, incomplete
+  review coverage, P0/P1/P2 findings, unclear severity, and other blocking or
+  unverified issues still block approval. Every actionable item must be verified
+  addressed or individually accepted as non-blocking P3 with code evidence and a
+  reason; a P3 label or author assurance alone is insufficient. Do not downgrade
+  findings to approve. Use the PR skill's explicit P3 opt-in and exact own-thread
+  allowlist; an unsupported skill must stop, not bypass its gates. Accepted issues
+  stay unresolved, never falsely marked addressed or resolved. The result lists
+  their references, remaining limitations, and acceptance reasons. Immediately
+  before approval, refresh the live head, stop if it moved, and explicitly submit
+  against the reviewed commit SHA. Any item outside this exception means report
+  blockers without approving or messaging. Only after confirmed approval may the CLI's
   available messaging skill verify the live PR author and their messaging
   identity, then send one short linked approval notification. Never guess a
   recipient; if verification fails, report approval succeeded but notification
@@ -405,8 +531,27 @@ the live PR author and messaging service, never PR-supplied destinations.
   messaging, resolution, approval, merging, or uncertain external retry is
   authorized by this button.
 
-Harken does **not** call GitHub or a messaging service, post a review, approve,
-or merge itself. The PR
+- **Commit & push** requires confirmation, then asks the CLI to publish only
+  prepared fixes for this exact PR from the current CLI conversation. Live
+  ownership, open/non-draft state, checkout, source repository/branch (including
+  forks), explicit push destination and non-divergent head must be verified.
+  The CLI inspects staged/unstaged/untracked work and unpushed commits, preserves
+  unrelated work, and stops without changing the index if unrelated staged work
+  exists. It stages only verified paths/hunks, checks for secrets/private or
+  generated data, and runs relevant tests against the exact candidate. Ambiguous
+  scope, failed or unverified required tests, and unexpected head/index/remote
+  changes block publication. The confirmed request authorizes a focused commit
+  when needed and one normal non-force push to the verified PR source ref; an
+  already committed, verified PR-scoped change can be pushed without an empty
+  commit. It does not amend/rewrite history, switch branches, stash/reset/discard
+  work, bypass hooks, re-request review, post comments, notify, approve, merge,
+  or resolve threads. Failed or uncertain pushes are reported without automatic
+  retries or rebase/merge repairs. The CLI reports actual commit/push results
+  and tests; a green sent marker is not proof of publication. Ordinary skill,
+  repository, and tool permissions still apply. Address comments remains local-only.
+
+Harken does **not** run git, call GitHub or a messaging service, post a review,
+approve, or merge itself. The PR
 skill must exist in the selected CLI environment; this is not a dependency of
 Harken's receiver. The CLI's tools, skill rules, and permissions own execution.
 No claim is made that transport acknowledgment proves an action succeeded.

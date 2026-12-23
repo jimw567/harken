@@ -1,5 +1,7 @@
 # Quick Start
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.4.0 from the unchanged published 0.2.3 beta. Development 0.4.0 is a breaking API requiring matching 0.4.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
 
 ## Install and Start
@@ -52,9 +54,10 @@ rotate the token.
 To revoke the token, explicitly start with `--rotate-token`. When the new server
 starts, all clients need the new token; combine with `--show-token` or a QR option
 for explicit pairing output. In an existing browser tab, use Settings >
-Connection, paste only the new token, and click Reconnect. Only a rejected token
-displays Update token in the main conversation. Connection failures show a retry
-notice without requesting a new token. Close the browser tab when finished.
+Connection, paste only the new token, and click Reconnect. Missing credentials
+show Pair this device; an actually rejected saved token shows Update token.
+Connection failures show a retry notice without requesting a new token. Sign out
+with Forget this device on shared devices; closing a remembered tab is not logout.
 
 For another computer, use your own SSH local forward rather than exposing the server:
 
@@ -63,11 +66,14 @@ ssh -N -L 4317:127.0.0.1:4317 USER@HOST
 ```
 
 Open the explicit pairing URL through that forward. Use a trusted browser/device.
-The token remains in origin-scoped, tab-session `sessionStorage`; some UI
-preferences persist locally. Tab/browser closure may lose the grant. A
-user-managed password manager or private QR is an optional way to retain pairing
-details. Native desktop tokens remain in process memory only. Neither token
-`localStorage` nor an OS credential vault is added.
+The token defaults to origin-scoped tab-session `sessionStorage`. On your private
+phone, enable **Settings > Connection > Remember this device** to save the verified
+token in `localStorage` for later tabs/browser sessions. This grants browser users
+access to your coding sessions; do not enable it on shared devices. **Forget this
+device** signs out this tab and removes persistence, preserving drafts/receipt IDs.
+Private mode, cleared site data, or a different browser/home-screen app/origin may
+still require pairing. Keep your private QR/password-manager copy as a fallback.
+Native desktop tokens remain in memory only; no OS credential vault is added.
 
 For direct browser access without an SSH forward, use an optional trusted HTTPS
 reverse proxy and the exact `--public-origin` on an approved private LAN/VPN.

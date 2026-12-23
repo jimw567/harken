@@ -1,5 +1,7 @@
 # Windows Desktop Quick Start
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 This guide covers development 0.4.0 and distinguishes the unchanged published
 0.2.3 Beta downloads. Development requires matching 0.4.x UI/server/native
 components; a published 0.2.3 installer cannot use a 0.4.x server. Harken connects
@@ -76,8 +78,9 @@ SSH connection flow; current feature descriptions below apply to 0.4.x.
 The SSH hostname is remembered locally. The token is held only in native process
 memory and is discarded on disconnect/exit. No token `localStorage` or OS
 credential vault is added. You may retain pairing details in your own password
-manager or a private QR; neither is managed by Harken. Browser authentication
-remains in tab-session `sessionStorage`, which may be lost on tab/browser closure.
+manager or a private QR. Browser authentication defaults to tab-session
+`sessionStorage`; its separate Remember this device option persists a verified
+token in that browser only. It does not enable native desktop token persistence.
 No separate Termius or editor-owned forward is needed; the app reserves its own
 local port and forwards remote 127.0.0.1:4317. Keep the server's remote port at
 4317 for this client. No unauthenticated API is added; Host/Origin guards and

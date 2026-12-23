@@ -96,9 +96,13 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  status='working';await refresh();status='idle';await refresh();await recording();
  assert.deepEqual(await page.evaluate(()=>window.cues.at(-1)),'Draft ready','CLI pause with an unsent draft returns to command-ready, not a fresh prompt');
  assert.match(await page.locator('#voice-readiness').textContent(),/Draft ready.*over and out/);
+ const beforeDiscard=await page.evaluate(()=>window.cues.length);
  await finishClip('discard');await resolveClip();await recording();
  assert.equal(await page.locator('#voice-readiness').textContent(),'Ready for prompt');
- assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Discarded');
+ assert.deepEqual(await page.evaluate(start=>window.cues.slice(start),beforeDiscard),['Discarded','Ready for prompt'],'Discard confirms once, then announces readiness through the normal capture gate');
+ assert.deepEqual(await page.evaluate(start=>window.cueMicCounts.slice(start),beforeDiscard),[0,0],'Discard and readiness speech are never recorded');
+ await refresh();await page.waitForTimeout(80);
+ assert.equal(await page.evaluate(()=>window.cues.length),beforeDiscard+2,'Polls do not repeat discard readiness');
  // Cancellation prevents late transcription, announcements and capture restart.
  await finishClip('Late ignored');const beforeCancel=await page.evaluate(()=>window.cues.length);await page.locator('#handsfree').click();await resolveClip();await page.waitForTimeout(80);
  assert.equal(await page.evaluate(()=>window.activeTracks),0);assert.equal(await page.evaluate(()=>window.grantedTracks),0,'Stop releases even a muted granted stream');assert.equal(await page.evaluate(()=>window.cues.length),beforeCancel);assert.equal(await page.locator('#prompt').inputValue(),'');
@@ -272,7 +276,16 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  assert.equal(await page.evaluate(()=>window.activeTracks),0);
  assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Discarded');
  assert.equal(await page.locator('#prompt').inputValue(),'');
- await page.evaluate(()=>{window.holdCue=false;window.cue.onend();});await recording();
+ const duringDiscard=await page.evaluate(()=>window.cues.length);
+ status='working';await refresh();
+ await page.evaluate(()=>{window.holdCue=false;window.cue.onend();});await page.waitForTimeout(80);
+ assert.equal(await page.evaluate(()=>window.cues.length),duringDiscard,'Discard never announces readiness while CLI is working');
+ assert.equal(await page.evaluate(()=>window.activeTracks),0);
+ status='blocked';await refresh();await page.waitForTimeout(50);
+ assert.equal(await page.evaluate(()=>window.cues.length),duringDiscard,'Blocked CLI stays silent after Discarded');
+ status='idle';await refresh();await recording();
+ assert.equal(await page.evaluate(()=>window.cues.at(-1)),'Ready for prompt','Readiness is deferred until the same CLI is ready');
+ assert.equal(await page.evaluate(()=>window.cues.length),duringDiscard+1);
  await page.evaluate(()=>{const input=document.getElementById('prompt');input.value='Keep my draft';input.dispatchEvent(new Event('input'));window.holdCue=true;});
  await finishClip('stop listening');await resolveClip();
  await page.waitForFunction(()=>!handsfree&&!dictRecorder&&voiceCueKind==='stopped');
@@ -303,7 +316,21 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  assert.equal(await page.evaluate(()=>handsfree),false,'Superseded uncertain receipt stops explicitly instead of stranding capture');
  assert.match(await page.locator('#voice-feedback').textContent(),/another client replaced/);
  submission=null;await page.evaluate(()=>{submissions.delete(selected);save('submission',selected,null);composer();});
- await page.locator('#handsfree').click();await recording();await page.evaluate(()=>clearConnectionView());
+ // Discard confirmation cannot announce readiness after Stop/thread change.
+ for(const exit of ['stop','thread']){
+  await page.locator('#handsfree').click();await recording();
+  await page.evaluate(()=>{window.holdCue=true;document.getElementById('prompt').value='Discard fixture';voiceTranscript('discard',voiceEpoch,selected);});
+  await page.waitForFunction(()=>!dictRecorder&&voiceCueKind==='discard');
+  const count=await page.evaluate(()=>window.cues.length);
+  await page.evaluate(exit=>{window.lateDiscardCue=window.cue;if(exit==='stop')stopHandsfree();else selectThread(selected);window.holdCue=false;window.lateDiscardCue.onend?.();},exit);
+  await page.waitForTimeout(80);assert.equal(await page.evaluate(()=>window.cues.length),count,exit+' cancels pending discard readiness');
+  assert.equal(await page.evaluate(()=>window.grantedTracks),0);
+ }
+ await page.locator('#handsfree').click();await recording();
+ const beforeExpired=await page.evaluate(()=>window.cues.length);
+ await page.evaluate(()=>voiceDelivery(selected,{thread:selected,request_id:'expired',state:'discarded'}));
+ assert.equal(await page.evaluate(()=>window.cues.length),beforeExpired,'Expired delivery metadata is not the voice discard command');
+ await page.evaluate(()=>clearConnectionView());
  assert.equal(await page.evaluate(()=>window.grantedTracks),0,'Disconnect clears retained microphone');
  assert.equal(await page.evaluate(()=>handsfree),false);
  assert.equal(await page.locator('#voice-readiness').isVisible(),false,'Readiness line disappears when hands-free ends');

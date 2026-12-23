@@ -1,5 +1,7 @@
 # Composer Dictation
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 The browser and native Windows Tauri UI share composer dictation and readback
 controls, gated by actual browser/WebView APIs and user microphone permission.
 Open the browser Harken server on localhost (including an SSH localhost forward)

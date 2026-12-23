@@ -1,5 +1,7 @@
 # CLI model selection
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Open the model picker using the CLI/model button directly in the composer on
 desktop and phones, without opening the phone's `+` More menu. The picker retains its
 searchable provider/model interaction on both layouts. Harken loads

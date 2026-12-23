@@ -27,7 +27,7 @@ function registry(initial=fixtures){
 async function client(browser,base,shared,{native=false,mobile=false}={}){
  const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1440,height:1000}});
  const page=await context.newPage(),errors=[],calls=[],writes=[];
- const control={read:null,write:null,registry:shared,host:'host-a',messages:[{id:'before-clear',role:'user',text:'History before clear'}]};
+ const control={read:null,write:null,discoveryIncomplete:false,registry:shared,host:'host-a',messages:[{id:'before-clear',role:'user',text:'History before clear'}]};
  page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(reversed=>{
   // Old client-local preferences must never become authoritative again.
@@ -52,6 +52,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
  }
  async function save(payload,transport){
   writes.push({payload:structuredClone(payload),transport});
+  if(control.discoveryIncomplete){const error=new Error('A Herdr server is unreachable or live discovery is incomplete. Thread order cannot be saved until discovery recovers.');error.status=503;error.code='discovery_incomplete';throw error;}
   const gate=control.write;control.write=null;
   if(gate?.fail){gate.started.resolve();const error=new Error('Synthetic connection lost');error.network=true;throw error;}
   const result=control.registry.save(payload);
@@ -84,7 +85,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
   }catch(error){
    if(error.network)return route.abort('failed');
    if(!error.status)throw error;
-   return route.fulfill({status:error.status,json:{error:error.message}});
+   return route.fulfill({status:error.status,json:{error:error.message,...(error.code?{code:error.code}:{})}});
   }
  });
  const connect=async host=>{await page.locator('#ssh-target').fill(host);await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();await page.locator('button.thread').first().waitFor();};
@@ -174,6 +175,17 @@ async function numbered(client,expected){
   staleRead.release.resolve();await desktop.settle();
   assert.equal(desktop.writes.length,beforeConflict+1,'A stale read finishing must not cause a retry');
   await desktop.refresh();await numbered(desktop,expected);
+  // A persistently incomplete provider is not a CAS conflict. Report its cause
+  // on web/phone/native and retain confirmed order; normal polls never retry.
+  for(const current of clients){
+   await current.refresh();const before=current.writes.length;current.control.discoveryIncomplete=true;
+   await current.move(expected[0],'Move down');await current.settle();
+   assert.equal(current.writes.length,before+1);await numbered(current,expected);
+   assert.match(await current.page.locator('#notice').textContent(),/Herdr server is unreachable.*until discovery recovers.*Nothing retried/);
+   assert.doesNotMatch(await current.page.locator('#notice').textContent(),/Thread order changed|Refresh before trying again/);
+   await current.refresh();assert.equal(current.writes.length,before+1,'Incomplete discovery never triggers a retry');
+   current.control.discoveryIncomplete=false;
+  }
   // A pre-save GET completing after a successful POST must not restore old positions.
   const oldRead=desktop.holdRead();await a.evaluate(()=>{void refresh();});await oldRead.started.promise;
   await desktop.move(expected[1],'Move down');await a.waitForFunction(()=>!orderSaving);

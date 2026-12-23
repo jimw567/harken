@@ -34,6 +34,8 @@ async function scenario(browser,base,native,mobile){
  messages.push({id:'user-one',role:'user',text:'<pasted_content id="fixture">\nFirst buffered prompt\n</pasted_content id="fixture">',timestamp:stamp},{id:'answer-one',role:'assistant',text:'First answer'},{id:'answer-one-more',role:'assistant',text:'First answer update'});
  await refresh();
  assert.equal(await page.locator('.sent-prompt').count(),1);
+ assert.equal((await page.locator('[data-message-id=user-one] .markdown').textContent()).trim(),'First buffered prompt','CLI paste wrapper is not displayed as prompt text');
+ assert.equal(await page.evaluate(()=>visibleHistory.get(scope()+':'+selected).get('user-one').text),messages.find(message=>message.id==='user-one').text,'Raw history remains intact for matching');
  assert.equal(await page.locator('[data-message-id=answer-one]').getAttribute('data-reply-to'),'["user-one"]');
  assert.equal(await page.locator('[data-message-id=answer-one-more]').getAttribute('data-reply-to'),'["user-one"]');
  assert.equal(await page.locator('.prompt-pair-status,.response-pair').count(),0,'Pairing adds no visible annotations');

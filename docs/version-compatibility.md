@@ -1,5 +1,7 @@
 # Version Compatibility
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 This checkout is development **0.4.0**, a breaking API change. The desktop/native
 client, bundled web UI, and server must all be from the **0.4.x** release line
 and report protocol version 1. Patch differences within that line may be

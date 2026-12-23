@@ -3,10 +3,12 @@
 mod native_stt;
 mod native_voice;
 
+use base64::Engine;
 use serde_json::Value;
 use std::{
     net::TcpListener,
     process::{Child, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tauri::Manager;
@@ -18,9 +20,13 @@ struct Connection {
     child: Option<Child>,
     port: u16,
     retry_after: Instant,
+    tunnel_identity: Arc<()>,
 }
 impl Connection {
     fn stop(&mut self) {
+        // start() always stops first, so even failed restarts invalidate snapshots.
+        // A retained Arc prevents identity reuse while a music request is in flight.
+        self.tunnel_identity = Arc::new(());
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -149,7 +155,7 @@ fn valid_search_route(path: &str) -> bool {
 }
 fn route(path: &str) -> Result<(), String> {
     if valid_search_route(path) { return Ok(()); }
-    if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" {
+    if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" || path == "/api/music" {
         return Ok(());
     }
     if let Some(query) = path.strip_prefix("/api/project-prs?") {
@@ -307,6 +313,7 @@ async fn connect(
         child: None,
         port: 0,
         retry_after: Instant::now(),
+        tunnel_identity: Arc::new(()),
     };
     ready(&mut connection).await?;
     *state = Some(connection);
@@ -318,7 +325,7 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
-    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?"))
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?") || path == "/api/music")
         && error.starts_with("Harken server returned HTTP ")
 }
 #[tauri::command]
@@ -343,7 +350,7 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
     match request(connection, &path).await {
         Ok(value) => Ok(value),
         Err(error) => {
-            // Optional search/project views can fail while core session reads
+            // Optional search/project/music views can fail while core session reads
             // remain healthy. Application HTTP errors do not reset the tunnel.
             if optional_read_error(&path, &error) { return Err(error); }
             connection.stop();
@@ -399,8 +406,28 @@ fn allowed_personal_skill(text: &str, policy: &Value) -> bool {
         && entries.iter().all(|entry| entry.as_str().map(valid_personal_skill_name).unwrap_or(false))
         && entries.iter().any(|entry| entry.as_str() == Some(command))
 }
+fn valid_pr_action_fields(payload: &Value) -> bool {
+    for (key, length) in [("generation", 32), ("snapshot_id", 64)] {
+        let Some(id) = payload[key].as_str() else { return false; };
+        if id.len() != length || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return false;
+        }
+    }
+    // as_u64 rejects floats and booleans, including integral-looking 1.0.
+    payload["version"].as_u64().map(|version| (1..=9_007_199_254_740_991).contains(&version)).unwrap_or(false)
+        && payload["number"].as_u64().map(|number| (1..=9_999_999_999).contains(&number)).unwrap_or(false)
+        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push"))
+}
+fn valid_prompt_pr_action(pr_action: Option<&Value>, has_attachments: bool) -> bool {
+    let Some(payload) = pr_action else { return true; };
+    let Some(object) = payload.as_object() else { return false; };
+    let fields = ["generation", "version", "snapshot_id", "number", "action"];
+    !has_attachments && object.len() == fields.len()
+        && object.keys().all(|key| fields.contains(&key.as_str()))
+        && valid_pr_action_fields(payload)
+}
 #[tauri::command]
-async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+async fn send_prompt(thread: String, request_id: String, text: String, attachment_ids: Option<Vec<String>>, pr_action: Option<Value>, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     let custom_command = text.trim_start().starts_with('/')
         && !["/cost", "/context", "/clear", "/compact"].contains(&text.as_str())
         && !valid_rename(&text);
@@ -409,6 +436,9 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
         || text.trim().is_empty() || text.len() > 32768 || text.trim_start().starts_with('<') || (custom_command && personal_skill_command(&text).is_none())
         || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err("Invalid bounded plain-text submission.".into());
+    }
+    if !valid_prompt_pr_action(pr_action.as_ref(), attachment_ids.is_some()) {
+        return Err("Invalid project PR action metadata or attachment combination. Nothing sent.".into());
     }
     let state = state.0.lock().await;
     let connection = state.as_ref().ok_or("Connect first. Nothing sent.")?;
@@ -422,8 +452,13 @@ async fn send_prompt(thread: String, request_id: String, text: String, attachmen
         }
     }
     // Fixed endpoint, one attempt, never restart/reconnect-and-send.
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client.")?;
     let mut payload = serde_json::json!({"thread":thread,"request_id":request_id,"text":text});
+    // Metadata only: never rewrite the prompt or grant operations from its action.
+    if let Some(action) = pr_action {
+        payload["pr_action"] = action;
+    }
     if let Some(ids) = attachment_ids {
         if ids.len() != 1 || ids[0].len() != 36 || text.trim_start().starts_with('/') { return Err("Invalid screenshot references".into()); }
         payload["attachment_ids"] = serde_json::json!(ids);
@@ -445,6 +480,13 @@ fn valid_thread_order(payload: &Value) -> bool {
         && ids.len() <= 1024 && ids.iter().all(|value| value.as_str().map(|id| id.len() == 64
             && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && unique.insert(id)).unwrap_or(false))
 }
+fn thread_order_error(status: u16, body: Option<&Value>) -> &'static str {
+    if status == 503 && body.and_then(|value| value.get("code")).and_then(Value::as_str) == Some("discovery_incomplete") {
+        "A Herdr server is unreachable or live discovery is incomplete. Thread order cannot be saved until discovery recovers."
+    } else {
+        "Thread order changed or save was not confirmed. Refresh before trying again."
+    }
+}
 #[tauri::command]
 async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     if !valid_thread_order(&payload) { return Err("Invalid thread order. Nothing saved.".into()); }
@@ -453,11 +495,77 @@ async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Re
     if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
-    let response = client.post(format!("http://127.0.0.1:{}/api/thread-order", connection.port))
+    let mut response = client.post(format!("http://127.0.0.1:{}/api/thread-order", connection.port))
         .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
         .send().await.map_err(|_| "Thread order save unconfirmed. Refresh before trying again; nothing retried.")?;
-    if !response.status().is_success() { return Err("Thread order changed or save was not confirmed. Refresh before trying again.".into()); }
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        // Recognize one bounded machine code, never surface arbitrary server text.
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= 4096 => body.extend_from_slice(&chunk),
+                Ok(None) => break,
+                _ => { body.clear(); break; }
+            }
+        }
+        let value = serde_json::from_slice::<Value>(&body).ok();
+        return Err(thread_order_error(status, value.as_ref()).into());
+    }
     response.json().await.map_err(|_| "Thread order response unavailable. Refresh; nothing retried.".into())
+}
+fn valid_project_prs_seen(payload: &Value) -> bool {
+    let Some(object) = payload.as_object() else { return false; };
+    let fields = ["thread", "generation", "version", "snapshot_id", "number", "action", "request_id"];
+    if object.len() != fields.len() || object.keys().any(|key| !fields.contains(&key.as_str())) { return false; }
+    let Some(thread) = payload["thread"].as_str() else { return false; };
+    let Some(request_id) = payload["request_id"].as_str() else { return false; };
+    valid_interrupt_identifiers(thread, request_id) && valid_pr_action_fields(payload)
+}
+#[tauri::command]
+async fn project_prs_seen(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_project_prs_seen(&payload) { return Err("Invalid project PR action acknowledgment. Nothing saved.".into()); }
+    let state = state.0.lock().await;
+    let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+    if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+    // Acknowledgment metadata only: keep the connection lock through one fixed POST.
+    // No prompts, retries, reconnects or tunnel changes on any failure.
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/project-prs/action", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
+        .send().await.map_err(|_| "Project PR action acknowledgment unconfirmed. Refresh; nothing retried.")?;
+    if !response.status().is_success() { return Err("Project PR action acknowledgment was not saved or confirmed. Refresh; nothing retried.".into()); }
+    response.json().await.map_err(|_| "Project PR action acknowledgment response unavailable. Refresh; nothing retried.".into())
+}
+fn valid_thread_activity(payload: &Value) -> bool {
+    let Some(object) = payload.as_object() else { return false; };
+    let fields = ["thread", "response_token", "visited"];
+    if object.len() != fields.len() || object.keys().any(|key| !fields.contains(&key.as_str())) { return false; }
+    let Some(thread) = payload["thread"].as_str() else { return false; };
+    let Some(visited) = payload["visited"].as_bool() else { return false; };
+    let valid_id = |id: &str| id.len() == 64
+        && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    let response_token = &payload["response_token"];
+    valid_id(thread)
+        && (response_token.is_null() || response_token.as_str().map(valid_id).unwrap_or(false))
+        && (visited || !response_token.is_null())
+}
+#[tauri::command]
+async fn thread_activity(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_thread_activity(&payload) { return Err("Invalid thread activity. Nothing saved.".into()); }
+    let state = state.0.lock().await;
+    let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+    if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+    // Display metadata only: one fixed POST, never a prompt, retry or reconnect.
+    // Failures leave the existing tunnel and prompt delivery state unchanged.
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(Duration::from_secs(10)).build().map_err(|_| "Cannot create HTTP client.")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/thread-activity", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token).json(&payload)
+        .send().await.map_err(|_| "Thread activity save unconfirmed. Refresh; nothing retried.")?;
+    if !response.status().is_success() { return Err("Thread activity was not saved or confirmed. Refresh; nothing retried.".into()); }
+    response.json().await.map_err(|_| "Thread activity response unavailable. Refresh; nothing retried.".into())
 }
 fn valid_interrupt_identifiers(thread: &str, request_id: &str) -> bool {
     thread.len() == 64
@@ -623,12 +731,215 @@ async fn upload_attachment(payload: Value, state: tauri::State<'_, Backend>) -> 
     if !response.status().is_success() { return Err("Screenshot rejected; prompt not sent".into()); }
     response.json().await.map_err(|_| "Upload response unavailable; prompt not sent".into())
 }
+const MAX_MUSIC_BYTES: usize = 256 * 1024 * 1024;
+const MAX_MUSIC_BASE64: usize = ((MAX_MUSIC_BYTES + 2) / 3) * 4;
+const MAX_MUSIC_CHUNK: usize = 1024 * 1024;
+const MAX_MUSIC_SETTINGS: usize = 64 * 1024;
+
+struct MusicConnection {
+    port: u16,
+    token: String,
+    tunnel_identity: Arc<()>,
+}
+impl MusicConnection {
+    fn snapshot(connection: &Connection) -> Self {
+        Self {
+            port: connection.port,
+            token: connection.token.clone(),
+            tunnel_identity: Arc::clone(&connection.tunnel_identity),
+        }
+    }
+    fn matches(&self, connection: &Connection) -> bool {
+        Arc::ptr_eq(&self.tunnel_identity, &connection.tunnel_identity)
+            && self.port == connection.port && self.token == connection.token
+    }
+}
+async fn finish_music_request(state: &Backend, snapshot: &MusicConnection, result: Result<Value, String>) -> Result<Value, String> {
+    let state = state.0.lock().await;
+    if !state.as_ref().map_or(false, |connection| connection.child.is_some() && snapshot.matches(connection)) {
+        return Err("Music connection changed. Refresh after reconnecting; nothing retried.".into());
+    }
+    result
+}
+
+fn valid_music_uuid(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(index, byte)| {
+        if [8, 13, 18, 23].contains(&index) { byte == b'-' }
+        else { byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) }
+    })
+}
+fn valid_music_mime(mime: &str) -> bool {
+    ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac"].contains(&mime)
+}
+fn music_settings_body(payload: &Value) -> Result<Vec<u8>, String> {
+    let body = serde_json::to_vec(payload).map_err(|_| "Invalid music settings JSON.")?;
+    if body.len() > MAX_MUSIC_SETTINGS { return Err("Music settings exceed 64 KiB. Nothing saved.".into()); }
+    Ok(body)
+}
+fn music_base64_size(encoded_len: usize, padding: usize) -> Option<usize> {
+    if encoded_len == 0 || encoded_len > MAX_MUSIC_BASE64 || encoded_len % 4 != 0 || padding > 2 {
+        return None;
+    }
+    let size = (encoded_len / 4 * 3).checked_sub(padding)?;
+    if size == 0 || size > MAX_MUSIC_BYTES { None } else { Some(size) }
+}
+fn music_upload_body(payload: &Value) -> Result<(String, Vec<u8>), String> {
+    let object = payload.as_object().ok_or("Invalid music upload object.")?;
+    let fields = ["upload_id", "name", "mime", "data_base64"];
+    if object.len() != fields.len() || object.keys().any(|key| !fields.contains(&key.as_str())) {
+        return Err("Invalid music upload fields.".into());
+    }
+    let upload_id = payload["upload_id"].as_str().ok_or("Invalid music upload ID.")?;
+    let name = payload["name"].as_str().ok_or("Invalid music display name.")?;
+    let mime = payload["mime"].as_str().ok_or("Invalid music MIME type.")?;
+    let encoded = payload["data_base64"].as_str().ok_or("Invalid music base64 data.")?;
+    if !valid_music_uuid(upload_id) || name.trim().is_empty() || name.len() > 512
+        || name.chars().any(|c| c.is_control() || c == '/' || c == '\\') || !valid_music_mime(mime) {
+        return Err("Invalid bounded music metadata. Nothing uploaded.".into());
+    }
+    let padding = if encoded.ends_with("==") { 2 } else if encoded.ends_with('=') { 1 } else { 0 };
+    let size = music_base64_size(encoded.len(), padding).ok_or("Music must be nonempty and at most 256 MiB.")?;
+    let body = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid music base64 data.")?;
+    if body.len() != size || body.len() > MAX_MUSIC_BYTES { return Err("Invalid bounded music data.".into()); }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("upload_id", upload_id).append_pair("name", name).append_pair("mime", mime).finish();
+    Ok((format!("/api/music/upload?{}", query), body))
+}
+fn music_audio_end(id: &str, offset: u64, length: u64) -> Result<u64, String> {
+    if !valid_music_uuid(id) || offset > MAX_MUSIC_BYTES as u64 || !(1..=MAX_MUSIC_CHUNK as u64).contains(&length) {
+        return Err("Invalid bounded music audio request.".into());
+    }
+    Ok(offset + length - 1)
+}
+fn music_decimal(value: &str) -> Option<u64> {
+    if value.is_empty() || value.len() > 20 || !value.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    value.parse().ok()
+}
+fn music_audio_response_size(status: u16, mime: &str, content_length: Option<&str>, content_range: Option<&str>, offset: u64, length: u64) -> Result<Option<usize>, String> {
+    let invalid = "Invalid bounded music audio response.";
+    if !valid_music_mime(mime) || offset > MAX_MUSIC_BYTES as u64 || !(1..=MAX_MUSIC_CHUNK as u64).contains(&length) {
+        return Err(invalid.into());
+    }
+    let declared = match content_length {
+        Some(value) => Some(music_decimal(value).filter(|size| *size <= length).ok_or(invalid)? as usize),
+        None => None,
+    };
+    match status {
+        200 if offset == 0 && content_range.is_none() => Ok(declared),
+        206 => {
+            let value = content_range.and_then(|value| value.strip_prefix("bytes ")).ok_or(invalid)?;
+            let (bounds, total) = value.split_once('/').ok_or(invalid)?;
+            let (start, end) = bounds.split_once('-').ok_or(invalid)?;
+            let start = music_decimal(start).ok_or(invalid)?;
+            let end = music_decimal(end).ok_or(invalid)?;
+            let total = music_decimal(total).ok_or(invalid)?;
+            if start != offset || end < start || end - start >= length || end >= total || total > MAX_MUSIC_BYTES as u64 {
+                return Err(invalid.into());
+            }
+            let size = (end - start + 1) as usize;
+            if declared.map_or(false, |declared| declared != size) { return Err(invalid.into()); }
+            Ok(Some(size))
+        }
+        _ => Err(invalid.into()),
+    }
+}
+fn music_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).timeout(timeout).build().map_err(|_| "Cannot create HTTP client.".into())
+}
+async fn bounded_music_body(response: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    if response.content_length().map_or(false, |size| size > limit as u64) {
+        return Err("Music response exceeds its size limit.".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Music response unavailable; nothing retried.")? {
+        if chunk.len() > limit - body.len() { return Err("Music response exceeds its size limit.".into()); }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+async fn music_json_response(mut response: reqwest::Response) -> Result<Value, String> {
+    if !response.status().is_success() { return Err("Music request not confirmed. Refresh before trying again; nothing retried.".into()); }
+    let body = bounded_music_body(&mut response, MAX_MUSIC_CHUNK).await?;
+    serde_json::from_slice(&body).map_err(|_| "Invalid music response. Refresh; nothing retried.".into())
+}
+#[tauri::command]
+async fn music_settings(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    let body = music_settings_body(&payload)?;
+    let connection = {
+        let state = state.0.lock().await;
+        let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
+        if connection.child.is_none() { return Err("Disconnected. Nothing saved; reconnect explicitly.".into()); }
+        MusicConnection::snapshot(connection)
+    };
+    // Network I/O never holds the backend lock or restarts/retries the tunnel.
+    let result = async {
+        let response = music_client(Duration::from_secs(20))?
+            .post(format!("http://127.0.0.1:{}/api/music/settings", connection.port))
+            .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json").body(body).send().await
+            .map_err(|_| "Music settings save unconfirmed. Refresh; nothing retried.")?;
+        music_json_response(response).await
+    }.await;
+    finish_music_request(&state, &connection, result).await
+}
+#[tauri::command]
+async fn music_upload(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    let (path, body) = music_upload_body(&payload)?;
+    drop(payload); // Release the large IPC base64 buffer before awaiting network I/O.
+    let connection = {
+        let state = state.0.lock().await;
+        let connection = state.as_ref().ok_or("Connect first. Nothing uploaded.")?;
+        if connection.child.is_none() { return Err("Disconnected. Nothing uploaded; reconnect explicitly.".into()); }
+        MusicConnection::snapshot(connection)
+    };
+    let result = async {
+        let response = music_client(Duration::from_secs(180))?
+            .post(format!("http://127.0.0.1:{}{}", connection.port, path))
+            .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(body).send().await
+            .map_err(|_| "Music upload unconfirmed. Refresh the library; nothing retried.")?;
+        music_json_response(response).await
+    }.await;
+    finish_music_request(&state, &connection, result).await
+}
+#[tauri::command]
+async fn music_audio(id: String, offset: u64, length: u64, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    let end = music_audio_end(&id, offset, length)?;
+    let connection = {
+        let state = state.0.lock().await;
+        let connection = state.as_ref().ok_or("Connect first. No music fetched.")?;
+        if connection.child.is_none() { return Err("Disconnected. Reconnect explicitly.".into()); }
+        MusicConnection::snapshot(connection)
+    };
+    let result = async {
+        let mut response = music_client(Duration::from_secs(30))?
+            .get(format!("http://127.0.0.1:{}/api/music/audio/{}", connection.port, id))
+            .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
+            .header(reqwest::header::RANGE, format!("bytes={}-{}", offset, end)).send().await
+            .map_err(|_| "Music audio unavailable; nothing retried.")?;
+        // Validate headers before reading. Even chunked responses without a declared
+        // length are accumulated incrementally and never beyond the requested limit.
+        let headers = response.headers();
+        let mime = headers.get(reqwest::header::CONTENT_TYPE).ok_or("Missing music audio MIME type.")?
+            .to_str().map_err(|_| "Invalid music audio MIME type.")?.to_owned();
+        let content_length = headers.get(reqwest::header::CONTENT_LENGTH)
+            .map(|value| value.to_str()).transpose().map_err(|_| "Invalid music content length.")?;
+        let content_range = headers.get(reqwest::header::CONTENT_RANGE)
+            .map(|value| value.to_str()).transpose().map_err(|_| "Invalid music content range.")?;
+        let expected = music_audio_response_size(response.status().as_u16(), &mime, content_length, content_range, offset, length)?;
+        let body = bounded_music_body(&mut response, length as usize).await?;
+        if expected.map_or(false, |size| size != body.len()) { return Err("Music audio response length mismatch.".into()); }
+        Ok(serde_json::json!({"mime": mime, "data_base64": base64::engine::general_purpose::STANDARD.encode(&body)}))
+    }.await;
+    finish_music_request(&state, &connection, result).await
+}
 fn main() {
     tauri::Builder::default()
         .manage(Backend::default())
         .manage(native_stt::Shared::default())
         .manage(native_voice::Shared::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, project_prs_seen, thread_activity, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, music_settings, music_upload, music_audio, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
             native_stt::native_stt_discard, native_voice::native_voices, native_voice::native_speak, native_voice::native_speak_stop])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
@@ -645,6 +956,75 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn music_test_connection() -> Connection {
+        Connection {
+            target: "music-test-host".into(),
+            token: "music-test-token".into(),
+            child: None,
+            port: 54321,
+            retry_after: Instant::now(),
+            tunnel_identity: Arc::new(()),
+        }
+    }
+    #[test]
+    fn music_snapshot_matches_only_its_exact_tunnel() {
+        let connection = music_test_connection();
+        let snapshot = MusicConnection::snapshot(&connection);
+        assert!(snapshot.matches(&connection));
+        let replacement = music_test_connection();
+        assert_eq!(connection.target, replacement.target);
+        assert_eq!(connection.token, replacement.token);
+        assert_eq!(connection.port, replacement.port);
+        assert!(!snapshot.matches(&replacement));
+    }
+    #[test]
+    fn music_snapshot_is_invalidated_on_stop_before_any_restart() {
+        // No child or socket is created: stop() is also start()'s first step.
+        let mut connection = music_test_connection();
+        let original = MusicConnection::snapshot(&connection);
+        connection.stop();
+        assert!(!original.matches(&connection));
+        let restarted = MusicConnection::snapshot(&connection);
+        assert!(restarted.matches(&connection));
+        connection.stop();
+        assert!(!original.matches(&connection));
+        assert!(!restarted.matches(&connection));
+    }
+    #[test]
+    fn music_snapshot_rejects_changed_port_or_credentials() {
+        let mut connection = music_test_connection();
+        let snapshot = MusicConnection::snapshot(&connection);
+        connection.port += 1;
+        assert!(!snapshot.matches(&connection));
+        connection.port = snapshot.port;
+        connection.token.push('x');
+        assert!(!snapshot.matches(&connection));
+    }
+    #[test]
+    fn music_snapshot_drop_does_not_stop_or_invalidate_connection() {
+        let connection = music_test_connection();
+        let snapshot = MusicConnection::snapshot(&connection);
+        let other_snapshot = MusicConnection::snapshot(&connection);
+        drop(other_snapshot);
+        assert!(snapshot.matches(&connection));
+        assert_eq!(Arc::strong_count(&connection.tunnel_identity), 2);
+    }
+
+    #[test]
+    fn thread_order_discovery_error_requires_exact_status_and_code() {
+        let body = serde_json::json!({"code":"discovery_incomplete","error":"untrusted server text"});
+        assert!(thread_order_error(503, Some(&body)).contains("until discovery recovers"));
+        for status in [400, 401, 409, 500] {
+            assert!(!thread_order_error(status, Some(&body)).contains("until discovery recovers"));
+        }
+        for body in [serde_json::json!(null), serde_json::json!([]), serde_json::json!({}),
+                     serde_json::json!({"code":true}), serde_json::json!({"code":"other"})] {
+            assert!(!thread_order_error(503, Some(&body)).contains("until discovery recovers"));
+        }
+        assert!(!thread_order_error(503, None).contains("until discovery recovers"));
+        assert!(!thread_order_error(503, Some(&body)).contains("untrusted server text"));
+    }
     #[test]
     fn interrupt_identifiers_accept_exact_lowercase_hex_and_uuid() {
         let thread = "0123456789abcdef".repeat(4);
@@ -836,6 +1216,371 @@ mod tests {
         assert!(!valid_thread_order(&serde_json::json!({"thread_ids":["bad"],"revision":revision})));
         assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":"bad"})));
         assert!(!valid_thread_order(&serde_json::json!({"thread_ids":[id],"revision":revision,"path":"/api/send"})));
+    }
+    fn sample_project_prs_seen() -> Value {
+        serde_json::json!({"thread":"0123456789abcdef".repeat(4),"generation":"fedcba9876543210".repeat(2),"version":1,"snapshot_id":"fedcba9876543210".repeat(4),"number":1,"action":"review","request_id":"01234567-89ab-cdef-0123-456789abcdef"})
+    }
+    fn sample_prompt_pr_action() -> Value {
+        let mut payload = sample_project_prs_seen();
+        payload.as_object_mut().unwrap().remove("thread");
+        payload.as_object_mut().unwrap().remove("request_id");
+        payload
+    }
+    #[test]
+    fn prompt_pr_action_is_optional_but_incompatible_with_attachments() {
+        assert!(valid_prompt_pr_action(None, false));
+        assert!(valid_prompt_pr_action(None, true));
+        let payload = sample_prompt_pr_action();
+        assert!(valid_prompt_pr_action(Some(&payload), false));
+        assert!(!valid_prompt_pr_action(Some(&payload), true));
+    }
+    #[test]
+    fn prompt_pr_action_requires_exactly_five_fields() {
+        let payload = sample_prompt_pr_action();
+        for key in ["generation", "version", "snapshot_id", "number", "action"] {
+            let mut invalid = payload.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "missing {}", key);
+        }
+        for key in ["thread", "request_id", "path", "url", "text", "attachments", "attachment_ids", "git"] {
+            let mut invalid = payload.clone();
+            invalid[key] = serde_json::json!("unexpected");
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "extra {}", key);
+            invalid.as_object_mut().unwrap().remove("snapshot_id");
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "replacement {}", key);
+        }
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("review"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_prompt_pr_action(Some(&invalid), false), "{:?}", invalid);
+        }
+    }
+    #[test]
+    fn project_pr_actions_accept_exact_ids_safe_versions_numbers_and_actions() {
+        for digit in ["0", "f"] {
+            for version in [1_u64, 2, 9_007_199_254_740_990, 9_007_199_254_740_991] {
+                for number in [1_u64, 2, 9_999_999_999] {
+                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push"] {
+                        let payload = serde_json::json!({"generation":digit.repeat(32),"version":version,"snapshot_id":digit.repeat(64),"number":number,"action":action});
+                        assert!(valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
+                        let mut acknowledgment = payload;
+                        acknowledgment["thread"] = serde_json::json!(digit.repeat(64));
+                        acknowledgment["request_id"] = serde_json::json!("01234567-89ab-cdef-0123-456789abcdef");
+                        assert!(valid_project_prs_seen(&acknowledgment), "{:?}", acknowledgment);
+                    }
+                }
+            }
+        }
+        assert!(valid_project_prs_seen(&sample_project_prs_seen()));
+        for path in ["/api/project-prs/action", "/api/project-prs/action?thread=abc", "/api/project-prs/action/", "/api/project-prs/../action", "/api/project-prs/seen", "/api/project-prs/seen?thread=abc", "/api/project-prs/seen/"] {
+            assert!(route(path).is_err(), "{}", path);
+        }
+    }
+    fn assert_invalid_pr_action(mut payload: Value) {
+        assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        payload.as_object_mut().unwrap().remove("thread");
+        payload.as_object_mut().unwrap().remove("request_id");
+        assert!(!valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
+    }
+    #[test]
+    fn project_prs_seen_rejects_malformed_identifiers_and_types() {
+        for (key, length) in [("thread", 64), ("generation", 32), ("snapshot_id", 64)] {
+            let id = "0123456789abcdef".repeat(length / 16);
+            for invalid in [String::new(), "a".repeat(length - 1), "a".repeat(length + 1), id.to_ascii_uppercase(), format!("{}g", &id[..length - 1]), format!(" {}", &id[..length - 1]), format!("{}\n", &id[..length - 1]), format!("{}\u{00e9}", &id[..length - 2]), "../secret".into()] {
+                let mut payload = sample_project_prs_seen();
+                payload[key] = serde_json::json!(invalid);
+                assert!(!valid_project_prs_seen(&payload), "{} {:?}", key, payload);
+                if key != "thread" { assert_invalid_pr_action(payload); }
+            }
+            for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!(1.0), serde_json::json!([]), serde_json::json!({})] {
+                let mut payload = sample_project_prs_seen();
+                payload[key] = invalid;
+                assert!(!valid_project_prs_seen(&payload), "{} {:?}", key, payload);
+                if key != "thread" { assert_invalid_pr_action(payload); }
+            }
+        }
+    }
+    #[test]
+    fn project_pr_actions_require_strict_bounded_integer_version() {
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!("1"), serde_json::json!([]), serde_json::json!({}), serde_json::json!(u64::MAX), serde_json::json!(i64::MIN)] {
+            let mut payload = sample_project_prs_seen();
+            payload["version"] = invalid;
+            assert_invalid_pr_action(payload);
+        }
+        // Parse numeric wire forms too: integral floats/exponents must not be
+        // coerced to integers, and oversized integers must never wrap or round in.
+        for number in ["0", "-0", "-1", "1.0", "1.5", "1e0", "1E+0", "9007199254740991.0", "9007199254740992", "18446744073709551615", "18446744073709551616", "-18446744073709551617", "1e100"] {
+            let mut payload = sample_project_prs_seen();
+            payload["version"] = serde_json::from_str(number).unwrap();
+            assert_invalid_pr_action(payload);
+        }
+    }
+    #[test]
+    fn project_pr_actions_require_strict_bounded_integer_number() {
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!("1"), serde_json::json!([]), serde_json::json!({}), serde_json::json!(u64::MAX), serde_json::json!(i64::MIN)] {
+            let mut payload = sample_project_prs_seen();
+            payload["number"] = invalid;
+            assert_invalid_pr_action(payload);
+        }
+        for number in ["0", "-0", "-1", "1.0", "1.5", "1e0", "1E+0", "9999999999.0", "10000000000", "9007199254740991", "18446744073709551616", "-18446744073709551617", "1e100"] {
+            let mut payload = sample_project_prs_seen();
+            payload["number"] = serde_json::from_str(number).unwrap();
+            assert_invalid_pr_action(payload);
+        }
+    }
+    #[test]
+    fn project_pr_actions_reject_unknown_and_non_string_actions() {
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
+            let mut payload = sample_project_prs_seen();
+            payload["action"] = invalid;
+            assert_invalid_pr_action(payload);
+        }
+        for action in ["", "Review", "REREVIEW", " review", "review ", "review\n", "show_comments", "address_comments", "commit", "push", "commit-push --force", "/pr review", "/api/send", "approve\u{00e9}"] {
+            let mut payload = sample_project_prs_seen();
+            payload["action"] = serde_json::json!(action);
+            assert_invalid_pr_action(payload);
+        }
+    }
+    #[test]
+    fn project_prs_seen_requires_canonical_request_id() {
+        let request_id = "01234567-89ab-cdef-0123-456789abcdef";
+        for valid in [request_id, "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(valid);
+            assert!(valid_project_prs_seen(&payload));
+        }
+        for invalid in [String::new(), request_id[..35].into(), format!("{}0", request_id), request_id.to_ascii_uppercase(), request_id.replace('-', ""), format!("{{{}}}", request_id), format!("{}\n", &request_id[..35]), format!("{}\u{00e9}", &request_id[..34])] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(invalid);
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+        for index in 0..request_id.len() {
+            let mut invalid = request_id.to_owned();
+            invalid.replace_range(index..index + 1, if [8, 13, 18, 23].contains(&index) { "a" } else { "-" });
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = serde_json::json!(invalid);
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!(1.0), serde_json::json!([]), serde_json::json!({})] {
+            let mut payload = sample_project_prs_seen();
+            payload["request_id"] = invalid;
+            assert!(!valid_project_prs_seen(&payload), "{:?}", payload);
+        }
+    }
+    #[test]
+    fn project_prs_seen_requires_exactly_seven_fields() {
+        let payload = sample_project_prs_seen();
+        for key in ["thread", "generation", "version", "snapshot_id", "number", "action", "request_id"] {
+            let mut invalid = payload.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(!valid_project_prs_seen(&invalid), "missing {}", key);
+        }
+        for key in ["path", "url", "text", "pr_action", "response_token", "visited", "git"] {
+            let mut invalid = payload.clone();
+            invalid[key] = serde_json::json!("/api/send");
+            assert!(!valid_project_prs_seen(&invalid), "extra {}", key);
+            invalid.as_object_mut().unwrap().remove("snapshot_id");
+            assert!(!valid_project_prs_seen(&invalid), "replacement {}", key);
+        }
+        let mut old_payload = payload;
+        for key in ["number", "action", "request_id"] { old_payload.as_object_mut().unwrap().remove(key); }
+        assert!(!valid_project_prs_seen(&old_payload));
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("seen"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_project_prs_seen(&invalid), "{:?}", invalid);
+        }
+    }
+    #[test]
+    fn thread_activity_accepts_visit_read_and_combined_metadata() {
+        for thread in ["0123456789abcdef".repeat(4), "0".repeat(64), "f".repeat(64)] {
+            assert!(valid_thread_activity(&serde_json::json!({"thread":thread,"response_token":null,"visited":true})));
+            for response_token in ["fedcba9876543210".repeat(4), "0".repeat(64), "f".repeat(64)] {
+                for visited in [false, true] {
+                    assert!(valid_thread_activity(&serde_json::json!({"thread":thread,"response_token":response_token,"visited":visited})));
+                }
+            }
+        }
+        assert!(route("/api/thread-activity").is_err());
+    }
+    #[test]
+    fn thread_activity_rejects_malformed_ids_and_tokens() {
+        let id = "0123456789abcdef".repeat(4);
+        let payload = serde_json::json!({"thread":id,"response_token":id,"visited":true});
+        for key in ["thread", "response_token"] {
+            for invalid in [String::new(), "a".repeat(63), "a".repeat(65), id.to_ascii_uppercase(), format!("{}g", &id[..63]), format!(" {}", &id[..63]), format!("{}\n", &id[..63]), format!("{}\u{00e9}", &id[..62]), "../secret".into()] {
+                let mut invalid_payload = payload.clone();
+                invalid_payload[key] = serde_json::json!(invalid);
+                assert!(!valid_thread_activity(&invalid_payload), "{} {:?}", key, invalid_payload);
+            }
+            for invalid in [serde_json::json!(true), serde_json::json!(false), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
+                let mut invalid_payload = payload.clone();
+                invalid_payload[key] = invalid;
+                assert!(!valid_thread_activity(&invalid_payload), "{} {:?}", key, invalid_payload);
+            }
+        }
+        assert!(!valid_thread_activity(&serde_json::json!({"thread":null,"response_token":id,"visited":true})));
+    }
+    #[test]
+    fn thread_activity_requires_a_strict_boolean() {
+        let id = "a".repeat(64);
+        for visited in [serde_json::json!(null), serde_json::json!(0), serde_json::json!(1), serde_json::json!("true"), serde_json::json!("false"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_thread_activity(&serde_json::json!({"thread":id,"response_token":id,"visited":visited})));
+        }
+    }
+    #[test]
+    fn thread_activity_requires_exactly_three_fields() {
+        let payload = serde_json::json!({"thread":"a".repeat(64),"response_token":null,"visited":true});
+        for key in ["thread", "response_token", "visited"] {
+            let mut invalid = payload.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(!valid_thread_activity(&invalid), "{}", key);
+        }
+        for key in ["path", "url", "text", "focus", "request_id", "git"] {
+            let mut invalid = payload.clone();
+            invalid[key] = serde_json::json!("/api/send");
+            assert!(!valid_thread_activity(&invalid), "{}", key);
+            invalid.as_object_mut().unwrap().remove("response_token");
+            assert!(!valid_thread_activity(&invalid), "replacement {}", key);
+        }
+        for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(1), serde_json::json!("activity"), serde_json::json!([]), serde_json::json!({})] {
+            assert!(!valid_thread_activity(&invalid), "{:?}", invalid);
+        }
+    }
+    #[test]
+    fn thread_activity_rejects_false_null_noop() {
+        assert!(!valid_thread_activity(&serde_json::json!({"thread":"a".repeat(64),"response_token":null,"visited":false})));
+    }
+    #[test]
+    fn music_read_route_is_exact_and_optional() {
+        assert!(route("/api/music").is_ok());
+        for path in ["/api/music?", "/api/music?path=x", "/api/music/", "/api/music/settings", "/api/music/upload", "/api/music/audio/00000000-0000-0000-0000-000000000000", "/api/music/../threads", "http://example.com/api/music", "/api/music\n"] {
+            assert!(route(path).is_err(), "{:?}", path);
+        }
+        assert!(optional_read_error("/api/music", "Harken server returned HTTP 404 while requesting /api/music."));
+        assert!(optional_read_error("/api/music", "Harken server returned HTTP 503 while requesting /api/music."));
+        assert!(!optional_read_error("/api/music", "Harken server rejected the token."));
+        assert!(!optional_read_error("/api/music", "Harken server unavailable."));
+        assert!(!optional_read_error("/api/music?path=x", "Harken server returned HTTP 404."));
+    }
+    #[test]
+    fn music_settings_are_exact_json_with_a_byte_limit() {
+        let payload = serde_json::json!({"enabled":true,"volume":0.25,"selected_id":null});
+        assert_eq!(music_settings_body(&payload).unwrap(), serde_json::to_vec(&payload).unwrap());
+        let limit = serde_json::json!("x".repeat(MAX_MUSIC_SETTINGS - 2));
+        assert_eq!(music_settings_body(&limit).unwrap().len(), MAX_MUSIC_SETTINGS);
+        assert!(music_settings_body(&serde_json::json!("x".repeat(MAX_MUSIC_SETTINGS - 1))).is_err());
+        assert!(music_settings_body(&serde_json::json!("\u{00e9}".repeat(MAX_MUSIC_SETTINGS / 2))).is_err());
+    }
+    #[test]
+    fn music_uuids_and_mime_types_are_canonical() {
+        for id in ["01234567-89ab-cdef-0123-456789abcdef", "00000000-0000-0000-0000-000000000000"] {
+            assert!(valid_music_uuid(id));
+        }
+        for id in ["", "01234567-89AB-cdef-0123-456789abcdef", "0123456789abcdef0123456789abcdef", "g1234567-89ab-cdef-0123-456789abcdef", "01234567_89ab-cdef-0123-456789abcdef", "../00000-0000-0000-0000-000000000000"] {
+            assert!(!valid_music_uuid(id));
+        }
+        for mime in ["audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac"] { assert!(valid_music_mime(mime)); }
+        for mime in ["", "audio/webm", "audio/mp3", "audio/x-wav", "audio/MPEG", "text/html", "audio/mpeg; charset=utf-8", "audio/ogg\n"] { assert!(!valid_music_mime(mime)); }
+    }
+    fn sample_music_upload() -> Value {
+        serde_json::json!({"upload_id":"00000000-0000-0000-0000-000000000000", "name":"A + &?#%.mp3", "mime":"audio/mpeg", "data_base64":"AAEC/w=="})
+    }
+    #[test]
+    fn music_upload_sends_exact_decoded_bytes_and_encoded_metadata() {
+        let payload = sample_music_upload();
+        let (path, body) = music_upload_body(&payload).unwrap();
+        assert_eq!(body, vec![0, 1, 2, 255]);
+        let query = path.strip_prefix("/api/music/upload?").unwrap();
+        let fields: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].0, "upload_id");
+        assert_eq!(fields[0].1, payload["upload_id"].as_str().unwrap());
+        assert_eq!(fields[1].0, "name");
+        assert_eq!(fields[1].1, payload["name"].as_str().unwrap());
+        assert_eq!(fields[2].0, "mime");
+        assert_eq!(fields[2].1, "audio/mpeg");
+        assert!(!query.contains('#'));
+    }
+    #[test]
+    fn music_upload_rejects_unbounded_or_path_metadata() {
+        let mut payload = sample_music_upload();
+        for name in [String::new(), " ".into(), "../track.mp3".into(), "folder\\track.mp3".into(), "track\n.mp3".into(), "track\u{0085}.mp3".into(), "x".repeat(513), "\u{00e9}".repeat(257)] {
+            payload["name"] = serde_json::json!(name);
+            assert!(music_upload_body(&payload).is_err());
+        }
+        for name in ["x".repeat(512), "\u{00e9}".repeat(256)] {
+            payload["name"] = serde_json::json!(name);
+            assert!(music_upload_body(&payload).is_ok());
+        }
+        for (key, value) in [("upload_id", serde_json::json!("00000000-0000-0000-0000-00000000000G")), ("mime", serde_json::json!("text/html")), ("name", serde_json::json!(null)), ("data_base64", serde_json::json!(42))] {
+            let mut invalid = sample_music_upload();
+            invalid[key] = value;
+            assert!(music_upload_body(&invalid).is_err());
+        }
+        let mut invalid = sample_music_upload();
+        invalid["path"] = serde_json::json!("/api/send");
+        assert!(music_upload_body(&invalid).is_err());
+        invalid.as_object_mut().unwrap().remove("path");
+        invalid.as_object_mut().unwrap().remove("mime");
+        assert!(music_upload_body(&invalid).is_err());
+        assert!(music_upload_body(&serde_json::json!([])).is_err());
+    }
+    #[test]
+    fn music_base64_has_encoded_and_decoded_limits() {
+        assert_eq!(music_base64_size(4, 2), Some(1));
+        assert_eq!(music_base64_size(4, 1), Some(2));
+        assert_eq!(music_base64_size(4, 0), Some(3));
+        assert_eq!(music_base64_size(MAX_MUSIC_BASE64, 2), Some(MAX_MUSIC_BYTES));
+        assert_eq!(music_base64_size(MAX_MUSIC_BASE64, 1), None);
+        assert_eq!(music_base64_size(MAX_MUSIC_BASE64, 0), None);
+        for (size, padding) in [(0, 0), (3, 0), (4, 3), (MAX_MUSIC_BASE64 + 4, 2), (usize::MAX, 0)] {
+            assert_eq!(music_base64_size(size, padding), None);
+        }
+        for encoded in ["", "AA", "AA===", "AA-_", "AA==\n", " AA==", "!!!!", "AB=="] {
+            let mut invalid = sample_music_upload();
+            invalid["data_base64"] = serde_json::json!(encoded);
+            assert!(music_upload_body(&invalid).is_err(), "{:?}", encoded);
+        }
+    }
+    #[test]
+    fn music_audio_requests_are_fixed_and_bounded() {
+        let id = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(music_audio_end(id, 0, 1).unwrap(), 0);
+        assert_eq!(music_audio_end(id, 17, MAX_MUSIC_CHUNK as u64).unwrap(), 17 + MAX_MUSIC_CHUNK as u64 - 1);
+        assert!(music_audio_end(id, MAX_MUSIC_BYTES as u64, 1).is_ok());
+        for (offset, length) in [(0, 0), (0, MAX_MUSIC_CHUNK as u64 + 1), (MAX_MUSIC_BYTES as u64 + 1, 1), (u64::MAX, 1), (1, u64::MAX)] {
+            assert!(music_audio_end(id, offset, length).is_err());
+        }
+        assert!(music_audio_end("../track", 0, 1).is_err());
+    }
+    #[test]
+    fn music_audio_headers_require_small_matching_ranges() {
+        assert_eq!(music_audio_response_size(200, "audio/mpeg", Some("4"), None, 0, 4).unwrap(), Some(4));
+        assert_eq!(music_audio_response_size(200, "audio/mpeg", None, None, 0, 4).unwrap(), None);
+        assert_eq!(music_audio_response_size(206, "audio/ogg", Some("4"), Some("bytes 10-13/100"), 10, 4).unwrap(), Some(4));
+        assert_eq!(music_audio_response_size(206, "audio/flac", None, Some("bytes 98-99/100"), 98, 4).unwrap(), Some(2));
+        let last = MAX_MUSIC_BYTES as u64 - 1;
+        assert_eq!(music_audio_response_size(206, "audio/wav", Some("1"), Some(&format!("bytes {}-{}/{}", last, last, MAX_MUSIC_BYTES)), last, 1).unwrap(), Some(1));
+        for (status, mime, size, range, offset, length) in [
+            (201, "audio/mpeg", Some("4"), None, 0, 4),
+            (200, "audio/mpeg", Some("4"), None, 1, 4),
+            (200, "audio/mpeg", Some("5"), None, 0, 4),
+            (200, "text/html", Some("4"), None, 0, 4),
+            (200, "audio/mpeg", Some("+4"), None, 0, 4),
+            (200, "audio/mpeg", Some("18446744073709551616"), None, 0, 4),
+            (200, "audio/mpeg", Some("4"), Some("bytes 0-3/4"), 0, 4),
+            (206, "audio/mpeg", Some("4"), None, 10, 4),
+            (206, "audio/mpeg", Some("3"), Some("bytes 10-13/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 11-13/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-14/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-9/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-13/13"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-13/268435457"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-13/*"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes +10-13/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-13/100/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("items 10-13/100"), 10, 4),
+            (206, "audio/mpeg", None, Some("bytes 10-13/100, 20-23/100"), 10, 4),
+        ] {
+            assert!(music_audio_response_size(status, mime, size, range, offset, length).is_err(), "{} {:?}", status, range);
+        }
     }
     #[test]
     fn only_read_routes() {

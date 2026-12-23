@@ -18,6 +18,17 @@ MAX_CONFIG = 64 * 1024
 MAX_SNAPSHOT = 512 * 1024
 MAX_ROWS = 100
 PROJECT_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+CHANGE_FIELDS = frozenset(('number', 'title', 'author', 'base', 'state', 'review', 'my_review',
+                          'ci', 'created', 'updated', 'p0'))
+MAX_CHANGE_VERSION = 9007199254740991
+
+
+def change_tracking(value):
+    if (not isinstance(value, dict) or set(value) != {'generation', 'version'}
+            or not isinstance(value['generation'], str) or not re.fullmatch(r'[a-f0-9]{32}', value['generation'])
+            or type(value['version']) is not int or not 1 <= value['version'] <= MAX_CHANGE_VERSION):
+        raise ValueError('Invalid producer change version')
+    return dict(value)
 
 
 def decode_json(raw):
@@ -146,6 +157,7 @@ def validate_snapshot(blob, repo):
             or stamp(blob.get('updated_at')) is None or not isinstance(blob.get('items'), list)
             or len(blob['items']) > MAX_ROWS or type(blob.get('truncated', False)) is not bool):
         raise ValueError('Invalid PR snapshot')
+    tracking = change_tracking(blob['change_tracking']) if 'change_tracking' in blob else None
     items, seen = [], set()
     for row in blob['items']:
         if not isinstance(row, dict):
@@ -164,13 +176,42 @@ def validate_snapshot(blob, repo):
                       'my_review': clean(row.get('my_review', '-'), 100),
                       'created': clean(row.get('created', '-'), 80),
                       'updated': clean(row.get('updated', '-'), 80)})
+        if 'review_tooltip' in row:
+            items[-1]['review_tooltip'] = clean(row['review_tooltip'], 2000)
+        if 'head_sha' in row:
+            head = row['head_sha']
+            if not isinstance(head, str) or not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', head):
+                raise ValueError('Invalid PR head')
+            items[-1]['head_sha'] = head
+        if 'review_followup' in row:
+            followup = row['review_followup']
+            if (not isinstance(followup, dict)
+                    or set(followup) != {'state', 'head_sha', 'requested_at', 'reviewers'}
+                    or followup['state'] != 'AWAITING_REREVIEW' or row['state'] != 'OPEN'
+                    or 'head_sha' not in items[-1] or followup['head_sha'] != items[-1]['head_sha']
+                    or stamp(followup['requested_at']) is None or stamp(followup['requested_at']) > stamp(blob['updated_at'])
+                    or not isinstance(followup['reviewers'], list) or not 1 <= len(followup['reviewers']) <= 50
+                    or any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}', name) for name in followup['reviewers'])
+                    or len({name.lower() for name in followup['reviewers']}) != len(followup['reviewers'])):
+                raise ValueError('Invalid PR review follow-up')
+            items[-1]['review_followup'] = {key: followup[key] for key in ('state', 'head_sha', 'requested_at', 'reviewers')}
         if 'viewer_is_author' in row:
             if type(row['viewer_is_author']) is not bool:
                 raise ValueError('Invalid PR ownership')
             items[-1]['viewer_is_author'] = row['viewer_is_author']
         items[-1]['title_links'] = title_links(row.get('title_links', []), items[-1]['title'])
-    return {'repository': repo, 'items': items, 'updated_at': blob['updated_at'],
-            'stale': blob['stale'], 'truncated': blob.get('truncated', False)}
+        if 'field_versions' in row:
+            versions = row['field_versions']
+            if (tracking is None or not isinstance(versions, dict) or set(versions) - CHANGE_FIELDS
+                    or any(type(version) is not int or not 1 <= version <= tracking['version']
+                           for version in versions.values())):
+                raise ValueError('Invalid producer field versions')
+            items[-1]['field_versions'] = dict(versions)
+    result = {'repository': repo, 'items': items, 'updated_at': blob['updated_at'],
+              'stale': blob['stale'], 'truncated': blob.get('truncated', False)}
+    if tracking is not None:
+        result['change_tracking'] = tracking
+    return result
 
 
 class ProjectPRs:
@@ -229,6 +270,28 @@ class ProjectPRs:
             return None
         path = Path(os.path.normpath(project))
         return next(((key, repo) for root, key, repo in self.projects if path == root or root in path.parents), None)
+
+    def summaries(self, projects, views=None):
+        """Local producer versions and counts; never compare PR field values."""
+        counts, updates, snapshots = {}, {}, {}
+        for project in dict.fromkeys(projects):
+            mapping = self.project_mapping(project)
+            if mapping is None:
+                continue
+            if mapping not in snapshots:
+                snapshot = self.read(project)
+                snapshots[mapping] = views.decorate(snapshot) if views else snapshot
+            snapshot = snapshots[mapping]
+            if snapshot.get('status') in ('ok', 'stale'):
+                counts[project] = len(snapshot['items'])
+            if snapshot.get('change_tracking'):
+                updates[project] = {'repository':snapshot['repository'], **snapshot['change_tracking'],
+                                    'unseen':snapshot.get('update_unseen') is True}
+        return counts, updates
+
+    def counts(self, projects):
+        """Delivered snapshot row counts for current authorized projects only."""
+        return self.summaries(projects)[0]
 
     def read(self, project):
         mapping = self.project_mapping(project)

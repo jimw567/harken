@@ -80,8 +80,9 @@ async function scenario(browser, base, mobile, missing) {
   }
   await page.locator('#update-token').waitFor();
   assert.equal(page.url(), address);
-  assert.match(await page.locator('#notice').textContent(), /Server rejected the connection token/);
-  assert.equal(await page.locator('#connection').textContent(), 'Token rejected');
+  assert.match(await page.locator('#notice').textContent(), missing ? /No token is saved in this browser/ : /saved token was rejected/);
+  assert.equal(await page.locator('#connection').textContent(), missing ? 'Pairing required' : 'Token rejected');
+  assert.equal(await page.locator('#update-token').textContent(), missing ? 'Pair this device' : 'Update token');
   // A later transport failure must remove a stale token-rejection button.
   failure = 'network';
   await page.evaluate(() => refresh());
@@ -95,6 +96,7 @@ async function scenario(browser, base, mobile, missing) {
   assert.equal(await input.getAttribute('autocomplete'), 'off');
   assert.equal(await page.locator('#web-token-form p:not(#web-token-status)').count(),0);
   assert.equal(await page.locator('#web-token-connect').textContent(),'Reconnect');
+  assert.equal(await page.locator('#remember-device').isChecked(),false,'Device persistence defaults off');
   const fieldBox=await input.boundingBox(),buttonBox=await page.locator('#web-token-connect').boundingBox();
   assert(Math.abs(fieldBox.y-buttonBox.y)<2,'Token and Reconnect must share a row');
   assert(fieldBox.width>=100,'Token entry must retain usable width on mobile');

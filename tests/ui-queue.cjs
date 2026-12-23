@@ -119,7 +119,7 @@ async function scenario(browser, base, native, mobile) {
   if (mobile && await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
   await refreshView(); assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
   // Busy image+text uses upload then direct send with the same attachment ID.
-  await input.fill('Inspect this busy image'); await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
+  await input.fill('Inspect this busy image'); await page.locator('input[type=file][accept="image/png,image/jpeg"]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
   await input.press('Enter'); await page.waitForFunction(() => !sending && !uploadingScreenshot && !screenshotDrafts.has(selected));
   assert.equal(sends.length,3); assert.equal(uploads.length,1); assert.deepEqual(sends.at(-1).attachment_ids,[uploads[0].upload_id]);
   // A held POST serializes every thread. Edits made meanwhile remain drafts.

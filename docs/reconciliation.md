@@ -1,5 +1,7 @@
 # Delivery Acknowledgment and Reconciliation
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Development 0.4.0 forwards ordinary prompts once directly to the same live CLI,
 including while working/running. The CLI owns when to process them. Harken's
 journal state `accepted`, displayed as **Sent to CLI**, is only Herdr transport

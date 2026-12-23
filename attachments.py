@@ -45,7 +45,7 @@ class Store:
         if not isinstance(thread, str) or not re.fullmatch('[a-f0-9]{64}', thread) or not isinstance(uid, str) or str(uuid.UUID(uid)) != uid:
             raise ValueError('Invalid screenshot identity')
         agent = next((a for a in agents if a['id'] == thread), None)
-        if not agent or sum(a['session'] == agent['session'] for a in agents) != 1:
+        if not agent or (agent.get('cli') == 'codex' and agent.get('capabilities', {}).get('attachments') is not True) or sum(a['session'] == agent['session'] for a in agents) != 1:
             raise ValueError('Unique allowed thread required')
         mime = payload['mime']
         if mime not in ('image/png', 'image/jpeg'):

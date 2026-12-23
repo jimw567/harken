@@ -98,7 +98,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(unavailable['order_revision'], revision)
         with sqlite3.connect(self.root / Registry.database_name) as db:
             self.assertEqual(json.loads(db.execute('SELECT ids FROM thread_order').fetchone()[0]), [agent(i)['id'] for i in (1, 2, 3)])
-        with self.assertRaises(registry_module.OrderConflict):
+        with self.assertRaises(registry_module.DiscoveryIncomplete):
             self.registry.lookup(lambda: partial, reorder={'thread_ids': [agent(i)['id'] for i in (3, 1)], 'revision': revision})
         self.registry = Registry(self.root)
         returned = self.registry.lookup(lambda: [agent(3), agent(2), agent(1)])
@@ -493,6 +493,32 @@ class RegistryHTTPTests(unittest.TestCase):
                 rows[:] = [agent(3), agent(2), agent(1)]
                 rows.complete = True
                 self.assertEqual([r['id'] for r in request()[1]['threads']], [agent(i)['id'] for i in (1, 2, 3)])
+
+    def test_partial_reorder_reports_unavailability_not_revision_conflict(self):
+        rows = registry_module.Discovery([agent(1), agent(2), agent(3)])
+        with tempfile.TemporaryDirectory() as directory:
+            with running_server(directory, rows, discover_all=True) as request:
+                original = request()[1]
+                rows[:] = [agent(1), agent(3)]
+                rows.complete = False
+                partial = request()[1]
+                payload = {'thread_ids': [agent(i)['id'] for i in (3, 1)], 'revision': partial['order_revision']}
+                with sqlite3.connect(Path(directory) / Registry.database_name) as db:
+                    before = db.execute('SELECT ids,revision FROM thread_order').fetchone()
+                for revision in (payload['revision'], 'f' * 32):
+                    code, body = request('/api/thread-order', method='POST', payload=dict(payload, revision=revision))
+                    self.assertEqual(code, 503)
+                    self.assertEqual(body['code'], 'discovery_incomplete')
+                    self.assertIn('until discovery recovers', body['error'])
+                with sqlite3.connect(Path(directory) / Registry.database_name) as db:
+                    self.assertEqual(db.execute('SELECT ids,revision FROM thread_order').fetchone(), before)
+                self.assertEqual([r['number'] for r in request()[1]['threads']], [1, 3])
+                rows[:] = [agent(1), agent(2), agent(3)]
+                rows.complete = True
+                recovered = request()[1]
+                self.assertEqual(recovered['order_revision'], original['order_revision'])
+                full = {'thread_ids': [agent(i)['id'] for i in (3, 1, 2)], 'revision': recovered['order_revision']}
+                self.assertEqual(request('/api/thread-order', method='POST', payload=full)[0], 200)
 
     def test_authenticated_lookup_authorization_ended_filter_and_restart(self):
         one, two, ended = agent(1), agent(2), agent(3, status='ended')

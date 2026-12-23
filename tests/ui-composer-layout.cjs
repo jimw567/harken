@@ -36,7 +36,7 @@ const threads = ['claude','codex','unknown'].map(cli => ({id:cli,title:cli,cli,m
       await page.waitForFunction(cli=>document.querySelector('#title').textContent===cli,cli);
       const svg=page.locator('#model-trigger > svg');
       assert.equal(await svg.count(),1);
-      assert.equal(await svg.getAttribute('data-provider-icon'),cli==='claude'?'claude':'generic');
+      assert.equal(await svg.getAttribute('data-provider-icon'),['claude','codex'].includes(cli)?cli:'generic');
       if(cli==='claude') {
         assert.equal(await svg.getAttribute('viewBox'),'0 0 256 257');
         assert.equal(await svg.locator('path').getAttribute('fill'),'#D97757');

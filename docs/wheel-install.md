@@ -1,5 +1,7 @@
 # Install the server wheel
 
+**Hands-free. Automate. Relax. Keep Execution Nimble.**
+
 Distribution name and command: `harken-server`. Wheel filenames use underscores
 because the Python wheel standard normalizes distribution names.
 
@@ -70,10 +72,13 @@ a QR option for explicit pairing output. A state-directory lock prevents
 concurrent servers using the same directory; a failed listener bind does not
 rotate the token.
 
-Browser tokens remain in tab-session `sessionStorage`, so tab/browser closure may
-require pairing again. Native desktop tokens remain in memory only; no token
-`localStorage` or OS vault is added. A user-managed password manager or private QR
-is an optional way to retain pairing details. There is no new unauthenticated
+Browser tokens default to tab-session `sessionStorage`. Explicit **Remember this
+device** in Settings > Connection saves a same-origin verified token in
+`localStorage` for later sessions; use only on private trusted devices. **Forget
+this device** removes remembered/current-tab grants without deleting drafts or
+receipt IDs. Browser data clearing/private mode or a separate browser/app/origin
+may still require pairing; retain a private QR/password-manager fallback. Native
+desktop tokens remain in memory only; no OS vault is added. There is no new unauthenticated
 API; Host/Origin guards and private-network HTTPS requirements are unchanged.
 
 ## Build

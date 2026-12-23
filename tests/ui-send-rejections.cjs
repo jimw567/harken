@@ -140,7 +140,7 @@ async function scenario(browser, base, native, mobile) {
   assert.match(await notices.last().textContent(), /command-like input/);
   assert.equal(await cards.locator('img').count(), 0);
   // Reject before uploading a screenshot, and retain its preview.
-  await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
+  await page.locator('input[type=file][accept="image/png,image/jpeg"]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')});
   await input.fill(command); await input.press('Enter');
   assert.match(await notices.last().textContent(), /\/pr is not supported/);
   assert.equal(await page.locator('#screenshot-preview img').isVisible(), true);
