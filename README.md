@@ -17,8 +17,8 @@ A super lightweight, voice-first orchestrator for AI coding agents.
   directory provides token-free local lookup, not permission to send.
 - **Direct CLI input:** send ordinary prompts while the agent is busy; the native
   CLI owns when to process them, not a Harken scheduler.
-- **Build wherever you are:** use a browser or Windows desktop app, with a compact,
-  phone-friendly web interface for building on the go.
+- **Build wherever you are:** use a browser or Windows/macOS desktop app, with a
+  compact, phone-friendly web interface for building on the go.
 
 ## See Harken
 
@@ -31,12 +31,11 @@ composer:
 
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
-All examples use synthetic data, not real sessions. These existing 0.2.3-era
-browser captures have not been regenerated for development 0.4.0; old queue
-controls, More menu contents, and Settings layouts are not current behavior. See the
+All examples use synthetic data, not real sessions. The screenshots were
+regenerated from the 0.4.0 Beta candidate browser UI on December 23, 2026. See the
 [illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
-connection settings, and voice controls. They are not proof of real-device
-iPhone or native Windows behavior.
+connection settings, voice controls, waiting music, and project PR panels.
+They are not proof of real-device iPhone or native Windows/macOS behavior.
 
 ## Development 0.4.0 and Published Beta
 
@@ -45,7 +44,12 @@ matching **0.4.x UI, server, and native client** components. The public **0.2.3*
 packages linked below remain old and unmodified; installing them does not provide
 the architecture described here. No 0.4.0 release download is published here.
 
-Harken presents existing Herdr-hosted coding sessions in a browser or Windows
+**0.4.0 Beta release preparation is draft, not a readiness or publication claim.**
+Read the [draft release notes and 0.2.3 migration](docs/releases/0.4.0.md) and
+[release preparation gates](docs/releasing.md). Final-main tests and native CI
+packaging remain pending; the published 0.2.3 downloads below are unchanged.
+
+Harken presents existing Herdr-hosted coding sessions in a browser or Windows/macOS
 client. It does not start a replacement agent. Claude Code supports structured
 conversation reads and coordinated control. Codex sessions with a trusted Herdr
 conversation binding and `--no-daemon` support structured history/search, receipts,
@@ -95,19 +99,41 @@ Pillow is required for validated screenshot support in the current source.
 Optional extras are `local-stt` and `qr`. Speech models are separate explicit
 downloads; startup never downloads them automatically.
 
-## Build the macOS desktop app
+## macOS desktop app
 
-The desktop client can also be built as an unsigned macOS app (requires Rust
-1.92 or newer, Node 22 and Xcode command line tools). Like the Windows client,
-it connects to a separately started Linux server over SSH.
+The 0.4.0 release workflow prepares separate native app ZIPs, not a universal
+binary or DMG. These are expected asset names, **not available downloads**:
+
+- Apple Silicon (ARM64): `Harken_0.4.0_aarch64.app.zip`.
+- Intel (x86_64): `Harken_0.4.0_x86_64.app.zip`.
+
+Once published, choose the architecture shown in About This Mac, verify the
+release's `SHA256SUMS.txt`, unzip, and move `Harken.app` to Applications. The app
+is ad-hoc signed, not Developer ID signed or notarized; Gatekeeper may block first
+launch. If you trust the verified download, follow Apple's standard
+[Privacy & Security guidance for an unidentified developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+Do not disable Gatekeeper or remove quarantine attributes.
+
+Like the Windows client, the Mac app connects over SSH to a separately started
+Linux Harken server; it does not run the session host. On-device Whisper dictation
+is optional and requires an explicit model download; no models are bundled or
+automatically downloaded. See [macOS dictation setup](docs/dictation.md#on-device-dictation-macos-app).
+
+### Build the macOS desktop app
+
+Source builds require Rust 1.92+, Node 22, CMake and Xcode command line tools:
 
 ```sh
 npm ci --ignore-scripts
-npm run desktop:build
+GGML_NATIVE=OFF npm run desktop:build -- --bundles app
 ```
 
-The bundle is written to `src-tauri/target/release/bundle/macos/Harken.app`.
-It is not signed or notarized, so Gatekeeper may block it on first launch.
+With the default target directory, the app is written to
+`src-tauri/target/release/bundle/macos/Harken.app`. The macOS configuration uses
+`signingIdentity: "-"` for ad-hoc signing; no Apple credentials, Developer ID or
+notarization are configured. The release workflow tests and packages on native
+`macos-15` ARM64 and `macos-15-intel` x86_64 runners. Neither CI nor native Mac
+runtime validation has been run as part of this local documentation preparation.
 
 ## Sending to the Existing CLI
 

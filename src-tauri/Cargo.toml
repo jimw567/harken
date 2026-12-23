@@ -11,6 +11,7 @@ rust-version = "1.77.2"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,7 +23,6 @@ url = "2"
 
 # On-device dictation (macOS only): native microphone capture plus local Whisper.
 [target.'cfg(target_os = "macos")'.dependencies]
-base64 = "0.22"
 coreaudio-sys = "0.2"
 cpal = "0.15"
 whisper-rs = "0.16"
