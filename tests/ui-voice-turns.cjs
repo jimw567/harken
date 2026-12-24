@@ -50,7 +50,17 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   const button=document.getElementById('handsfree'),toggle=button.onclick;
   button.onclick=event=>{window.insideVoiceGesture=event.isTrusted;try{return toggle.call(button,event);}finally{window.insideVoiceGesture=false;}};
  });
- async function refresh(){await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());}
+ async function refresh(){
+  // Do not let the periodic poll take the refresh slot between two Playwright calls.
+  await page.evaluate(async()=>{
+   const deadline=performance.now()+5000;
+   while(busy){
+    if(performance.now()>=deadline)throw Error('Timed out waiting for the in-flight refresh');
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+   }
+   await refresh();
+  });
+ }
  async function recording(){await page.waitForFunction(()=>dictRecorder?.state==='recording');}
  async function finishClip(text){transcript=text;release=null;await page.evaluate(()=>{vadVoice=150;dictStop();});await page.waitForFunction(()=>dictPending);}
  async function resolveClip(){while(!release)await new Promise(resolve=>setTimeout(resolve,5));release();await page.waitForFunction(()=>!dictPending);}
