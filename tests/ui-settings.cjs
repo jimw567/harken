@@ -88,8 +88,11 @@ async function scenario(browser,base,width,native=false,mac=false){
   assert.equal(await page.locator('#mobile-tools-body #attach-screenshot').isVisible(),true);
   const moreBox=await page.locator('#mobile-tools-dialog').boundingBox();assert(moreBox.x>=0&&moreBox.x+moreBox.width<=width);
   await page.keyboard.press('Escape');
-  await page.waitForFunction(()=>document.activeElement===document.getElementById('mobile-tools-trigger'));
-  assert.equal(await page.locator('#mobile-tools-trigger').getAttribute('aria-expanded'),'false');
+  // Native dialog close restores focus before the close event updates ARIA.
+  await page.waitForFunction(()=>{
+   const trigger=document.getElementById('mobile-tools-trigger');
+   return document.activeElement===trigger&&trigger.getAttribute('aria-expanded')==='false';
+  });
   for(const [label,section] of [['Session controls','session'],['Voice settings','voice'],['Settings','general']]){
    await page.locator('#mobile-tools-trigger').click();await page.locator('#mobile-tools-body').getByRole('button',{name:label,exact:true}).click();
    await page.waitForFunction(()=>document.activeElement?.id.startsWith('settings-tab-'));

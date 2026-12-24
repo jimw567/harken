@@ -105,7 +105,10 @@ The 0.4.0 release workflow prepares separate native app ZIPs, not a universal
 binary or DMG. These are expected asset names, **not available downloads**:
 
 - Apple Silicon (ARM64): `Harken_0.4.0_aarch64.app.zip`.
-- Intel (x86_64): `Harken_0.4.0_x86_64.app.zip`.
+- Intel (x86_64): `Harken_0.4.0_x86_64.app.zip`. The bundled on-device Whisper
+  backend requires AVX2, FMA, F16C, and BMI2. The macOS version alone does not
+  establish CPU compatibility. If your Mac lacks these features, use the browser
+  client instead of relying on this desktop build.
 
 Once published, choose the architecture shown in About This Mac, verify the
 release's `SHA256SUMS.txt`, unzip, and move `Harken.app` to Applications. The app

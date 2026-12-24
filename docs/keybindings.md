@@ -50,9 +50,8 @@ T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspa
 
 ![Synthetic thread-number search in the browser switcher](images/thread-switcher.png)
 
-Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.4.0: type a number or search by thread/project/server. No real session names
-are shown; any old queue controls in illustrations are not current behavior.
+Synthetic 0.4.0 browser fixture: type a number or search by thread, project, or
+server. No real session names are shown.
 
 Shift adds ten to the digit: Ctrl+Shift+0 selects thread 10, Ctrl+Shift+1 selects
 11, through Ctrl+Shift+9 for 19. Alt+Shift has the same mapping; Cmd+Shift is also
