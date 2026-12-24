@@ -113,6 +113,8 @@ class ReleaseAssetsTests(unittest.TestCase):
         mac = (ROOT / '.github/workflows/macos-desktop.yml').read_text()
         for value in ('macos-15-intel', 'macos-15', 'aarch64-apple-darwin', 'x86_64-apple-darwin', 'GGML_NATIVE:', 'ditto -c -k --sequesterRsrc --keepParent', 'codesign --verify --deep --strict', 'lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_MACHINE"', '--locked', '--bundles app', 'NSMicrophoneUsageDescription'):
             self.assertIn(value, mac)
+        self.assertIn('codesign -d --xml --entitlements - "$extracted_app/Contents/MacOS/$executable"', mac)
+        self.assertIn('Print :com.apple.security.device.audio-input', mac)
         self.assertNotIn('--ignored', mac)
         self.assertNotIn('secrets.', mac)
         checks = (ROOT / '.github/workflows/release-checks.yml').read_text()

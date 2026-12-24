@@ -102,8 +102,12 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$extracted_app"
           test -x "$extracted_app/Contents/MacOS/$executable"
           entitlements="$RUNNER_TEMP/archive-check/entitlements.plist"
-          codesign -d --entitlements - "$extracted_app/Contents/MacOS/$executable" > "$entitlements"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" = true
+          # The default codesign display format is not a property list.
+          codesign -d --xml --entitlements - "$extracted_app/Contents/MacOS/$executable" > "$entitlements"
+          if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" != true ]]; then
+            printf 'Signed app is missing a valid audio-input entitlement\n' >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: harken-macos-${{ matrix.arch }}
