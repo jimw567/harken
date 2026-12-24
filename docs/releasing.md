@@ -164,11 +164,12 @@ runs for PRs to main that change it and is also manual/callable. The independent
 a release job cannot start. Run `actionlint -shellcheck= -pyflakes=` from the
 repository root for the same check locally.
 
-On Ubuntu with Node 22, release-checks installs the project, QR support and
-`websockets` in an isolated environment, runs `test_server.py` and full Python
-test discovery, and installs pinned Playwright `1.58.2` with Chromium. Test
-fixtures use a private directory under `/tmp`: the hosted runner's `RUNNER_TEMP`
-is under `HOME`, where Harken rejects state directories. It syntax-checks
+On Ubuntu 24.04 with Node 22, release-checks installs the project, QR support
+and `websockets` in an isolated environment, runs `test_server.py` and full
+Python test discovery, and installs pinned Playwright `1.58.2` with Chromium.
+The runner is pinned because that Playwright version does not support Ubuntu
+26.04. Test fixtures use a private directory under `/tmp`: the hosted runner's
+`RUNNER_TEMP` is under `HOME`, where Harken rejects state directories. It syntax-checks
 `ui/app.js` and every `tests/ui-*.cjs` file, then runs **all** those UI suites.
 Synthetic browser results do not establish live-agent or physical-device behavior.
 
@@ -274,12 +275,14 @@ Each job uses Node 22, Rust stable, temporary Cargo/npm paths and
 3. Builds with `npm run desktop:build -- --ci --target <target> --bundles app`.
    `src-tauri/tauri.macos.conf.json` sets `signingIdentity: "-"` for ad-hoc signing
    and the macOS 10.15 deployment floor needed by the bundled Whisper backend.
-   That floor is not a claim of testing on macOS 10.15. No Developer ID,
-   notarization or Apple credentials are used.
+   That floor is not a claim of testing on macOS 10.15. The app keeps Hardened
+   Runtime enabled and grants the audio-input entitlement for native dictation.
+   No Developer ID, notarization or Apple credentials are used.
 4. Before ZIP creation, checks the bundle plist versions, `com.harken.desktop`
    identifier, nonempty microphone usage description, executable architecture
-   and strict/deep `codesign --verify`. Packages with `ditto` ZIP, then extracts
-   and rechecks only the signature and executable permission before upload.
+   and strict/deep `codesign --verify`. After extracting the ZIP, it rechecks the
+   signature, executable permission and signed audio-input entitlement before
+   upload. This does not test actual microphone access.
 5. Uploads `harken-macos-aarch64` and `harken-macos-x86_64` Actions artifacts for
    14 days; missing ZIPs fail upload. These are not published release downloads.
 

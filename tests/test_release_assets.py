@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import tempfile
 import tomllib
 import unittest
@@ -95,6 +96,11 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertEqual(config['bundle']['targets'], ['app'])
         self.assertEqual(config['bundle']['macOS']['signingIdentity'], '-')
         self.assertEqual(config['bundle']['macOS']['minimumSystemVersion'], '10.15')
+        self.assertIs(config['bundle']['macOS']['hardenedRuntime'], True)
+        entitlements_path = ROOT / 'src-tauri' / config['bundle']['macOS']['entitlements']
+        self.assertEqual(plistlib.loads(entitlements_path.read_bytes()), {
+            'com.apple.security.device.audio-input': True,
+        })
         self.assertIn('icons/icon.icns', config['bundle']['icon'])
 
     def test_release_workflows_gate_both_architectures_and_all_checks(self):
@@ -105,7 +111,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertIn('scripts/release_assets.py', release)
         self.assertIn('--draft --prerelease', release)
         mac = (ROOT / '.github/workflows/macos-desktop.yml').read_text()
-        for value in ('macos-15-intel', 'macos-15', 'aarch64-apple-darwin', 'x86_64-apple-darwin', 'GGML_NATIVE:', 'ditto -c -k --sequesterRsrc --keepParent', 'codesign --verify --deep --strict', 'lipo -verify_arch', '--locked', '--bundles app', 'NSMicrophoneUsageDescription'):
+        for value in ('macos-15-intel', 'macos-15', 'aarch64-apple-darwin', 'x86_64-apple-darwin', 'GGML_NATIVE:', 'ditto -c -k --sequesterRsrc --keepParent', 'codesign --verify --deep --strict', 'lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_MACHINE"', '--locked', '--bundles app', 'NSMicrophoneUsageDescription'):
             self.assertIn(value, mac)
         self.assertNotIn('--ignored', mac)
         self.assertNotIn('secrets.', mac)

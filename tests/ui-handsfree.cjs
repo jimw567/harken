@@ -6,7 +6,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  const server = http.createServer((req,res) => { const name = req.url === '/' ? 'index.html' : req.url.slice(1); if (!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name)) return res.writeHead(404).end(); res.setHeader('Content-Type',name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html'); res.end(fs.readFileSync(path.resolve(__dirname,'../ui',name))); });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harken-handsfree-'));
- const browser = await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
+ const browser = await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
  try {
  const page = await browser.newPage(), sends=[], errors=[]; let status='idle', messages=[{id:'old',role:'assistant',text:'Historical'}];
  page.on('pageerror',e=>errors.push(e.message));

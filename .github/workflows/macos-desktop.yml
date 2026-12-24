@@ -91,15 +91,19 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" | grep -q .
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           test -x "$app/Contents/MacOS/$executable"
-          lipo -verify_arch "$EXPECTED_MACHINE" "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_MACHINE"
           codesign --verify --deep --strict --verbose=2 "$app"
           mkdir -p "$RUNNER_TEMP/macos-assets"
           archive="$RUNNER_TEMP/macos-assets/Harken_${version}_${ARTIFACT_ARCH}.app.zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
           mkdir -p "$RUNNER_TEMP/archive-check"
           ditto -x -k "$archive" "$RUNNER_TEMP/archive-check"
-          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/archive-check/Harken.app"
-          test -x "$RUNNER_TEMP/archive-check/Harken.app/Contents/MacOS/$executable"
+          extracted_app="$RUNNER_TEMP/archive-check/Harken.app"
+          codesign --verify --deep --strict --verbose=2 "$extracted_app"
+          test -x "$extracted_app/Contents/MacOS/$executable"
+          entitlements="$RUNNER_TEMP/archive-check/entitlements.plist"
+          codesign -d --entitlements - "$extracted_app/Contents/MacOS/$executable" > "$entitlements"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" = true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: harken-macos-${{ matrix.arch }}
