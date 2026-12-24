@@ -125,8 +125,11 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  // A blocked cue is visible, never a reason to silently strand ready capture.
  await page.locator('#handsfree').click();await recording();await finishClip('Draft with blocked cue');await page.evaluate(()=>window.failCue=true);await resolveClip();await recording();
  assert.match(await page.locator('#voice-feedback').textContent(),/Spoken readiness unavailable or blocked/);await page.locator('#handsfree').click();
- // Manual dictation is unavailable during CLI work, but cancellation stays usable.
- status='working';await refresh();assert.equal(await page.locator('#dict-record').isDisabled(),true);
+ // Manual dictation is unavailable during CLI work, but cancellation stays usable
+ // until the preceding recorder stop callback and cleanup have finished.
+ status='working';await refresh();
+ await page.waitForFunction(()=>!handsfree&&!dictStarting&&!dictStopping&&!dictPending&&!dictRecorder);
+ assert.equal(await page.locator('#dict-record').isDisabled(),true);
  const manualOpens=await page.evaluate(()=>window.opens);await page.evaluate(()=>startDictation());assert.equal(await page.evaluate(()=>window.opens),manualOpens);
  status='idle';await refresh();assert.equal(await page.locator('#dict-record').isEnabled(),true);
  // Read-aloud baseline reset cannot erase the independent pre-send baseline.
