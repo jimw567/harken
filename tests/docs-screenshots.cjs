@@ -5,15 +5,27 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),os=require('node:os');
 const root=path.resolve(__dirname,'../ui');
-const output=process.env.SCREENSHOT_DIR || path.resolve(__dirname,'../docs/images');
+assert(process.env.SCREENSHOT_DIR,'Set SCREENSHOT_DIR to a fresh scratch directory; inspect captures before replacing docs images');
+assert(process.env.DOCS_CAPTURE_REPORT_DIR,'Set DOCS_CAPTURE_REPORT_DIR to retain capture evidence');
+const output=path.resolve(process.env.SCREENSHOT_DIR);
 const version=JSON.parse(fs.readFileSync(path.resolve(__dirname,'../package.json'))).version;
 const threads=[
  {id:'a'.repeat(64),title:'Polish the welcome screen',project:'/workspace/atlas',server:'demo-host',cli:'claude',status:'idle'},
  {id:'b'.repeat(64),title:'Review keyboard navigation',project:'/workspace/atlas',server:'demo-host',cli:'claude',status:'working'},
- {id:'c'.repeat(64),title:'Add connection recovery tests',project:'/workspace/beacon',server:'demo-host',cli:'claude',status:'done'},
+ {id:'c'.repeat(64),title:'Add connection recovery tests',project:'/workspace/beacon',server:'demo-host',cli:'codex',status:'idle',capabilities:{structured_messages:true,search:true,readback:true}},
  {id:'d'.repeat(64),title:'Improve the settings layout',project:'/workspace/beacon',server:'demo-host',cli:'claude',status:'idle'},
  {id:'e'.repeat(64),title:'Write the getting-started guide',project:'/workspace/atlas',server:'demo-host',cli:'claude',status:'idle'}
 ];
+threads.forEach((thread,index)=>{thread.number=index+1;});
+threads[1].unread_response=true;threads[1].unread_response_recent=true;
+threads[3].quiet=true;threads[3].unread_response=true;threads[3].unread_response_recent=false;
+const prs={repository:'forge.example/demo/atlas',status:'ok',stale:false,truncated:false,updated_at:'2026-12-23T12:00:00Z',snapshot_id:'e'.repeat(64),items:[
+ {number:42,url:'https://forge.example/demo/atlas/pull/42',title:'Improve keyboard navigation',author:'demo-reviewer',base:'main',state:'OPEN',viewer_is_author:false,head_sha:'f'.repeat(40),review:'approved 1/2',my_review:'REQUESTED',ci:'PASS',created:'12-20',updated:'12-23',updated_fields:['review','ci']},
+ {number:41,url:'https://forge.example/demo/atlas/pull/41',title:'Keep reconnect drafts intact',author:'demo-author',base:'main',state:'OPEN',viewer_is_author:true,head_sha:'d'.repeat(40),review:'changes 1/1',my_review:'-',ci:'PASS',created:'12-19',updated:'12-23',updated_fields:['review']}
+]};
+const song='11111111-1111-4111-8111-111111111111';
+const silence=Buffer.alloc(16044);silence.write('RIFF',0);silence.writeUInt32LE(silence.length-8,4);silence.write('WAVEfmt ',8);silence.writeUInt32LE(16,16);silence.writeUInt16LE(1,20);silence.writeUInt16LE(1,22);silence.writeUInt32LE(8000,24);silence.writeUInt32LE(16000,28);silence.writeUInt16LE(2,32);silence.writeUInt16LE(16,34);silence.write('data',36);silence.writeUInt32LE(16000,40);
+const library={revision:1,tracks:[{id:song,name:'Synthetic silence.wav',mime:'audio/wav',size:16044}],playlist:[song],selected:song,volume:0.25,enabled:false,saved_playlists:[{id:'22222222-2222-4222-8222-222222222222',name:'Focus demo',tracks:[song]}]};
 const messages=[
  {id:'demo-user',role:'user',timestamp:'2026-01-01T09:40:00Z',text:'Make the welcome screen easier to use on a phone. Keep the layout compact and preserve keyboard navigation.'},
  {id:'demo-assistant',role:'assistant',timestamp:'2026-01-01T09:41:00Z',text:'## A clearer welcome screen\n\nThe update keeps the same workflow with less visual clutter.\n\n- **Compact layout:** the composer grows as your prompt gets longer.\n- **Keyboard friendly:** numbered threads and recent-thread switching stay available.\n- **Phone ready:** secondary actions live in the More menu.\n\nThe layout checks pass at desktop and phone widths. Paste a screenshot if you want to discuss a specific detail.'}
@@ -33,16 +45,26 @@ const messages=[
  const evidence=[];
  try{
   const context=await browser.newContext({viewport:{width:1440,height:960},locale:'en-US',timezoneId:'UTC',colorScheme:'dark'});
-  const errors=[],mutations=[];
+  const errors=[],mutations=[],external=[];
+  await context.addInitScript(()=>{
+   // Documentation never activates recording, playback or a real provider.
+   Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{throw Error('No microphone in documentation capture');}}});
+   HTMLMediaElement.prototype.load=function(){};
+   HTMLMediaElement.prototype.play=function(){return Promise.reject(Error('No audio in documentation capture'));};
+   if(window.speechSynthesis)window.speechSynthesis.speak=()=>{throw Error('No speech in documentation capture');};
+  });
   await context.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url());
-   assert.equal(url.origin,base,'Documentation capture must never access an external service');
+   if(url.origin!==base){external.push(url.origin);await route.abort();return;}
    if(!url.pathname.startsWith('/api/'))return route.continue();
    assert.equal(request.headers().authorization,'Bearer synthetic-docs-only');
    if(request.method()!=='GET'){mutations.push(url.pathname);return route.fulfill({status:400,json:{error:'Documentation fixture never dispatches actions'}});}
+   if(url.pathname==='/api/music/audio/'+song)return route.fulfill({body:silence,contentType:'audio/wav'});
    let data;
-   if(url.pathname==='/api/health')data={status:'ok',server_version:version,protocol_version:1};
-   else if(url.pathname==='/api/threads')data={attachments_enabled:true,allowed_skills:[],threads};
+   if(url.pathname==='/api/health')data={status:'ok',server_version:version,protocol_version:1,music_library:true};
+   else if(url.pathname==='/api/threads')data={attachments_enabled:true,project_prs_enabled:true,allowed_skills:[],threads,order_revision:'1'.repeat(32)};
+   else if(url.pathname==='/api/project-prs')data=prs;
+   else if(url.pathname==='/api/music')data=library;
    else if(url.pathname==='/api/submission')data={submission:null};
    else if(url.pathname==='/api/models')data={options:[{model:'demo-balanced',label:'Configured model',description:'Synthetic model label for documentation'}]};
    else if(url.pathname==='/api/dictation/providers')data={providers:[{id:'local',configured:true,local:true,has_cost:false,model:'Whisper medium.en (demo)'}]};
@@ -65,9 +87,11 @@ const messages=[
    assert(!/gitenterprise|\.amd\.com|\.xilinx\.com|\/(?:scratch|home|proj|wrk)\/|synthetic-docs-only/.test(text),'Private or credential text must not be visible');
    const destination=path.join(output,name+'.png');
    assert(!fs.existsSync(destination),'Use a new output directory instead of overwriting uninspected images');
-   await locator.screenshot({path:destination,animations:'disabled'});
-   const size=await locator.boundingBox?.()||page.viewportSize();
-   evidence.push({file:name+'.png',width:Math.round(size.width),height:Math.round(size.height),bytes:fs.statSync(destination).size,fixture:'synthetic-only',visibleText:text});
+   const settings=page.locator('#settings-dialog');
+   if(await settings.isVisible())await settings.evaluate(node=>Promise.all(node.getAnimations().map(animation=>animation.finished)));
+   const png=await locator.screenshot({path:destination,animations:'disabled'});
+   assert.equal(png.subarray(1,4).toString(),'PNG');
+   evidence.push({file:name+'.png',width:png.readUInt32BE(16),height:png.readUInt32BE(20),bytes:png.length,fixture:'synthetic-only',visibleText:text});
   }
   await page.locator('#prompt').fill('Keep the welcome screen compact. Add a short keyboard hint.');
   await capture('desktop-conversation');
@@ -95,19 +119,32 @@ const messages=[
   await capture('thread-switcher',page.locator('#thread-switcher'));
   await page.keyboard.press('Escape');
   await page.locator('#settings-trigger').click();
+  await page.locator('#settings-tab-connection').click();
   await capture('connection-settings',page.locator('#settings-dialog'));
   await page.locator('#settings-tab-voice').click();
-  await page.locator('#voice-settings').scrollIntoViewIfNeeded();
+  await page.locator('#settings-content').evaluate(node=>node.scrollTop=0);
   await capture('voice-settings',page.locator('#settings-dialog'));
+  await page.locator('#waiting-music-title').evaluate(node=>node.scrollIntoView({block:'start'}));
+  await page.waitForFunction(()=>document.getElementById('waiting-music-server-status').textContent.startsWith('Server library:'));
+  await capture('waiting-music',page.locator('#settings-dialog'));
   await page.locator('#settings-close').click();
+  await page.locator('#project-prs-toggle').click();
+  await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+  await capture('project-prs');
+  await page.locator('#project-prs-close').click();
   await page.setViewportSize({width:390,height:844});
   await page.locator('#prompt').fill('Keep the layout simple and easy to scan.');
   await capture('mobile-conversation');
   await page.locator('#sidebar-toggle').click();
   await capture('mobile-threads');
-  assert.deepEqual(errors,[]);assert.deepEqual(mutations,[]);
-  const manifest=path.join(process.env.DOCS_CAPTURE_REPORT_DIR||home,'capture-evidence.json');
-  fs.writeFileSync(manifest,JSON.stringify({version,captures:evidence,errors,mutations},null,2));
+  await page.locator('#sidebar-close').click();
+  await page.locator('#project-prs-toggle').click();
+  await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+  await capture('mobile-project-prs');
+  await page.locator('#project-prs-close').click();
+  assert.deepEqual(errors,[]);assert.deepEqual(mutations,[]);assert.deepEqual(external,[]);
+  const manifest=path.join(process.env.DOCS_CAPTURE_REPORT_DIR,'capture-evidence.json');
+  fs.writeFileSync(manifest,JSON.stringify({version,captures:evidence,errors,mutations,external},null,2));
   console.log('PASS: '+evidence.length+' sanitized documentation captures; synthetic API/data only; no mutations or external requests.');
   console.log('Evidence: '+manifest);
  }finally{await browser.close();await new Promise(resolve=>server.close(resolve));fs.rmSync(home,{recursive:true,force:true});}

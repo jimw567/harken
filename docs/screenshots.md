@@ -16,10 +16,10 @@ Paste an image into the prompt (Ctrl/Cmd+V), or choose one with the desktop comp
 
 Synthetic browser fixture: the example image is generated in memory and contains
 no real application data. No image was uploaded or prompt sent for this capture.
-This existing 0.2.3-era image has not been regenerated for development 0.4.0.
-It illustrates the preview workflow, not native inline multimodal support or
-the current Settings layout and control locations. Any old queue controls or
-More menu contents shown are not current behavior.
+The image was regenerated from the 0.4.0 Beta candidate browser UI on
+December 23, 2026. It illustrates the current preview workflow, not native inline
+multimodal support or real-device clipboard validation. See the
+[UI tour](ui-tour.md) for current desktop, phone, Settings, PR and music captures.
 
 ## Storage and Delivery
 

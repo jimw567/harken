@@ -1,0 +1,36 @@
+name: Validate GitHub Actions workflows
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Keep this separate from the release jobs so it can report on invalid
+      # workflows even when GitHub cannot start those jobs.
+      - name: Check workflow syntax and expression scopes
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXX")
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location --max-time 60 \
+            --output "$tools/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$archive"
+          printf '%s  %s\n' \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
+            "$tools/$archive" | sha256sum --check --status
+          tar -xzf "$tools/$archive" -C "$tools" actionlint
+          "$tools/actionlint" -color=false -shellcheck= -pyflakes=

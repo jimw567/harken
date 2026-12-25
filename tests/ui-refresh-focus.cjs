@@ -33,7 +33,12 @@ async function scenario(browser,base,{width=1280,mobile=false,interaction=false,
  await page.locator('#settings-trigger').click();await page.evaluate(()=>refresh());
  assert.equal(await page.evaluate(()=>document.getElementById('settings-dialog').contains(document.activeElement)),true);
  await page.locator('#settings-close').click();
- const target=mobile?'#settings-trigger':'#search';await page.locator(target).focus();await page.evaluate(()=>refresh());
+ // The dialog's asynchronous close handler restores focus and updates aria-expanded.
+ // Check refresh only after that independent focus change has settled.
+ await page.waitForFunction(()=>document.getElementById('settings-trigger').getAttribute('aria-expanded')==='false');
+ const target=mobile?'#settings-trigger':'#search';await page.locator(target).focus();
+ assert.equal(await page.locator(target).evaluate(n=>n===document.activeElement),true,'Focus established before refresh');
+ await page.evaluate(()=>refresh());
  assert.equal(await page.locator(target).evaluate(n=>n===document.activeElement),true);
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);await context.close();
  console.log('PASS: reload composer focus '+JSON.stringify({width,mobile,interaction,selected,fail}));

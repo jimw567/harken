@@ -50,7 +50,17 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   const button=document.getElementById('handsfree'),toggle=button.onclick;
   button.onclick=event=>{window.insideVoiceGesture=event.isTrusted;try{return toggle.call(button,event);}finally{window.insideVoiceGesture=false;}};
  });
- async function refresh(){await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());}
+ async function refresh(){
+  // Do not let the periodic poll take the refresh slot between two Playwright calls.
+  await page.evaluate(async()=>{
+   const deadline=performance.now()+5000;
+   while(busy){
+    if(performance.now()>=deadline)throw Error('Timed out waiting for the in-flight refresh');
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+   }
+   await refresh();
+  });
+ }
  async function recording(){await page.waitForFunction(()=>dictRecorder?.state==='recording');}
  async function finishClip(text){transcript=text;release=null;await page.evaluate(()=>{vadVoice=150;dictStop();});await page.waitForFunction(()=>dictPending);}
  async function resolveClip(){while(!release)await new Promise(resolve=>setTimeout(resolve,5));release();await page.waitForFunction(()=>!dictPending);}
@@ -115,8 +125,11 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  // A blocked cue is visible, never a reason to silently strand ready capture.
  await page.locator('#handsfree').click();await recording();await finishClip('Draft with blocked cue');await page.evaluate(()=>window.failCue=true);await resolveClip();await recording();
  assert.match(await page.locator('#voice-feedback').textContent(),/Spoken readiness unavailable or blocked/);await page.locator('#handsfree').click();
- // Manual dictation is unavailable during CLI work, but cancellation stays usable.
- status='working';await refresh();assert.equal(await page.locator('#dict-record').isDisabled(),true);
+ // Manual dictation is unavailable during CLI work, but cancellation stays usable
+ // until the preceding recorder stop callback and cleanup have finished.
+ status='working';await refresh();
+ await page.waitForFunction(()=>!handsfree&&!dictStarting&&!dictStopping&&!dictPending&&!dictRecorder);
+ assert.equal(await page.locator('#dict-record').isDisabled(),true);
  const manualOpens=await page.evaluate(()=>window.opens);await page.evaluate(()=>startDictation());assert.equal(await page.evaluate(()=>window.opens),manualOpens);
  status='idle';await refresh();assert.equal(await page.locator('#dict-record').isEnabled(),true);
  // Read-aloud baseline reset cannot erase the independent pre-send baseline.

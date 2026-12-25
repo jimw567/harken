@@ -256,9 +256,8 @@ to use its existing SSH connection form.
 
 ## Sanitized browser screenshots
 
-These existing 0.2.3-era images have not been regenerated for development 0.4.0;
-any old queue labels/controls are not current behavior. They use synthetic
-conversation/settings fixtures in desktop or phone-width browser layouts. They contain no real session content or usable
+These 0.4.0 screenshots use synthetic conversation and settings fixtures at
+phone-width and desktop layouts. They contain no real session content or usable
 credentials. They illustrate the UI, not real iPhone Safari, microphone,
 certificate, VPN, or native desktop runtime validation.
 

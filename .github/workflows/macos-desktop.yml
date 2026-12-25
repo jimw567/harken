@@ -1,0 +1,116 @@
+name: macOS desktop apps
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-desktop.yml'
+      - 'src-tauri/**'
+      - 'ui/**'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: aarch64
+            machine: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            machine: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The pinned whisper-rs-sys forwards GGML_* options to CMake. Do not
+      # specialize distributed binaries for the CI machine's CPU features.
+      GGML_NATIVE: 'OFF'
+    steps:
+      - name: Configure temporary build paths
+        run: |
+          printf 'CARGO_TARGET_DIR=%s/harken-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_HOME=%s/cargo-home\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'RUSTUP_HOME=%s/rustup-home\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Verify native runner and toolchain
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          rustup default stable
+          rustup target add "$RUST_TARGET"
+          rustc --version
+          xcodebuild -version
+          cmake --version
+          clang --version
+      - name: Install desktop CLI
+        run: npm ci --ignore-scripts
+      - name: Check frontend syntax
+        run: npm run check:ui
+      - name: Test native Rust backend
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --target "$RUST_TARGET"
+      - name: Build ad-hoc signed app without notarization
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: npm run desktop:build -- --ci --target "$RUST_TARGET" --bundles app
+      - name: Verify and archive app bundle
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          ARTIFACT_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          app="$CARGO_TARGET_DIR/$RUST_TARGET/release/bundle/macos/Harken.app"
+          test -d "$app"
+          version=$(node -p "require('./package.json').version")
+          minimum=$(node -p "require('./src-tauri/tauri.macos.conf.json').bundle.macOS.minimumSystemVersion")
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = "$minimum"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.harken.desktop
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" | grep -q .
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          test -x "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_MACHINE"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          mkdir -p "$RUNNER_TEMP/macos-assets"
+          archive="$RUNNER_TEMP/macos-assets/Harken_${version}_${ARTIFACT_ARCH}.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          mkdir -p "$RUNNER_TEMP/archive-check"
+          ditto -x -k "$archive" "$RUNNER_TEMP/archive-check"
+          extracted_app="$RUNNER_TEMP/archive-check/Harken.app"
+          codesign --verify --deep --strict --verbose=2 "$extracted_app"
+          test -x "$extracted_app/Contents/MacOS/$executable"
+          entitlements="$RUNNER_TEMP/archive-check/entitlements.plist"
+          # The default codesign display format is not a property list.
+          codesign -d --xml --entitlements - "$extracted_app/Contents/MacOS/$executable" > "$entitlements"
+          if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" != true ]]; then
+            printf 'Signed app is missing a valid audio-input entitlement\n' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: harken-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-assets/*.app.zip
+          if-no-files-found: error
+          retention-days: 14

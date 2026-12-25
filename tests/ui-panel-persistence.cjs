@@ -21,7 +21,13 @@ const root=path.resolve(__dirname,'../ui'),thread='a'.repeat(64),key='harken.pro
   let {page,errors}=await launch();await page.locator('#project-prs-resize').focus();await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');
   const width=await page.locator('#project-prs-panel').evaluate(node=>Math.round(node.getBoundingClientRect().width));assert.equal(width,710);assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),'710');assert.deepEqual(errors,[]);await context.close();context=null;
   ({page,errors}=await launch());assert.equal(await page.locator('#project-prs-panel').evaluate(node=>Math.round(node.getBoundingClientRect().width)),710,'Width survives browser close/reopen');
-  await page.setViewportSize({width:1000,height:900});assert((await page.locator('#project-prs-panel').boundingBox()).width<710);assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),'710','Viewport clamp does not rewrite preference');await page.setViewportSize({width:1600,height:900});await page.waitForFunction(()=>Math.round(document.getElementById('project-prs-panel').getBoundingClientRect().width)===710);assert.equal(Math.round((await page.locator('#project-prs-panel').boundingBox()).width),710);
+  // Chromium can deliver the resize event after setViewportSize resolves.
+  await page.setViewportSize({width:1000,height:900});
+  await page.waitForFunction(()=>document.getElementById('project-prs-panel').getBoundingClientRect().width<710);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),'710','Viewport clamp does not rewrite preference');
+  await page.setViewportSize({width:1600,height:900});
+  await page.waitForFunction(()=>Math.round(document.getElementById('project-prs-panel').getBoundingClientRect().width)===710);
+  assert.equal(Math.round((await page.locator('#project-prs-panel').boundingBox()).width),710);
   await page.locator('#project-prs-reset-width').click();assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),null);assert.equal(await page.locator('#project-prs-resize').getAttribute('aria-valuenow'),'670');await context.close();context=null;
   ({page,errors}=await launch());assert.equal(await page.locator('#project-prs-resize').getAttribute('aria-valuenow'),'670','Reset persists equal split across browser restart');await page.setViewportSize({width:1800,height:900});await page.waitForFunction(()=>document.getElementById('project-prs-resize').getAttribute('aria-valuenow')==='770');await page.setViewportSize({width:1600,height:900});
   await page.evaluate(key=>localStorage.setItem(key,'not-a-number'),key);await page.reload();await page.waitForFunction(()=>!busy);await page.locator('#project-prs-toggle').click();assert.equal(await page.locator('#project-prs-resize').getAttribute('aria-valuenow'),'670');assert.deepEqual(errors,[]);await context.close();context=null;

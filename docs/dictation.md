@@ -12,8 +12,8 @@ see [Voice Platforms](voice-platforms.md) for the capability and test matrix.
 
 ![Synthetic local-provider Voice settings in the browser](images/voice-settings.png)
 
-Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.4.0 and not evidence of microphone access on a physical device.
+Synthetic 0.4.0 browser fixture, not evidence of microphone access on a physical
+device.
 See the [UI tour](ui-tour.md#voice-controls) for the capture/review workflow.
 
 ## Free local CPU setup

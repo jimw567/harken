@@ -2,11 +2,12 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-This guide describes development 0.4.0; the images remain existing Harken 0.2.3-era
-browser captures and have not been regenerated. Old queue controls, More menu contents,
-and Settings layouts in those illustrations are not current behavior. The public
-0.2.3 packages remain old and unmodified; current behavior requires matching
-0.4.x UI/server/native.
+This guide describes the 0.4.0 Beta release candidate. Its screenshots were
+regenerated from the matching 0.4.0 browser UI with synthetic fixtures on
+December 23, 2026, including the current Settings, PR panel and waiting music.
+The published 0.2.3 packages remain unchanged; current behavior requires
+matching 0.4.x UI/server/native components. Release preparation does not mean
+new installers have been published.
 
 The images use synthetic sessions, conversation text, model labels, and a
 generated example image. No real prompts, credentials, internal hostnames,
@@ -48,8 +49,8 @@ ranges are labeled explicitly. Unverified references remain plain text. See
 The same live CLI session remains in control. Harken does not start a replacement
 agent or copy the conversation into a new runtime. Every server starts with
 coordinated sending available and requires an explicit private durable
-`--state-dir` outside HOME. There is no read-only server mode; the pictured
-live-mode label is fixture data.
+`--state-dir` outside HOME. There is no read-only server mode. A Connected label
+in an illustration represents the synthetic fixture, not a live coding session.
 
 ## Settings Workspace
 
@@ -70,10 +71,10 @@ organization is T3-inspired; pixel-exact T3 parity has not been verified.
 | Shortcuts | Keyboard shortcut reference |
 | About | UI, native client when present, server, and protocol versions |
 
-Desktop keeps model, image-picker, and hands-free shortcuts directly in the
-composer. On phones those secondary controls move into the sections above;
-the microphone and Send/Stop stay beside the draft. Settings does not replace
-the live session or discard its draft.
+Desktop and phones keep the CLI/model picker, microphone, hands-free, and
+Send/Stop beside the draft. The phone composer's `+` More menu provides image
+selection and links to Settings sections. Settings does not replace the live
+session or discard its draft.
 
 ## Copy and Paste Screenshots
 
@@ -212,6 +213,22 @@ the visible readiness state is the fallback. The readiness line stays beside the
 composer; voice turns are not queued ahead. Real speech can be misrecognized. See [Dictation](dictation.md), [Hands-free](handsfree.md), and
 [Voice Platforms](voice-platforms.md).
 
+## Waiting Music and Playlists
+
+Open **Settings > Voice** and scroll to **Waiting music**. Choose songs from this
+device, then enable waiting music. Playback follows the selected thread's fresh
+working state and yields to microphone use, speech and attention. An explicit
+upload stores selected songs in the private server library; choosing a file
+alone does not upload it. Named playlists and saved preferences can be restored
+on other devices authorized for the same server. Browsers may require a Play tap.
+
+![Synthetic server-library and waiting-music controls](images/waiting-music.png)
+
+The example song is generated silence; capture never starts playback, records
+a microphone, uploads a file or contacts a music service. There is no bundled
+music catalog or guarantee of playback while a phone is locked. See
+[Voice Platforms](voice-platforms.md#waiting-music-and-named-playlists).
+
 ## Stop Agent Work
 
 While an agent is working and the composer is empty, Send becomes a square Stop
@@ -232,7 +249,7 @@ values wrap fully, including Review and My Review statuses. Each PR's actions
 occupy their own full-width row below its data. Phones open a
 full-screen scrolling project view, in portrait or landscape. Each card shows
 all delivered fields and direct action buttons with full labels that wrap as
-needed. Your PRs show Show comments and Address comments; other
+needed. Your PRs show Show comments, Address comments, and Commit & push; other
 PRs show Review, Re-review, Approve, and Post comments. Unknown ownership leaves
 ownership-dependent actions disabled until the producer supplies metadata.
 Show comments summarizes feedback on your own PR without writes; Address comments
@@ -245,9 +262,18 @@ and handoff help only. Refreshing reads delivered data, never starts a collector
 or contacts a forge. No dashboard is inserted in the
 conversation. See [Project Data Connectors](connectors.md).
 
+![Synthetic desktop project PR panel with direct action buttons](images/project-prs.png)
+
+![Synthetic phone-width project PR panel](images/mobile-project-prs.png)
+
+The example PRs, authors, statuses and `forge.example` links are synthetic.
+Buttons forward prompts to the selected CLI; the pictured status and a successful
+forward do not establish that a review, push or approval has completed. External
+writes require their own confirmation and the CLI's available skills/tools.
+
 ## Screenshot Provenance
 
-The existing images were generated by `tests/docs-screenshots.cjs`, which serves repository UI
+The 0.4.0 candidate images were generated by `tests/docs-screenshots.cjs`, which serves repository UI
 files locally, intercepts every API response, rejects mutations and external
 requests, verifies the token field is empty, and captures only synthetic data.
 The example pasted image is drawn in memory. PNGs contain no EXIF/comment data.
