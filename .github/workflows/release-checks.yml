@@ -1,0 +1,58 @@
+name: Release candidate checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-checks.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Playwright 1.58.2 supports Ubuntu 24.04, not 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Configure temporary check paths
+        run: |
+          set -euo pipefail
+          # On hosted Ubuntu, RUNNER_TEMP is under HOME. Harken's state
+          # directory guard rejects test fixtures placed there.
+          test_tmp=$(mktemp -d /tmp/harken-release-checks.XXXXXX)
+          printf 'TMPDIR=%s\n' "$test_tmp" >> "$GITHUB_ENV"
+          printf 'PIP_CACHE_DIR=%s/pip-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s/playwright-browsers\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Run Python regression and release contract tests
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/check-env"
+          "$RUNNER_TEMP/check-env/bin/python" -m pip install . qrcode 'websockets>=14,<16'
+          "$RUNNER_TEMP/check-env/bin/python" -B -I test_server.py
+          "$RUNNER_TEMP/check-env/bin/python" -B -I -m unittest discover -s tests -p 'test_*.py'
+      - name: Install isolated browser test tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/browser-tools"
+          npm install --prefix "$RUNNER_TEMP/browser-tools" --no-save --package-lock=false playwright@1.58.2
+          "$RUNNER_TEMP/browser-tools/node_modules/.bin/playwright" install --with-deps chromium
+          printf 'PLAYWRIGHT_MODULE=%s\n' "$RUNNER_TEMP/browser-tools/node_modules/playwright" >> "$GITHUB_ENV"
+          printf 'CHROME_BIN=%s\n' "$(node -e 'process.stdout.write(require(process.argv[1]).chromium.executablePath())' "$RUNNER_TEMP/browser-tools/node_modules/playwright")" >> "$GITHUB_ENV"
+      - name: Check and run all synthetic browser suites
+        run: |
+          set -euo pipefail
+          node --check ui/app.js
+          for test in tests/ui-*.cjs; do
+            node --check "$test"
+            node "$test"
+          done

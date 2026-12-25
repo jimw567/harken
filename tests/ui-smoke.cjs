@@ -184,8 +184,8 @@ const fixtures = [
     await page.setViewportSize({width:1440,height:1000});
     await page.locator('#settings-trigger').click();
     await page.mouse.click(2,2);
-    assert.equal(await page.locator('#settings-dialog').isVisible(),false);
-    assert.equal(await page.locator('#prompt').evaluate(el=>el===document.activeElement),true);
+    // The dialog becomes hidden before its close handler restores focus.
+    await page.waitForFunction(()=>!document.getElementById('settings-dialog').open&&document.activeElement===document.getElementById('prompt'));
     await page.setViewportSize({width:390,height:844});
     assert.equal(await page.locator('.top').evaluate(el=>getComputedStyle(el).flexWrap),'nowrap');
     assert.equal(await page.locator('#sidebar-resize').isVisible(),false);

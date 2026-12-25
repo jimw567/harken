@@ -86,9 +86,9 @@ guards. Follow the
 
 ![Connection settings with an empty token field and Reconnect button](images/connection-settings.png)
 
-Existing 0.2.3-era synthetic browser fixture, not regenerated for development
-0.4.0: use Settings > Connection after explicit token rotation, not every routine
-restart. The pictured password field is empty; no real credential is shown.
+Synthetic 0.4.0 browser fixture. Use Settings > Connection after explicit token
+rotation, not every routine restart. The pictured password field is empty; no
+real credential is shown.
 See the [illustrated UI tour](ui-tour.md) for desktop, phone, screenshot-paste,
 thread-switcher, and voice examples.
 

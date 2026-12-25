@@ -9,12 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/release-checks.yml
   wheel:
+    needs: checks
     uses: ./.github/workflows/server-wheel.yml
   windows:
+    needs: checks
     uses: ./.github/workflows/windows-desktop.yml
+  macos:
+    needs: checks
+    uses: ./.github/workflows/macos-desktop.yml
   draft:
-    needs: [wheel, windows]
+    needs: [checks, wheel, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -27,27 +34,7 @@ jobs:
       - name: Validate tag and stage checksums
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          python3 -I - <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-          import re
-          import tomllib
-          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
-          tag = os.environ['TAG']
-          if not re.fullmatch(r'v0\.[0-9]+\.[0-9]+', tag) or tag != 'v' + version:
-              raise SystemExit('Tag must match the packaged beta version')
-          root = Path(os.environ['RUNNER_TEMP']) / 'release-assets'
-          wheel = root / ('harken_server-' + version + '-py3-none-any.whl')
-          installer = root / ('Harken_' + version + '_x64-setup.exe')
-          source = root / 'harken-source.tar.gz'
-          if not all(path.is_file() for path in [wheel, installer, source]):
-              raise SystemExit('Missing expected wheel, installer or source asset')
-          source = source.rename(root / ('harken-' + version + '-source.tar.gz'))
-          assets = sorted([wheel, installer, source])
-          (root / 'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in assets))
-          PY
+        run: python3 -B -I scripts/release_assets.py --assets "$RUNNER_TEMP/release-assets" --project pyproject.toml --tag "$TAG"
       - name: Create or fill draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}
