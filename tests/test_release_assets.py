@@ -123,6 +123,43 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertIn('playwright@1.58.2', checks)
         self.assertIn("'websockets>=14,<16'", checks)
 
+    def test_mobile_voice_runs_on_main_prs_and_release_candidates(self):
+        workflow = (ROOT / '.github/workflows/release-checks.yml').read_text()
+        triggers = workflow.split('permissions:', 1)[0]
+        self.assertIn('  pull_request:\n    branches: [main]', triggers)
+        self.assertNotRegex(triggers, r'\bpaths(?:-ignore)?:')
+        self.assertIn('  workflow_call:', triggers)
+        self.assertIn('install --with-deps chromium webkit', workflow)
+        self.assertNotIn('continue-on-error:', workflow)
+        suite = 'tests/ui-mobile-voice-flow.cjs'
+        for engine in ('chromium', 'webkit'):
+            self.assertIn(f'HARKEN_BROWSER={engine} node {suite} | tee "$TMPDIR/{engine}.log"', workflow)
+        self.assertIn('for width in 320 390 430; do', workflow)
+        self.assertIn('grep -q "^PASS: $engine ${width}px "', workflow)
+        self.assertTrue((ROOT / suite).is_file())
+
+    def test_recording_limit_has_its_own_cross_engine_pass_gate(self):
+        workflow = (ROOT / '.github/workflows/release-checks.yml').read_text()
+        step = workflow.split('Check mobile voice', 1)[1].split('      - name:', 1)[0]
+        self.assertIn('set -euo pipefail', step)
+        self.assertIn('unset CHROME_BIN', step)
+        for engine in ('chromium', 'webkit'):
+            self.assertIn(f'HARKEN_BROWSER={engine} node tests/ui-recording-limit.cjs '
+                          f'| tee "$TMPDIR/limit-{engine}.log"', step)
+        self.assertIn('for engine in chromium webkit; do', step)
+        self.assertIn('for width in 320 390 430; do', step)
+        self.assertIn('grep -q "^PASS: $engine ${width}px " "$TMPDIR/limit-$engine.log"', step)
+
+    def test_wheel_continuity_gate_keeps_private_fixtures_outside_runner_home(self):
+        workflows = ROOT / '.github/workflows'
+        wheel = (workflows / 'server-wheel.yml').read_text()
+        self.assertIn('uses: ./.github/workflows/action-continuity.yml', wheel)
+        self.assertIn('needs: continuity', wheel)
+        continuity = (workflows / 'action-continuity.yml').read_text()
+        self.assertIn('mktemp -d /tmp/', continuity)
+        self.assertIn('"$test_tmp" >> "$GITHUB_ENV"', continuity)
+        self.assertNotIn('TMPDIR="$RUNNER_TEMP"', continuity)
+
 
 if __name__ == '__main__':
     unittest.main()

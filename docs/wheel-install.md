@@ -12,12 +12,15 @@ audio, credentials or journals are bundled.
 
 ## Development 0.4.0 Versus Published 0.2.3
 
+If upgrading from TCP, follow [transport migration](../SECURITY.md#transport-migration)
+before stopping the old server.
+
 The URLs below still install the old, unmodified public 0.2.3 packages. They do
 not provide development 0.4.0, and no 0.4.0 release asset is implied. For current
 development use `python3 -m pip install .` from this checkout, restart the server,
 refresh its UI, and rebuild a matching 0.4.x desktop client if used. The 0.4.x API
-is incompatible with 0.2.x UI/server/native components. Herdr 0.8.0 supports the
-working/running input path. See [compatibility](version-compatibility.md).
+is incompatible with 0.2.x UI/server/native components. Use Herdr 0.9.5 or a
+compatible private prompt socket. See [compatibility](version-compatibility.md).
 
 ## Full URL installation (Published 0.2.3)
 
@@ -53,10 +56,10 @@ service startup. Coordinated sending is always available, subject to session,
 identity, compatibility, and delivery checks. Keep the same state directory
 across restarts: losing the journal loses durable duplicate protection.
 
-Default startup prints only the base URL, without a credential. For initial
-pairing, explicitly add `--show-token` to print a private fragment-token URL for
-the bundled UI; the matching Windows client uses only the token after `#token=`
-and connects through SSH as before. `--qr` and `--qr-file` are also explicit
+Default startup prints the client URL and private socket without credentials.
+Use [the new forward](../SECURITY.md#transport-migration) before opening the URL.
+For initial pairing, add `--show-token` for a private browser URL and desktop
+`UID:token` code (default port). `--qr` and `--qr-file` are also explicit
 credential-bearing pairing outputs. Protect the token, URL, and QR like a
 password; see [remote browser setup](mobile-browser.md).
 
@@ -64,8 +67,8 @@ An absent state-dir `auth-token` is created with a high-entropy random
 43-character base64url token from `secrets.token_urlsafe(32)`, owned by the server
 account with mode `0600`. Normal startup reuses it. Running clients retain their
 credential and can reconnect after routine restarts with the same state directory.
-The first startup of this implementation does not retain the old ephemeral
-token; it creates a persistent one, requiring one-time pairing after upgrading.
+Older ephemeral tokens are not imported. Keep the same private state directory
+and browser origin when migrating from TCP to retain existing grants.
 Explicit startup with `--rotate-token` invalidates the old token when the new
 server starts, so all clients must pair with the new token. Add `--show-token` or
 a QR option for explicit pairing output. A state-directory lock prevents

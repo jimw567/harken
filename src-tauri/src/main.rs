@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 struct Connection {
     target: String,
+    remote_uid: u32,
     token: String,
     child: Option<Child>,
     port: u16,
@@ -57,9 +58,33 @@ fn validate(target: &str, token: &str) -> Result<(), String> {
         return Err("Use an SSH alias, hostname, or user@hostname (no options).".into());
     }
     if token.is_empty() || token.len() > 1024 || !token.bytes().all(|c| c.is_ascii_graphic()) {
-        return Err("Enter the Harken server bearer token (printable ASCII, no spaces).".into());
+        return Err("Enter the desktop pairing code (UID:token, no spaces).".into());
     }
     Ok(())
+}
+
+// The UID comes from the server's private pairing output, never from a
+// network response. Do not downgrade to a TCP destination for old clients.
+fn pairing(code: &str) -> Result<(u32, String), String> {
+    let error = "Paste the private desktop pairing code (UID:token) from --show-token.";
+    let (id, token) = code.split_once(':').ok_or(error)?;
+    let uid = id.parse::<u32>().map_err(|_| error)?;
+    if uid == u32::MAX || uid.to_string() != id || token.len() != 43
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(error.into());
+    }
+    Ok((uid, token.to_owned()))
+}
+
+fn begin_pairing(state: &mut Option<Connection>, target: &str, code: &str) -> Result<(u32, String), String> {
+    // Drop the old credential and tunnel even if the new input is invalid.
+    *state = None;
+    validate(target, code)?;
+    pairing(code)
+}
+
+fn forward_spec(port: u16, uid: u32) -> String {
+    format!("127.0.0.1:{port}:/run/user/{uid}/harken-4317.sock")
 }
 
 fn start(connection: &mut Connection) -> Result<(), String> {
@@ -114,7 +139,7 @@ fn start(connection: &mut Connection) -> Result<(), String> {
     // Ignore SSH config to exclude configured commands and additional forwards.
     // Default known_hosts and default keys/ssh-agent are still used.
     command.args(["-F", "none", "-L"]);
-    command.arg(format!("127.0.0.1:{}:127.0.0.1:4317", connection.port));
+    command.arg(forward_spec(connection.port, connection.remote_uid));
     command
         .arg(&connection.target)
         .stdin(Stdio::null())
@@ -153,8 +178,69 @@ fn valid_search_route(path: &str) -> bool {
             _ => false,
         })
 }
+fn valid_project_files_route(path: &str) -> bool {
+    if path.len() > 2067 || !path.is_ascii() || path.bytes().any(|c| c <= 32 || c == 127) {
+        return false;
+    }
+    let Some(query) = path.strip_prefix("/api/project-files?") else { return false; };
+    if query.len() > 2048 { return false; }
+    let fields: Vec<_> = query.split('&').collect();
+    if fields.len() != 2 { return false; }
+    let mut thread = None;
+    let mut relative = None;
+    for field in fields {
+        let Some((key, value)) = field.split_once('=') else { return false; };
+        match key {
+            "thread" if thread.is_none() => thread = Some(value),
+            "path" if relative.is_none() => relative = Some(value),
+            _ => return false,
+        }
+    }
+    let Some(thread) = thread else { return false; };
+    if thread.len() != 64 || !thread.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return false;
+    }
+    let Some(relative) = relative else { return false; };
+    let raw = relative.as_bytes();
+    let mut decoded = Vec::new();
+    let mut index = 0;
+    while index < raw.len() {
+        let byte = match raw[index] {
+            b'%' => {
+                if index + 2 >= raw.len() { return false; }
+                let hex = |c: u8| (c as char).to_digit(16).map(|n| n as u8);
+                let (Some(a), Some(b)) = (hex(raw[index + 1]), hex(raw[index + 2])) else { return false; };
+                index += 2;
+                a * 16 + b
+            }
+            b'+' => b' ',
+            c => c,
+        };
+        decoded.push(byte);
+        index += 1;
+    }
+    if decoded.len() > 512 { return false; }
+    if decoded.is_empty() { return true; }
+    let components: Vec<_> = decoded.split(|c| *c == b'/').collect();
+    components.len() <= 32 && components.iter().all(|part| {
+        !part.is_empty() && part.len() <= 128
+            && (part[0].is_ascii_alphanumeric() || part[0] == b'_')
+            && !matches!(part.last(), Some(b' ' | b'.'))
+            && part.iter().all(|c| c.is_ascii_alphanumeric() || b"_. ()+@,=-".contains(c))
+    })
+}
 fn route(path: &str) -> Result<(), String> {
+    if path.starts_with("/api/project-files") {
+        return if valid_project_files_route(path) { Ok(()) }
+            else { Err("Exact live thread and safe relative path required.".into()) };
+    }
     if valid_search_route(path) { return Ok(()); }
+    if let Some(thread) = path.strip_prefix("/api/input?thread=") {
+        if thread.len() == 64 && thread.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return Ok(());
+        }
+        return Err("Exact input thread required".into());
+    }
     if path == "/api/health" || path == "/api/threads" || path == "/api/dictation/providers" || path == "/api/music" {
         return Ok(());
     }
@@ -202,6 +288,19 @@ fn route(path: &str) -> Result<(), String> {
     }
     Err("Unsupported GET route.".into())
 }
+fn read_http_error(code: u16, path: &str, body: Option<&[u8]>) -> String {
+    let project_policy_denial = code == 403 && valid_project_files_route(path)
+        && body.filter(|bytes| bytes.len() <= 1024)
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .and_then(|value| value.as_object().map(|object| object.len() == 1
+                && object.get("error").and_then(Value::as_str) == Some("Project path blocked by safety policy")))
+            .unwrap_or(false);
+    match code {
+        401 => "Harken server rejected the token.".into(),
+        403 if !project_policy_denial => "Harken server refused the HTTP Host/origin (403). Use an updated desktop client; verify the server uses the default socket and forward port.".into(),
+        code => format!("Harken server returned HTTP {} while requesting {}.", code, path.split('?').next().unwrap_or(path)),
+    }
+}
 async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -209,18 +308,31 @@ async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
         .timeout(Duration::from_secs(8))
         .build()
         .map_err(|_| "Cannot create HTTP client.")?;
-    let response = client
+    let mut response = client
         .get(format!("http://127.0.0.1:{}{}", connection.port, path))
         .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
         .send()
         .await
         .map_err(|_| "Harken server unavailable.")?;
     if !response.status().is_success() {
-        return Err(match response.status().as_u16() {
-            401 => "Harken server rejected the token.".into(),
-            403 => "Harken server refused the HTTP Host/origin (403). Use an updated desktop client; verify the server is on remote port 4317.".into(),
-            code => format!("Harken server returned HTTP {} while requesting {}.", code, path.split('?').next().unwrap_or(path)),
-        });
+        let code = response.status().as_u16();
+        let mut body = Vec::new();
+        // A policy-blocked project path is optional, but Host/origin rejection
+        // remains a connection error. Read only a bounded body for this exact
+        // validated route; never classify arbitrary 403 responses as optional.
+        if code == 403 && valid_project_files_route(path) {
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) if body.len() + chunk.len() <= 1024 => body.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    _ => {
+                        body.clear();
+                        break;
+                    }
+                }
+            }
+        }
+        return Err(read_http_error(code, path, Some(&body)));
     }
     response
         .json()
@@ -307,7 +419,7 @@ async fn wait_ready(connection: &mut Connection) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     connection.stop();
-    Err("Harken server health check failed. Check the token and ensure the Harken server is already listening on remote 127.0.0.1:4317.".into())
+    Err("Harken server health check failed. Check the desktop pairing code, private server socket and OpenSSH stream-local forwarding support.".into())
 }
 #[tauri::command]
 async fn connect(
@@ -315,11 +427,11 @@ async fn connect(
     token: String,
     state: tauri::State<'_, Backend>,
 ) -> Result<(), String> {
-    validate(&target, &token)?;
     let mut state = state.0.lock().await;
-    *state = None;
+    let (remote_uid, token) = begin_pairing(&mut state, &target, &token)?;
     let mut connection = Connection {
         target,
+        remote_uid,
         token,
         child: None,
         port: 0,
@@ -336,7 +448,7 @@ async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
-    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?") || path.starts_with("/api/code?") || path == "/api/music")
+    (path.starts_with("/api/search?") || path.starts_with("/api/search/exchange?") || path.starts_with("/api/project-prs?") || path.starts_with("/api/code?") || path.starts_with("/api/project-files?") || path == "/api/music")
         && error.starts_with("Harken server returned HTTP ")
 }
 #[tauri::command]
@@ -427,7 +539,7 @@ fn valid_pr_action_fields(payload: &Value) -> bool {
     // as_u64 rejects floats and booleans, including integral-looking 1.0.
     payload["version"].as_u64().map(|version| (1..=9_007_199_254_740_991).contains(&version)).unwrap_or(false)
         && payload["number"].as_u64().map(|number| (1..=9_999_999_999).contains(&number)).unwrap_or(false)
-        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push" | "resolve-comments" | "resolve-conflicts"))
+        && matches!(payload["action"].as_str(), Some("review" | "rereview" | "approve" | "post" | "show-comments" | "address-comments" | "commit-push" | "request-rereview" | "resolve-comments" | "resolve-conflicts" | "merge"))
 }
 fn valid_prompt_pr_action(pr_action: Option<&Value>, has_attachments: bool) -> bool {
     let Some(payload) = pr_action else { return true; };
@@ -491,15 +603,16 @@ fn valid_thread_order(payload: &Value) -> bool {
         && ids.len() <= 1024 && ids.iter().all(|value| value.as_str().map(|id| id.len() == 64
             && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) && unique.insert(id)).unwrap_or(false))
 }
-fn thread_order_error(status: u16, body: Option<&Value>) -> &'static str {
+fn thread_order_error(status: u16, body: Option<&Value>) -> Value {
     if status == 503 && body.and_then(|value| value.get("code")).and_then(Value::as_str) == Some("discovery_incomplete") {
-        "A Herdr server is unreachable or live discovery is incomplete. Thread order cannot be saved until discovery recovers."
+        // Pass the bounded reason to the UI, never arbitrary server text.
+        serde_json::json!({"code":"discovery_incomplete"})
     } else {
-        "Thread order changed or save was not confirmed. Refresh before trying again."
+        "Thread order changed or save was not confirmed. Refresh before trying again.".into()
     }
 }
 #[tauri::command]
-async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, Value> {
     if !valid_thread_order(&payload) { return Err("Invalid thread order. Nothing saved.".into()); }
     let state = state.0.lock().await;
     let connection = state.as_ref().ok_or("Connect first. Nothing saved.")?;
@@ -521,7 +634,7 @@ async fn reorder_threads(payload: Value, state: tauri::State<'_, Backend>) -> Re
             }
         }
         let value = serde_json::from_slice::<Value>(&body).ok();
-        return Err(thread_order_error(status, value.as_ref()).into());
+        return Err(thread_order_error(status, value.as_ref()));
     }
     response.json().await.map_err(|_| "Thread order response unavailable. Refresh; nothing retried.".into())
 }
@@ -656,6 +769,36 @@ async fn interrupt_agent(thread: String, request_id: String, state: tauri::State
     }
     response.json().await.map_err(|_| "Stop response unavailable. Inspect thread status; do not retry automatically.".into())
 }
+fn valid_input_answer(payload: &Value) -> bool {
+    let (Some(object), Some(thread), Some(id)) = (payload.as_object(), payload["thread"].as_str(), payload["request_id"].as_str()) else { return false; };
+    if !valid_interrupt_identifiers(thread, id) { return false; }
+    match payload["action"].as_str() {
+        Some("deny" | "terminal" | "allow_once" | "switch") => object.len() == 3,
+        Some("answer") if object.len() == 4 => payload["choices"].as_array().is_some_and(|rows| {
+            (1..=4).contains(&rows.len()) && rows.iter().all(|row| row.as_array().is_some_and(|choices| {
+                (1..=4).contains(&choices.len()) && choices.iter().all(|index| index.as_u64().is_some_and(|n| n < 12))
+            }))
+        }),
+        _ => false,
+    }
+}
+#[tauri::command]
+async fn answer_input(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    if !valid_input_answer(&payload) { return Err("Invalid input decision".into()); }
+    let mut state = state.0.lock().await;
+    let connection = state.as_mut().ok_or("Connect first")?;
+    let child = connection.child.as_mut().ok_or("Disconnected; nothing sent")?;
+    if child.try_wait().map_err(|_| "Cannot check SSH")?.is_some() {
+        return Err("Disconnected; nothing sent".into());
+    }
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20)).build().map_err(|_| "Cannot create HTTP client")?;
+    let response = client.post(format!("http://127.0.0.1:{}/api/input", connection.port))
+        .header(reqwest::header::HOST, "127.0.0.1:4317").bearer_auth(&connection.token)
+        .json(&payload).send().await.map_err(|_| "Input decision unconfirmed; do not retry")?;
+    if !response.status().is_success() { return Err("Input decision unavailable".into()); }
+    response.json().await.map_err(|_| "Input response unavailable".into())
+}
 #[tauri::command]
 async fn model_select(thread: String, request_id: String, model: String, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     if thread.len() != 64 || !thread.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -699,13 +842,18 @@ async fn reconcile_submission(payload: Value, state: tauri::State<'_, Backend>) 
     if !response.status().is_success() { return Err("Evidence stale or resolution rejected; review again".into()); }
     response.json().await.map_err(|_| "Resolution response unavailable; inspect status".into())
 }
+fn valid_voice_instance(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 #[tauri::command]
 async fn dictation_transcribe(payload: Value, state: tauri::State<'_, Backend>) -> Result<Value, String> {
     // Bound IPC before serialization; the Harken server validates encoding, decoded
     // audio size, provider/MIME allowlists and vocabulary again before processing.
     let object = payload.as_object().ok_or("Invalid dictation object")?;
     let fields = ["provider", "audio_base64", "mime", "vocabulary", "context"];
-    if object.len() != fields.len() || object.keys().any(|k| !fields.contains(&k.as_str())) {
+    let cloud = payload["provider"].as_str() != Some("local");
+    if object.len() != fields.len() + usize::from(cloud) || !fields.iter().all(|key| object.contains_key(*key))
+        || (cloud && !valid_voice_instance(&payload["voice_instance"])) {
         return Err("Invalid dictation fields".into());
     }
     let audio = payload["audio_base64"].as_str().ok_or("Invalid audio encoding")?;
@@ -740,7 +888,8 @@ async fn speech_synthesize(payload: Value, state: tauri::State<'_, Backend>) -> 
     // Read-back through the server's voice gateway provider: bounded text in, WAV out. One fixed
     // authenticated POST, no redirects, proxy, reconnect or retry; the server validates again.
     let object = payload.as_object().ok_or("Invalid speech object")?;
-    if object.keys().any(|k| !["provider", "text", "voice"].contains(&k.as_str())) || !object.contains_key("provider") || !object.contains_key("text") { return Err("Invalid speech fields".into()); }
+    if object.keys().any(|k| !["provider", "text", "voice", "voice_instance"].contains(&k.as_str()))
+        || !valid_voice_instance(&payload["voice_instance"]) { return Err("Invalid speech fields".into()); }
     // The optional voice is a plain name; the server only accepts ones the host owner allowed.
     if let Some(voice) = object.get("voice") {
         if !voice.as_str().map_or(false, |v| !v.is_empty() && v.len() <= 100 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._:/[]-".contains(c))) { return Err("Invalid voice".into()); }
@@ -992,7 +1141,7 @@ fn main() {
         .manage(Backend::default())
         .manage(native_stt::Shared::default())
         .manage(native_voice::Shared::default())
-        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, project_prs_seen, thread_activity, thread_name, interrupt_agent, model_select, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, music_settings, music_upload, music_audio, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
+        .invoke_handler(tauri::generate_handler![open_external, app_info, connect, disconnect, get_json, send_prompt, reorder_threads, project_prs_seen, thread_activity, thread_name, interrupt_agent, model_select, answer_input, reconcile_submission, dictation_transcribe, speech_synthesize, upload_attachment, music_settings, music_upload, music_audio, native_stt::native_stt_status, native_stt::native_stt_prepare, native_stt::native_stt_start, native_stt::native_stt_stop, native_stt::native_stt_transcribe, native_stt::native_stt_wav, native_stt::native_stt_level, native_stt::native_stt_devices, native_stt::native_stt_set_device, native_stt::native_stt_keep_warm,
             native_stt::native_stt_discard, native_voice::native_voices, native_voice::native_speak, native_voice::native_speak_stop])
         .build(tauri::generate_context!())
         .expect("Cannot initialize Harken")
@@ -1010,9 +1159,26 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn one_shot_input_routes_and_fields() {
+        let thread = "a".repeat(64);
+        let path = format!("/api/input?thread={thread}");
+        assert!(route(&path).is_ok());
+        assert!(route(&format!("{path}&action=switch")).is_err());
+        let mut value = serde_json::json!({"thread":thread, "request_id":"10000000-0000-4000-8000-000000000001", "action":"switch"});
+        assert!(valid_input_answer(&value));
+        value["action"] = serde_json::json!("answer");
+        assert!(!valid_input_answer(&value));
+        value["choices"] = serde_json::json!([[0, 1], [1]]);
+        assert!(valid_input_answer(&value));
+        value["updatedPermissions"] = serde_json::json!([]);
+        assert!(!valid_input_answer(&value));
+    }
+
     fn music_test_connection() -> Connection {
         Connection {
             target: "music-test-host".into(),
+            remote_uid: 1000,
             token: "music-test-token".into(),
             child: None,
             port: 54321,
@@ -1067,16 +1233,16 @@ mod tests {
     #[test]
     fn thread_order_discovery_error_requires_exact_status_and_code() {
         let body = serde_json::json!({"code":"discovery_incomplete","error":"untrusted server text"});
-        assert!(thread_order_error(503, Some(&body)).contains("until discovery recovers"));
+        assert_eq!(thread_order_error(503, Some(&body)), serde_json::json!({"code":"discovery_incomplete"}));
+        let generic = serde_json::json!("Thread order changed or save was not confirmed. Refresh before trying again.");
         for status in [400, 401, 409, 500] {
-            assert!(!thread_order_error(status, Some(&body)).contains("until discovery recovers"));
+            assert_eq!(thread_order_error(status, Some(&body)), generic);
         }
         for body in [serde_json::json!(null), serde_json::json!([]), serde_json::json!({}),
                      serde_json::json!({"code":true}), serde_json::json!({"code":"other"})] {
-            assert!(!thread_order_error(503, Some(&body)).contains("until discovery recovers"));
+            assert_eq!(thread_order_error(503, Some(&body)), generic);
         }
-        assert!(!thread_order_error(503, None).contains("until discovery recovers"));
-        assert!(!thread_order_error(503, Some(&body)).contains("untrusted server text"));
+        assert_eq!(thread_order_error(503, None), generic);
     }
     #[test]
     fn interrupt_identifiers_accept_exact_lowercase_hex_and_uuid() {
@@ -1219,6 +1385,27 @@ mod tests {
         assert_eq!(app_info()["version"], env!("CARGO_PKG_VERSION"));
     }
     #[test]
+    fn private_forward_uses_only_the_paired_uid() {
+        let secret = "a".repeat(43);
+        let (uid, token) = pairing(&format!("1234:{secret}")).unwrap();
+        assert_eq!(token, secret);
+        assert_eq!(forward_spec(55555, uid), "127.0.0.1:55555:/run/user/1234/harken-4317.sock");
+        for bad in ["", "+1", "01", "-2", "../1", "1:2", "1/", "4294967295", "4294967296"] {
+            assert!(pairing(&format!("{bad}:{secret}")).is_err());
+        }
+        assert!(pairing(&secret).is_err());
+        assert!(pairing("1:short").is_err());
+        assert!(pairing(&format!("1:{}!", &secret[1..])).is_err());
+    }
+    #[test]
+    fn invalid_repairing_drops_previous_connection() {
+        for (target, code) in [("fixture", "legacy-token"), ("-bad", "invalid")] {
+            let mut state = Some(music_test_connection());
+            assert!(begin_pairing(&mut state, target, code).is_err());
+            assert!(state.is_none());
+        }
+    }
+    #[test]
     fn targets_are_not_options() {
         for target in [
             "-oProxyCommand=bad",
@@ -1264,6 +1451,54 @@ mod tests {
         assert!(route(&format!("{}&extra=1", path)).is_err());
         assert!(route(&format!("{}&thread={}", path, "a".repeat(64))).is_err());
         assert!(route(&format!("/api/code?thread={}&source={}", "a".repeat(64), "B".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn project_files_route_is_bounded_exact_and_optional() {
+        let prefix = format!("/api/project-files?thread={}&path=", "a".repeat(64));
+        for relative in ["", "src", "src%2Fnew%20file.py", "src/new+file.py", "a%2Bb.txt"] {
+            assert!(route(&format!("{}{}", prefix, relative)).is_ok(), "{}", relative);
+        }
+        assert!(route(&format!("/api/project-files?path=src&thread={}", "a".repeat(64))).is_ok());
+        for relative in ["../x", "/etc/passwd", "%2Fetc%2Fpasswd", "a%5Cb", "a%00b", "%252e%252e%252fx",
+                         "%ZZ", "%FF", "a//b", "a/./b", "a/../b", ".env", "a#fragment", "a?query", "a ",
+                         "a&path=b", "a&root=x", "a&thread=b", "a%7Fb", "a%0Ab", "a%25b"] {
+            assert!(route(&format!("{}{}", prefix, relative)).is_err(), "{}", relative);
+        }
+        for relative in ["a".repeat(129), vec!["a"; 33].join("/"), vec!["a".repeat(127); 5].join("/")] {
+            assert!(route(&format!("{}{}", prefix, relative)).is_err());
+        }
+        for path in ["/api/project-files", "/api/project-files/", "/api/project-files?url=https://example.com",
+                     "/api/project-files?thread=abc&path=", "/api/project-files?thread=a&%70ath=x"] {
+            assert!(route(path).is_err(), "{}", path);
+        }
+        assert!(route(&format!("/api/project-files?thread={}&path=", "A".repeat(64))).is_err());
+        assert!(optional_read_error(&prefix, "Harken server returned HTTP 403 while requesting /api/project-files."));
+        assert!(optional_read_error(&prefix, "Harken server returned HTTP 415 while requesting /api/project-files."));
+        assert!(!optional_read_error(&prefix, "Harken server rejected the token."));
+        assert!(!optional_read_error(&prefix, "Harken server unavailable."));
+    }
+
+    #[test]
+    fn project_policy_denial_mapper_is_optional_but_host_and_auth_errors_are_not() {
+        let path = format!("/api/project-files?thread={}&path=secrets.txt", "a".repeat(64));
+        let blocked = br#"{"error": "Project path blocked by safety policy"}"#;
+        let mapped = read_http_error(403, &path, Some(blocked));
+        assert_eq!(mapped, "Harken server returned HTTP 403 while requesting /api/project-files.");
+        assert!(optional_read_error(&path, &mapped));
+        for body in [None, Some(br#"{"error":"Host not allowed"}"#.as_slice()),
+                     Some(br#"{"error":"Project path blocked by safety policy","extra":true}"#.as_slice()),
+                     Some(br#"{"error":"Project path blocked by safety policy"}garbage"#.as_slice())] {
+            let mapped = read_http_error(403, &path, body);
+            assert!(mapped.starts_with("Harken server refused the HTTP Host/origin"));
+            assert!(!optional_read_error(&path, &mapped));
+        }
+        let oversized = vec![b' '; 1025];
+        assert!(!optional_read_error(&path, &read_http_error(403, &path, Some(&oversized))));
+        assert!(!optional_read_error(&path, &read_http_error(401, &path, Some(blocked))));
+        let other = "/api/code?thread=a&source=b";
+        assert!(read_http_error(403, other, Some(blocked)).starts_with("Harken server refused"));
+        assert!(read_http_error(403, "/api/project-files?thread=a&path=", Some(blocked)).starts_with("Harken server refused"));
     }
 
     #[test]
@@ -1324,7 +1559,7 @@ mod tests {
         for digit in ["0", "f"] {
             for version in [1_u64, 2, 9_007_199_254_740_990, 9_007_199_254_740_991] {
                 for number in [1_u64, 2, 9_999_999_999] {
-                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push", "resolve-comments", "resolve-conflicts"] {
+                    for action in ["review", "rereview", "approve", "post", "show-comments", "address-comments", "commit-push", "request-rereview", "resolve-comments", "resolve-conflicts", "merge"] {
                         let payload = serde_json::json!({"generation":digit.repeat(32),"version":version,"snapshot_id":digit.repeat(64),"number":number,"action":action});
                         assert!(valid_prompt_pr_action(Some(&payload), false), "{:?}", payload);
                         let mut acknowledgment = payload;
@@ -1408,6 +1643,21 @@ mod tests {
             let mut invalid_receipt = receipt.clone();
             invalid_receipt[key] = serde_json::json!("not an operation grant");
             assert!(!valid_project_prs_seen(&invalid_receipt));
+        }
+    }
+    #[test]
+    fn merge_is_only_receipt_metadata_not_an_execution_payload() {
+        let mut prompt = sample_prompt_pr_action();
+        prompt["action"] = serde_json::json!("merge");
+        assert!(valid_prompt_pr_action(Some(&prompt), false));
+        assert!(!valid_prompt_pr_action(Some(&prompt), true));
+        let mut receipt = sample_project_prs_seen();
+        receipt["action"] = serde_json::json!("merge");
+        assert!(valid_project_prs_seen(&receipt));
+        for key in ["head_sha", "method", "admin", "auto_merge", "command"] {
+            let mut invalid = prompt.clone();
+            invalid[key] = serde_json::json!("not an operation grant");
+            assert!(!valid_prompt_pr_action(Some(&invalid), false));
         }
     }
     #[test]

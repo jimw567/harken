@@ -1,6 +1,7 @@
 'use strict';
 // Synthetic per-PR action receipts; no forge, coding agent, or producer writes.
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const {waitForPrConfirmation}=require('./pr-confirmation.cjs');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),os=require('node:os');
 const root=path.resolve(__dirname,'../ui'),id='a'.repeat(64),other='b'.repeat(64),generation='c'.repeat(32),repo='forge.example/team/project';
 async function scenario(browser,base,{native=false,width=1280}={}){
@@ -34,7 +35,18 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  const open=async()=>{await button.click();await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);};
  const refreshPanel=async()=>{await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);};
  const refreshCore=async()=>{await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());await page.waitForFunction(()=>!busy);};
- const act=async(number=42,action='show-comments')=>{await page.locator('.project-pr-data-row[data-pr-number="'+number+'"] + .project-pr-action-row [data-pr-action="'+action+'"]').click();await page.waitForFunction(()=>!sending);await page.waitForTimeout(30);};
+ // The send finishes before the action receipt is applied. Wait for the real
+ // click handler's full operation, including failed or inapplicable receipts.
+ await page.evaluate(()=>{
+  const submit=submitProjectPrAction;
+  submitProjectPrAction=button=>(window.actionDone=submit(button));
+ });
+ const act=async(number=42,action='show-comments')=>{
+  await page.evaluate(()=>{window.actionDone=null;});
+  await page.locator('.project-pr-data-row[data-pr-number="'+number+'"] + .project-pr-action-row [data-pr-action="'+action+'"]').click();
+  await page.evaluate(()=>{if(!window.actionDone)throw Error('Action did not start');return window.actionDone;});
+  assert.equal(await page.evaluate(()=>sending),false);
+ };
  await page.locator('#prompt').fill('Preserve unsent draft');await open();assert.equal(await highlights(42).count(),3);assert.equal(await highlights(43).count(),3);assert.equal(acks.length,0,'Opening is not an action');
  assert.equal(await button.evaluate(node=>getComputedStyle(node).color),'rgb(255, 230, 0)');assert.equal(await page.locator('.project-update-dot').count(),0);
  assert.deepEqual(await sidebarCounts.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['true','true'],'All project mappings for this repository show pending work');
@@ -56,7 +68,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  // New producer update re-arms only changed columns. Rejected/canceled sends do not handle it.
  version=4;fields={...fields,review:4};snapshotId='2'.repeat(64);await refreshCore();await refreshPanel();assert.equal(await highlights(42).count(),1);
  replyState='rejected';await act();assert.equal(acks.length,2);assert.equal(await highlights(42).count(),1);submission=null;await refreshCore();replyState='accepted';
- const confirm=page.waitForEvent('dialog'),clicked=page.locator('.project-pr-data-row[data-pr-number="42"] + .project-pr-action-row [data-pr-action=commit-push]').click();await(await confirm).dismiss();await clicked;assert.equal(acks.length,2);
+ const confirm=waitForPrConfirmation(page),clicked=page.locator('.project-pr-data-row[data-pr-number="42"] + .project-pr-action-row [data-pr-action=commit-push]').click();await(await confirm).dismiss();await clicked;assert.equal(acks.length,2);
  // An old accepted action never clears a newer export, even when values match.
  hold=true;release=null;const sending=act();while(!release)await new Promise(resolve=>setTimeout(resolve,5));version=5;fields={...fields,review:5};snapshotId='3'.repeat(64);release();await sending;
  assert.equal(acks.length,3);assert.equal(handled.get(42),3);await refreshPanel();assert.equal(await highlights(42).count(),1);

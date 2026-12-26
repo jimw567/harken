@@ -59,17 +59,35 @@ Ctrl/Cmd+Shift+D) starts recording after browser/OS microphone permission. In
 ordinary dictation, press Stop to transcribe once. During microphone startup or
 transcription, the same control cancels the pending action. Escape discards an
 active recording or invalidates pending capture/transcription; it never sends
-or interrupts an agent. A timer and pulsing Stop control stay in the composer.
+or interrupts an agent. The composer shows a timer while recording, then
+`Transcribing...` after Stop or the 30-second cutoff. The status clears when
+transcription finishes, fails or is canceled, even with Settings closed.
 The transcript appends only when the original thread is still selected and
 editable; otherwise review it under Voice settings and results. No automatic
 Send action occurs. In development 0.4.0 there is no Harken scheduler or queue;
 an explicit Send forwards ordinary input once even while working/running, and
 the native CLI owns when to process it. Closing settings does not stop the mic.
 
-There is no separate in-app consent checkbox. Selecting a cloud provider and
-stopping a recording makes a billed upload; browser/OS microphone permissions
-still apply. Compare hints off/on remains an explicit two-run action, never an
-automatic one.
+Check **Settings > Voice** for both processing destinations, privacy details
+and charges. For example, `Dictation: Local on server | Readback: On device`
+means the Harken server transcribes your audio and your device reads replies
+aloud. The composer shows recording and playback controls, not provider notices.
+
+Only a configured local provider can be selected automatically. With cloud
+providers only, the mic and shortcut open Voice settings instead of recording.
+A local failure never switches to a cloud provider.
+
+For cloud transcription, select the provider and check **Allow paid
+transcription**. Review the named provider, server and charges before checking.
+This allows audio and optional vocabulary hints for that provider on this
+connection only. Microphone permission, selecting a provider and enabling
+[gateway readback](handsfree.md#gateway-read-back-voice) do not grant this
+permission. Uncheck the box to revoke it. Switching transcription providers,
+revoking permission or disconnecting clears the recording, results and hints.
+Reloading, reconnecting or restarting the server requires a new opt-in. Cloud
+requests include the `voice_instance` from the authenticated provider list.
+A different server instance rejects them before calling a provider, even
+if the gateway name, address and login credential are unchanged.
 This is independently implemented behavior inspired by T3's pinned
 ComposerSpeechButton.tsx and useDictationShortcut.ts, not copied React code.
 
@@ -123,10 +141,9 @@ curl -fL -o "$HOME/Library/Application Support/com.harken.desktop/models/ggml-sm
 
 The largest `ggml-*.bin` file in that directory is used; `HARKEN_MAC_WHISPER_MODEL`
 can point to a specific file. Restart the app after adding a model. It is
-selected by default when a model is present. A recording made by the native
-recorder can be transcribed by either kind of provider. A clip recorded in a
-browser cannot be handed to `mac (on-device)`, so switching to it discards such a
-clip; record again. Transcription is CPU-only: larger models
+selected by default when a model is present. Choose the destination before
+recording. Switching providers discards the clip, including native recordings;
+record again for the new provider. On-device transcription is CPU-only: larger models
 are more accurate but slower, so on older Intel Macs prefer `small.en` or
 `base.en`. Building it needs `cmake` and Xcode command line tools; set
 `MACOSX_DEPLOYMENT_TARGET=10.15` and `CMAKE_OSX_DEPLOYMENT_TARGET=10.15` with
@@ -212,9 +229,9 @@ Deepgram encodes each line as a repeated keyterm parameter; OpenAI receives a
 prompt only with hints on. No session transcript or other session metadata is
 included.
 
-For cloud providers, selecting that provider means the next Stop makes one paid
-transcription call. There is no extra consent checkbox. For a retained clip, explicitly click Transcribe (one paid
-call), or Compare hints off/on (two paid calls). Compare uses the same clip and
+After cloud opt-in, Stop or the 30-second limit makes one paid transcription
+call per recording. The same consent is required for retained clips: click
+Transcribe (one paid call) or Compare hints off/on (two paid calls). Compare uses the same clip and
 provider sequentially. Each click is a fresh billed request; there is no
 automatic retry or unlimited background sampling. A failed comparison can leave
 one successful result and still incur charges for attempted calls. Provider
@@ -223,15 +240,15 @@ A single server request performs at most one provider call. The browser 30-secon
 recording bound is not a server-verified audio-duration guarantee; the server
 independently enforces the byte bound.
 
-Raw results stay visible, including prior providers' results. Append inserts a
+Raw results stay visible until cleared or replaced. Append inserts a
 chosen result into the CURRENT editable thread draft and fires an input event;
 it never sends a prompt. Check the current thread before insertion. Delete
 clears the in-memory clip/results. Reloading or closing the tab discards them.
 Provider retention policies still apply after upload; deleting locally cannot
 recall provider copies. Do not record sensitive content without permission.
 No adaptive learning, automatic correction rewriting, or audio disk persistence
-is implemented. Per-response readback and page-local opt-in auto-read use local
-browser voices; see [Hands-free and Readback](handsfree.md).
+is implemented. Readback and opt-in auto-read default to local voices. Cloud
+readback requires separate permission; see [Hands-free and Readback](handsfree.md).
 
 ## API and privacy
 

@@ -39,6 +39,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
   if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
   if(p==='/api/threads'){
    const result=control.registry.listing();
+   result.discovery_complete=control.discoveryComplete;
    // Deliberately scramble transport array order: supplied numbers own display order.
    result.threads.reverse();
    const gate=control.read;if(gate){control.read=null;gate.started.resolve();await gate.release.promise;}
@@ -68,9 +69,17 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
    if(command==='disconnect')return{};
    if(command==='get_json')return read(args.path);
    assert.equal(command,'reorder_threads','Native mutations may only use reorder_threads');
-   assert.deepEqual(Object.keys(args),['payload']);return save(args.payload,'native');
+   assert.deepEqual(Object.keys(args),['payload']);
+   try{return await save(args.payload,'native');}catch(error){
+    if(error.status===503&&error.code==='discovery_incomplete')return {fixtureError:{code:error.code}};
+    throw error;
+   }
   });
-  await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});
+  await page.addInitScript(()=>{window.__TAURI__={core:{invoke:async(command,args)=>{
+   const result=await window.fixtureInvoke(command,args);
+   if(result?.fixtureError)throw result.fixtureError;
+   return result;
+  }}};});
  }
  await page.route('**/api/**',async route=>{
   const request=route.request(),p=new URL(request.url()).pathname;
@@ -127,7 +136,7 @@ async function numbered(client,expected){
   const firstSave=desktop.holdWrite();await desktop.move(initial[0],'Move down');await firstSave.started.promise;
   assert.deepEqual(await desktop.ids(),initial,'Pending save must not optimistically reorder');
   assert.equal(await a.locator('.thread-actions:enabled').count(),0);
-  assert.equal(await a.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'2',code:'Digit2',ctrlKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;}),false);
+  assert.equal(await a.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'2',code:'Digit2',altKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;}),false);
   assert.equal(await a.evaluate(()=>selected),preserved.selected,'Pending saves must not retarget numeric shortcuts');
   await a.waitForFunction(()=>!busy);await a.evaluate(()=>refresh());assert.deepEqual(await desktop.ids(),initial);
   firstSave.release.resolve();await desktop.settle();
@@ -151,13 +160,13 @@ async function numbered(client,expected){
   assert.deepEqual(await a.locator('button.thread').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.threadNumber))),expected.flatMap((id,index)=>visible.includes(id)?[index+1]:[]));
   const selectedBeforeHidden=await a.evaluate(()=>selected);
   const hiddenNumber=expected.indexOf(hidden[0])+1;
-  assert.equal(await a.evaluate(number=>{const event=new KeyboardEvent('keydown',{key:String(number),code:'Digit'+number,ctrlKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;},hiddenNumber),false);
+  assert.equal(await a.evaluate(number=>{const event=new KeyboardEvent('keydown',{key:String(number),code:'Digit'+number,altKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;},hiddenNumber),false);
   assert.equal(await a.evaluate(()=>selected),selectedBeforeHidden);
   await a.locator('#search').fill('');
   for(const current of clients){
    await current.refresh();await numbered(current,expected);
-   await current.page.keyboard.press('Control+1');assert.equal(await current.page.evaluate(()=>selected),expected[0]);
-   await current.page.keyboard.press('Control+Shift+Digit0');assert.equal(await current.page.evaluate(()=>selected),expected[9]);
+   await current.page.keyboard.press('Alt+1');assert.equal(await current.page.evaluate(()=>selected),expected[0]);
+   await current.page.keyboard.press('Alt+Shift+Digit0');assert.equal(await current.page.evaluate(()=>selected),expected[9]);
    await current.page.keyboard.press('Control+Shift+k');await current.page.locator('#thread-switcher-search').fill('10');
    assert.equal(await current.page.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),expected[9]);
    assert.equal(await current.page.locator('#thread-switcher-results .thread-number').textContent(),'10');await current.page.keyboard.press('Escape');
@@ -178,13 +187,27 @@ async function numbered(client,expected){
   // A persistently incomplete provider is not a CAS conflict. Report its cause
   // on web/phone/native and retain confirmed order; normal polls never retry.
   for(const current of clients){
-   await current.refresh();const before=current.writes.length;current.control.discoveryIncomplete=true;
-   await current.move(expected[0],'Move down');await current.settle();
+   current.control.discoveryComplete=true;await current.refresh();
+   const before=current.writes.length,oldComplete=current.holdRead();
+   await current.page.evaluate(()=>{void refresh();});await oldComplete.started.promise;
+   current.control.discoveryIncomplete=true;current.control.discoveryComplete=false;
+   await current.move(expected[0],'Move down');await current.page.waitForFunction(()=>!orderSaving);
+   oldComplete.release.resolve();await current.settle();
    assert.equal(current.writes.length,before+1);await numbered(current,expected);
    assert.match(await current.page.locator('#notice').textContent(),/Herdr server is unreachable.*until discovery recovers.*Nothing retried/);
    assert.doesNotMatch(await current.page.locator('#notice').textContent(),/Thread order changed|Refresh before trying again/);
-   await current.refresh();assert.equal(current.writes.length,before+1,'Incomplete discovery never triggers a retry');
-   current.control.discoveryIncomplete=false;
+   const notice=current.page.locator('#notice'),reason=await notice.textContent();
+   assert(await notice.isVisible());
+   for(const complete of [false,false,undefined,'true']){
+    current.control.discoveryComplete=complete;
+    await current.refresh();await numbered(current,expected);
+    assert(await notice.isVisible(),'Incomplete or unknown discovery must not hide the failure');
+    assert.equal(await notice.textContent(),reason);
+    assert.equal(current.writes.length,before+1,'Incomplete discovery never triggers a retry');
+   }
+   current.control.discoveryIncomplete=false;current.control.discoveryComplete=true;
+   await current.refresh();assert.equal(await notice.textContent(),'','Confirmed recovery clears the order failure');
+   assert.equal(current.writes.length,before+1,'Recovery must not replay the move');
   }
   // A pre-save GET completing after a successful POST must not restore old positions.
   const oldRead=desktop.holdRead();await a.evaluate(()=>{void refresh();});await oldRead.started.promise;
@@ -210,7 +233,7 @@ async function numbered(client,expected){
   assert.equal(await a.getByRole('menuitem',{name:'Move down',exact:true}).evaluate(node=>node===document.activeElement),true,'Polling must retain menu focus');
   // The open menu keeps old DOM rows. Neither numeric entry point may trust them.
   const selectionWithOldRows=await a.evaluate(()=>selected);
-  assert.equal(await a.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'1',code:'Digit1',ctrlKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;}),false);
+  assert.equal(await a.evaluate(()=>{const event=new KeyboardEvent('keydown',{key:'1',code:'Digit1',altKey:true,bubbles:true,cancelable:true});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;}),false);
   assert.equal(await a.evaluate(()=>selected),selectionWithOldRows);
   await a.keyboard.press('Control+Shift+k');await a.locator('#thread-switcher-search').fill('1');
   assert.equal(await a.locator('#thread-switcher-results [role=option]').getAttribute('data-thread-id'),expected[0],'Fixture must expose the old rendered number');

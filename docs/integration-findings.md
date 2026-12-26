@@ -17,6 +17,32 @@ earlier unconfirmed accepted input. See [current submission](guarded-submission.
 and [CLI-owned handling/migration](queue.md). The dated evidence below is retained
 as investigation context, not current setup instructions or new live validation.
 
+## Current prompt transport
+
+Harken sends `agent.prompt` directly over Herdr's local Linux Unix socket.
+Prompt text, including command arguments and attachment references, never goes
+on a subprocess command line. There is no CLI fallback. Discovery, identity
+checks and the separate Escape interrupt still use the CLI.
+
+The explicit session selects `herdr/herdr.sock` for `default` or
+`herdr/sessions/<name>/herdr.sock` otherwise, under an absolute
+`XDG_CONFIG_HOME` (or `$HOME/.config` when unset). Harken ignores the calling
+pane's `HERDR_SOCKET_PATH`. Use a trusted configuration root. Directories
+within it on the Herdr path must be owned by the server user, not symlinks,
+and not world-writable. Mode 0775 directories are supported; use a trusted
+group because directory writers can replace entries. The socket itself must
+be owned by the server user and mode 0600. Harken checks the connected peer's UID with `SO_PEERCRED` and
+rechecks the socket identity before writing any prompt bytes.
+
+Compatibility evidence: Herdr 0.9.5 bundled API schema (protocol 22), offline
+session path checks with connections blocked, and synthetic Unix socket tests.
+The request is one newline-delimited JSON object with a string ID and
+`target` and `text` parameters, without `wait`. Only a matching ID and
+`agent_prompted` result for the selected pane confirm forwarding. Verification
+failure, timeout, disconnect, API error or unexpected reply leaves the durable
+receipt `unknown`; Harken does not retry. This is not proof of native execution,
+an atomic session check, or validation against a live agent.
+
 ## Decision
 
 Proceed with a read-only Windows vertical slice: discover sessions, group by project, select a thread, and display recent exchanges. Do not enable general prompt submission yet. The installed Herdr control surface lacks two safeguards required by the plan: atomic expected-session submission and structured terminal-draft state.

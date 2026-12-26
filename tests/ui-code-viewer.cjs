@@ -16,6 +16,7 @@ async function scenario(browser,base,{width=1280,native=false}={}){
   if(p==='/api/messages')return{messages:url.searchParams.get('thread')===other?[{id:'other',role:'assistant',text:'Other response.'}]:[{id:'answer',role:'assistant',text,code_references:[reference]}]};
   if(p==='/api/project-prs')return{repository:repo,status:'ok',stale:false,truncated:false,snapshot_id:'e'.repeat(64),items:[{number:42,url:'https://'+repo+'/pull/42',title:'Synthetic PR',state:'OPEN',head_sha:revision,viewer_is_author:false,code_sources:[{...reference,id:sourceId}]}]};
   if(p==='/api/code'){requests.push(endpoint);assert.equal(url.searchParams.get('thread'),id);assert.equal(url.searchParams.get('source'),sourceId);return sourceOverride||source;}
+  if(p==='/api/project-files'){assert.equal(url.searchParams.get('thread'),id);assert.equal(url.searchParams.get('path'),'');return{kind:'directory',path:'',entries:[],truncated:false};}
   if(p==='/api/submission')return{submission:null};if(p==='/api/dictation/providers')return{providers:[]};return{};
  }
  async function get(endpoint){if(slow&&new URL(endpoint,base).pathname==='/api/code'){slow=false;await new Promise(resolve=>release=resolve);}return read(endpoint);}
@@ -49,13 +50,17 @@ async function scenario(browser,base,{width=1280,native=false}={}){
  const readbackBefore=await page.evaluate(()=>readableText(document.querySelector('[data-message-id=answer] .markdown')));
  const expand=page.locator('.code-bar button').filter({hasText:'Expand'});const requestsBefore=requests.length;
  await expand.click();await page.waitForFunction(()=>document.querySelector('#code-viewer-title')?.textContent==='Code snippet');
+ // present() sets the title synchronously but paints the snippet on the next frame.
+ await page.locator('#code-viewer .code-viewer-row').first().waitFor({state:'visible'});
  assert.equal(requests.length,requestsBefore);assert.match(await page.locator('#code-viewer-status').textContent(),/Snippet only/);assert.equal(await page.locator('#code-viewer .hljs-keyword').count()>0,true);
  await page.keyboard.press('Escape');assert.equal(await viewer.evaluate(n=>n.open),false);
  assert.equal(await page.evaluate(()=>readableText(document.querySelector('[data-message-id=answer] .markdown'))),readbackBefore);
  // PR source opens replace the PR view, Back restores it without prompt submission.
  await page.locator('#project-prs-toggle').click();await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
  await page.locator('.project-code-sources button').click();await page.waitForFunction(()=>document.querySelector('.code-viewer-row'));
- assert.equal(await page.evaluate(()=>projectPrsIsOpen()),false);await page.locator('#code-viewer-back').click();await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+ assert.equal(await page.evaluate(()=>projectPrsIsOpen()),false);
+ if(width>900){await page.locator('#project-files-toggle').click();await page.waitForFunction(()=>document.querySelector('#code-viewer-status').textContent.includes('No viewable entries'));}
+ await page.locator('#code-viewer-back').click();await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
  await page.locator('#project-prs-close').click();
  // Limited source explicitly discloses range; Go to line never invents unavailable data.
  sourceOverride={...source,text:'def partial():\n    return 1\n',start_line:99,total_lines:3000,complete:false};

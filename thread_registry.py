@@ -318,7 +318,7 @@ class ThreadRegistry:
                 if conflict:
                     raise OrderConflict('Thread order changed; reload current threads before reordering')
                 by_agent = {a['id']: a for a in agents}
-                return {'order_revision': revision,
+                return {'order_revision': revision, 'discovery_complete': complete,
                         'threads': [dict(by_agent[row['id']], number=row['number']) for row in ordered_rows]}
         except (OSError, ValueError, sqlite3.Error):
             raise RegistryError('Private thread registry lookup or export unavailable') from None

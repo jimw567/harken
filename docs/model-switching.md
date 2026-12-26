@@ -4,7 +4,27 @@
 
 Open the model picker using the CLI/model button directly in the composer on
 desktop and phones, without opening the phone's `+` More menu. The picker retains its
-searchable provider/model interaction on both layouts. Harken loads
+searchable provider/model interaction on both layouts. A persistent **Last reported
+model** summary stays visible above the choices, even when that model is absent
+from the configured catalog or a search has no matches. This is recorded session
+metadata, not a guarantee of the next response's model. Pending requested or
+unconfirmed changes are shown separately. Opening the phone picker does not
+automatically focus search or summon the keyboard.
+
+Tapping a configured choice only stages it. Review its name and exact model ID,
+then choose **Change model** to send the request, or **Cancel** to discard it.
+Closing the picker, switching threads/providers, reconnecting, or changing the
+bound project discards the staged choice. Confirmation rechecks the original
+connection/thread binding, catalog membership and normal idle/delivery gates.
+This deliberate two-step picker behavior applies on desktop as well as phones.
+The explicit composer `/model ID` command remains a direct dedicated operation;
+`/model` without an ID only opens the picker.
+
+For a warm-cache warning after selection, the optional [structured input
+relay](input-relay.md) lets you confirm or cancel the original switch in
+Harken. Do not send the model command again.
+
+Harken loads
 modelPicker.options from the CLI's user settings, then project settings and local
 project settings for the selected session. It reads only model/label/description
 entries and replaces no settings.
@@ -26,6 +46,21 @@ and no new agent starts.
 
 The selection is requested, not immediately confirmed. The CLI may reject a
 configured model due to account access, runtime overrides, or provider limits.
+The composer initially marks the selection `(requested)`. For Claude, the marker
+clears automatically when a fresh transcript read reports a response-model
+timestamp after the server-recorded request time, or after the exact observed
+native model command's timestamp. The device clock is not used. The composer then
+shows the last response's model, even if it differs from the request; the picker
+explains a mismatch rather than claiming the switch succeeded. An old matching
+response, a command receipt alone, missing timestamps, or another thread's reply
+do not clear it. A definite rejection clears the pending marker and leaves its
+explanation in the picker. Unknown/expired delivery is marked `(unconfirmed)`,
+never success or permission to retry. Saved Codex settings can mark a request
+`(confirmed)`; a later recorded turn after the server request timestamp clears
+that temporary indication (older servers can use the pre-request turn timestamp
+with a confirmed settings receipt). Settled receipts do not re-arm a pending marker.
+Request presentation is memory-only, bound to the connection and thread/project,
+and reset on disconnect or page reload. It never changes receipt/send gates.
 The picker keeps last-response model metadata separate. After the next assistant
 response, its model ID is evidence of the model used for that response only.
 No prompt is automatically sent to test a change, and uncertain requests are not

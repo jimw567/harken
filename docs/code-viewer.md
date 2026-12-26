@@ -2,12 +2,18 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-Harken has a temporary, read-only code viewer, not an IDE or repository browser.
-It uses a locally bundled syntax highlighter; no CDN, additional service, model
-call, editor extension or terminal command is needed to view delivered code.
+Harken has a temporary, read-only code viewer and bounded project file browser,
+not an IDE. It uses a locally bundled syntax highlighter; no CDN, additional
+service, model call, editor extension or terminal command is needed.
 
 ## Open and Navigate
 
+- **Project files:** choose **Files** in the conversation header, then choose a
+  folder or file. Browse ordinary files even if no response or PR references
+  them. **Project root**, **Up**, **Containing folder**, and **Refresh** remain
+  inside the selected thread's verified project. There is no arbitrary host-path
+  input, recursive search, editing, downloading of binaries, or file execution.
+  Project browsing works independently of the optional PR/source exporter.
 - **Conversation code blocks:** choose **Expand** beside Copy. This opens only
   that exact snippet; it does not claim the rest of its source file exists.
 - **Verified file references:** a producer-bound `src/example.py:100` reference
@@ -17,13 +23,21 @@ call, editor extension or terminal command is needed to view delivered code.
 
 On a fine-pointer desktop wider than 900 pixels the viewer takes the PR panel's
 right-side space. It is not a permanent tab or a second simultaneous panel. On
-phones and touch layouts it fills the screen. **Back** or Escape returns to the
+phones and touch layouts it fills the screen. **Close** or Escape returns to the
 conversation or reopens the PR panel, depending on where it was opened. Drafts,
 images and conversation scroll position are preserved. No phone composer focus
 or keyboard is requested on return. Thread/connection changes close the viewer
 and discard late source responses rather than showing them in another thread.
 
-The header names the path and exact commit for files. Scroll through the full
+The header names the relative path. Exported sources show their exact commit;
+project browsing instead says **Working-tree file** with a SHA256 content digest,
+explicitly **not a commit**. Local uncommitted changes may be visible; this is not
+reviewed-head evidence. Project reads are explicit and not background-polled.
+Empty and limited directory listings are labeled. Unavailable, blocked, binary,
+oversized, changed, or invalid entries clear previous code and disable Copy,
+never fall back to another file.
+
+For delivered sources, the header names the path and exact commit. Scroll through the full
 supplied file, use **Go to line**, or Copy its delivered text. The referenced line
 is highlighted. Line rendering is windowed so large files do not create tens of
 thousands of DOM rows. Complete files remain navigable from first to last line.
@@ -38,11 +52,90 @@ lines; larger/binary files are not silently loaded. Expand is disabled for
 oversized response snippets. Syntax coloring is presentation, not execution or
 proof that source is valid. Code is excluded from response read-aloud as before.
 
+## Markdown Preview
+
+For complete `.md` working-tree files, **Source / Preview** switches presentation
+of the **same already-loaded bytes**. Source is the default on every file open
+and refresh. Preview supports headings, paragraphs, emphasis, lists, quotes,
+fenced code, rules and tables; task checkboxes are inert text. The working-tree
+SHA256/not-a-commit label stays visible. **Copy always copies the exact original
+source**, including original line endings, regardless of mode. Go to line is a
+Source-only control. Source and Preview keep separate scroll positions until the
+file changes or closes. This does not add preview for delivered snippets or
+commit exports, other file types, diagrams, math, includes or Markdown plugins.
+
+A dedicated local parser escapes raw HTML as text, renders images as alt text,
+and renders links/autolinks as inert labels. Relative paths and fragments do not
+navigate or fetch files. It then sanitizes an allowlisted presentation fragment
+before insertion, rejecting scripts, SVG, embedded documents, media, forms, URL
+attributes, styles, IDs, custom classes and event handlers. No image, stylesheet,
+font, script, link target or other external resource is requested. Preview never
+interprets commands, review footers or code as actions and uses no model calls.
+The conversation renderer's external-link and snippet controls are not reused.
+
+Preview has a smaller limit than source viewing: **64 KiB and 2,000 lines**, at
+most 524,288 UTF-16 code units of generated markup, 5,000 DOM nodes and depth 32.
+Unsupported content, missing sanitization support, parser errors or budget excess leave Source
+available with an explanation; no partial preview is inserted. Parsing is
+synchronous with bounded input, not a worker-enforced wall-clock deadline.
+Closing, file navigation, refresh, or thread/project/connection changes clear
+preview content and reject late file responses. No backend file-access rules or
+read limits are broadened; toggling preview does not issue another file read.
+
+## Project Browser Safety and Limits
+
+`GET /api/project-files` accepts exactly one authenticated `thread` binding and
+one relative `path` (empty for the root). Invalid queries return 400, blocked
+paths 403, unavailable/changed paths 404, and binary/oversized/unsupported text
+415. Authentication and Host/Origin checks still run before project access. Errors do not include absolute host paths or file content. The server, not
+the caller, selects the
+root from the current authorized native session and rechecks the binding around
+the read. It opens only one directory or file per request. Changing threads,
+project identity, or connection invalidates pending browser reads.
+
+Requested paths cannot be absolute or contain dot/dot-dot components, controls,
+backslashes, query/fragment syntax, or encoded traversal. This conservative first
+version supports bounded ASCII path names, including spaces: each component
+starts with an ASCII letter, digit or underscore, followed by letters, digits,
+underscore, space or `.()+@,=-`; trailing dots/spaces are refused. Hidden
+components are excluded. Requested symlinks are refused even when they point inside the
+project, along with hard-linked files, special files and nested mounts. A
+legitimate configured project-root alias is resolved and revalidated separately;
+users cannot supply an alternative root. Descriptor-based reads check filesystem
+identity and concurrent replacement, with no cached content fallback.
+
+Known credential/key/secret files and private configuration, state, log, build,
+cache and dependency locations are excluded by a conservative name policy. The
+running server's private state, configured connector inbox/configuration and
+configured pairing QR file are also protected by their actual paths, even with
+unusual names. This is **not content-based secret
+redaction**: an ordinary allowed source file can contain secrets. Only browse
+projects whose ordinary source is appropriate for every paired authorized client.
+A shared host account or compromised paired browser is not made safe by this
+feature. Blocked names are not disclosed through directory listings. The policy
+is intentionally conservative: ordinary configuration files, logs, generated
+outputs, dependency trees and hidden source directories may also be unavailable;
+there is no browser-side override or permission-bypass control.
+
+Text reads are limited to 256 KiB and 20,000 LF-based lines. Invalid UTF-8,
+binary/control-bearing data, oversized content, unsupported filesystem features,
+and changing files are refused without partial content. Empty text files are
+valid. Relative paths are at most 512 ASCII bytes and 32 components; each name
+is at most 128 bytes. Each listing scans at most 2,000 entries and 64 KiB of entry
+names, returns at most 500 entries, and stays within a 2 MiB serialized response
+budget. A listing with omissions says it is limited and is not proof that no
+other files exist; it reveals neither excluded names nor their count.
+This descriptor/mount-identity implementation requires Linux filesystem support;
+unsupported systems fail closed instead of weakening path checks. No recursive
+filesystem walk, watcher or background file poll is added.
+
 ## Explicit Producer Handoff
 
-Snippet expansion works without setup. File viewing requires source content
-published by an external producer. Harken never opens repository paths, walks
-workspaces, runs Git, follows transcript file URLs, or fetches source services.
+Snippet expansion and selected-project browsing work without an exporter.
+Commit-pinned response/PR source links still require source content published by
+an external producer. That source-ID route never opens repository paths or falls
+back to the working tree. Neither route runs Git, follows transcript file URLs,
+or fetches source services.
 Existing [connector configuration](connectors.md) maps an authorized session's
 project to a private inbox key and exact lowercase `host/owner/repo` identity.
 The optional file is `<inbox>/<project-key>/code.json`, separate from `prs.json`.
@@ -166,9 +259,11 @@ export can supply links without rewriting transcript text.
 
 ## Limits and Verification
 
-This implementation adds neither editing nor general filesystem access. It does
-not embed VS Code, Cursor or Monaco, and has no repository tree or arbitrary open
-file box. A native desktop build must include the new exact GET-route allowlist
-and bundled assets; updating only the Python server cannot update an installed
-native binary. Browser/phone layout tests use synthetic fixtures; they do not
+This implementation adds neither editing nor general filesystem access. The
+file browser reads only bounded entries beneath the selected live project's root,
+not arbitrary host paths, and cannot execute files or send agent prompts. It does
+not embed VS Code, Cursor or Monaco. A native desktop build must include the
+project-files GET-route allowlist and bundled assets; updating only the Python
+server cannot update an installed native binary. Activate backend changes with
+an explicitly authorized server restart, then reload the browser UI. Browser/phone layout tests use synthetic fixtures; they do not
 claim physical iPhone Safari validation.

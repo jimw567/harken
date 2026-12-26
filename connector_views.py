@@ -174,8 +174,21 @@ class Store:
         return baseline, actions
 
     def decorate(self, snapshot):
-        """Copy and mark a snapshot, without storing a baseline or receipt."""
+        """Copy and mark sections using the existing per-repository watermarks."""
         result, tracking = _prepare(snapshot)
+        if 'repositories' in result:
+            sections = result['repositories']
+            if (tracking is not None or result.get('repository') is not None or result['items']
+                    or not isinstance(sections, list) or len(sections) > 8
+                    or any(not isinstance(section, dict) or 'repositories' in section for section in sections)):
+                raise ValueError('Invalid repository sections')
+            repositories = [_repository(section.get('repository')) for section in sections]
+            if len(set(repositories)) != len(repositories):
+                raise ValueError('Duplicate repository section')
+            result['repositories'] = [self.decorate(section) for section in sections]
+            result.update(ack_policy='action', update_unseen=any(
+                section['update_unseen'] for section in result['repositories']))
+            return result
         if tracking is None:
             return _present(result, 0, 0, {})
         repository, generation, top = tracking

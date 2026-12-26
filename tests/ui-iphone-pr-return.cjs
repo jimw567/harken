@@ -1,27 +1,30 @@
 'use strict';
 // Synthetic browser/native PR navigation only; no live server, forge, CLI or producer.
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const {waitForPrConfirmation}=require('./pr-confirmation.cjs');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),os=require('node:os');
 const root=path.resolve(__dirname,'../ui'),first='a'.repeat(64),second='b'.repeat(64),sha='c'.repeat(40);
 const repository='forge.example/team/project',url='https://'+repository+'/pull/42';
 const iphoneUA='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const otherPhoneUA='Mozilla/5.0 (Linux; Android 15; Synthetic Phone) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 const desktopUA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
-const externalActions=new Set(['approve','post','commit-push','resolve-comments']);
+const externalActions=new Set(['approve','post','commit-push','resolve-comments','resolve-conflicts']);
 const ownActions=new Set(['show-comments','address-comments','commit-push','resolve-comments']);
 
 async function scenario(browser,base,{label,width,userAgent,native=false,returnsToChat=false}){
  const context=await browser.newContext({viewport:{width,height:900},userAgent}),page=await context.newPage();
  const errors=[],sends=[],acks=[],unexpected=[];
  let own=false,submission=null,replyState='accepted',uncertain=false,sendGate=null,releaseSend=null,messages=[];
- let confirmations=0,confirmMode='accept';
+ let confirmations=0;
  page.setDefaultTimeout(10000);
  page.on('pageerror',error=>errors.push(error.message));
- page.on('dialog',async dialog=>{
-  confirmations++;
+ async function consent(button,{cancel=false}={}){
+  const before=sends.length,waiting=waitForPrConfirmation(page);
+  await button.click();const dialog=await waiting;confirmations++;
   assert.equal(dialog.type(),'confirm');assert(dialog.message().includes(url));
-  if(confirmMode==='cancel')await dialog.dismiss();else await dialog.accept();
- });
+  assert.equal(sends.length,before,'PR action never dispatches before explicit consent');
+  if(cancel)await dialog.dismiss();else await dialog.accept();
+ }
  function read(endpoint){
   const parsed=new URL(endpoint,base),p=parsed.pathname;
   if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
@@ -101,12 +104,26 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
   }
   const panelAction=action=>page.locator('#project-prs-items [data-pr-action='+action+']');
   async function configure(action){own=ownActions.has(action);await refreshPanel();assert.equal(await panelAction(action).isEnabled(),true);}
+  // Sending ends before the action acknowledgement. Observe the real click's
+  // promise so even a delayed receipt or a no-ack outcome is fully settled.
+  await page.evaluate(()=>{
+   const submit=submitProjectPrAction;
+   submitProjectPrAction=button=>(window.actionDone=submit(button));
+  });
+  async function finishAction(){
+   await page.evaluate(()=>{
+    if(!window.actionDone)throw Error('PR action did not start');
+    return window.actionDone;
+   });
+   assert.equal(await page.evaluate(()=>sending),false);
+  }
   async function click(button,action,{accepted=true}={}){
    const before=sends.length,beforeAck=acks.length,beforeConfirm=confirmations;
-   await button.click();
-   await page.waitForFunction(()=>!sending);
+   await page.evaluate(()=>{window.actionDone=null;});
+   if(externalActions.has(action))await consent(button);else await button.click();
+   await finishAction();
    assert.equal(sends.length,before+1,label+': '+action+' dispatches once');
-   assert.equal(confirmations-beforeConfirm,externalActions.has(action)?1:0,label+': confirmation only for external writes');
+   assert.equal(confirmations-beforeConfirm,externalActions.has(action)?1:0,label+': confirmation for external writes or scoped conflict preparation');
    assert.equal(sends.at(-1).thread,first);assert.equal(sends.at(-1).pr_action.action,action);
    if(accepted)await page.waitForFunction(()=>!projectPrsRequest);
    assert.equal(acks.length,beforeAck+(accepted?1:0),label+': receipt alone controls metadata acknowledgement');
@@ -137,9 +154,9 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
   await panelState(!returnsToChat,'observed receipt follows accepted navigation');replyState='accepted';
 
   for(const action of externalActions){
-   await configure(action);confirmMode='cancel';
+   await configure(action);
    const before=sends.length,beforeAck=acks.length,beforeConfirm=confirmations;
-   await panelAction(action).click();confirmMode='accept';
+   await consent(panelAction(action),{cancel:true});
    assert.equal(confirmations,beforeConfirm+1);assert.equal(sends.length,before);assert.equal(acks.length,beforeAck);
    await panelState(true,'canceled '+action+' stays open');await retained();
   }
@@ -149,9 +166,9 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
   for(const field of ['generation','thread','endpoint','epoch']){
    await page.evaluate(async field=>{
     const button=document.querySelector('#project-prs-items [data-pr-action=commit-push]');
-    const original=window.confirm,previous=button.prContext[field];
-    window.confirm=()=>{button.prContext[field]=field==='epoch'?-1:'changed';return true;};
-    try{await submitProjectPrAction(button);}finally{window.confirm=original;button.prContext[field]=previous;}
+    const original=window.confirmProjectPrAction,previous=button.prContext[field];
+    window.confirmProjectPrAction=async()=>{button.prContext[field]=field==='epoch'?-1:'changed';return true;};
+    try{await submitProjectPrAction(button);}finally{window.confirmProjectPrAction=original;button.prContext[field]=previous;}
    },field);
    assert.equal(sends.length,staleCount);assert.equal(acks.length,staleAcks);
    await panelState(true,'stale '+field+' confirmation stays open');
@@ -167,13 +184,14 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
    await select(first);await configure('review');
    sendGate=new Promise(resolve=>releaseSend=resolve);
    const before=sends.length,beforeAck=acks.length;
+   await page.evaluate(()=>{window.actionDone=null;});
    await panelAction('review').click();await page.waitForFunction(()=>sending);
    assert.equal(sends.length,before+1);
    await select(second);await open();
    if(returnToFirst){await select(first);await open();}
    const newer=await page.evaluate(()=>({thread:selected,epoch:projectPrsEpoch}));
    releaseSend();sendGate=null;releaseSend=null;
-   await page.waitForFunction(()=>!sending);
+   await finishAction();
    await panelState(true,returnToFirst?'A-B-A late receipt preserves newer A panel':'late receipt preserves other-thread panel');
    assert.deepEqual(await page.evaluate(()=>({thread:selected,epoch:projectPrsEpoch})),newer,'No close/reopen or epoch reset of the newer panel');
    assert.equal(sends.length,before+1);assert.equal(acks.length,beforeAck+1);
@@ -187,7 +205,7 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
    await select(first);own=false;
    const prompt=await page.evaluate(url=>projectPrActionPrompt('review',url),url);
    messages=[{id:'review-request',role:'user',text:prompt},{id:'review-result',role:'assistant',text:
-    'Review completed for [PR #42]('+url+'): Fixture\n\nNo issues found. OK to approve.\n\n```harken-pr-review\n'+
+    'Status: Review completed for [PR #42]('+url+'): Fixture\n\nVerdict: No issues found. OK to approve.\n\n```harken-pr-review\n'+
     JSON.stringify({schema_version:1,url,number:42,reviewed_sha:sha,outcome:'approve',kind:'review'})+'\n```'}];
    await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
    await page.waitForFunction(()=>conversationReviewView&&!conversationReviewView.loading&&conversationReviewView.context);

@@ -49,6 +49,14 @@ async function scenario(browser,base,native,mobile){
  assert.equal(await page.locator('.sent-command').count(),1);
  await page.reload();await connect();if(native)await choose('Command history');await page.waitForFunction(()=>!busy&&statusReady.has(selected));
  assert.equal(posts.length,1,'Refresh and navigation never replay');assert.equal(await page.locator('.sent-command .markdown').textContent(),'/clear');
+ assert.equal(await page.locator('.command-event[data-state=context-changed] time').count(),1,'Clear acknowledgment shows its original timestamp');
+ const laterTime=new Date(contextClear.created_at*1000+1000).toISOString();messages=[{id:'new-conversation-prompt',role:'user',text:'New conversation after clear',timestamp:laterTime},{id:'new-conversation-answer',role:'assistant',text:'New response',timestamp:laterTime}];await refresh();
+ assert.equal(await page.locator('.command-event[data-state=context-changed]').count(),0,'New conversation retires the active banner');
+ assert.equal(await page.locator('.command-event[data-state=history]').count(),1,'Already-viewed clear remains an ordinary history event');
+ assert.equal(await page.locator('.command-event[data-state=history]').getAttribute('role'),null,'Historical acknowledgment is not a live status announcement');
+ assert.equal(await page.evaluate(()=>{const clear=document.querySelector('.command-event[data-state=history]'),prompt=document.querySelector('[data-message-id=new-conversation-prompt]');return Boolean(clear.compareDocumentPosition(prompt)&Node.DOCUMENT_POSITION_FOLLOWING);}),true,'Historical acknowledgment stays before the new prompt');
+ await page.reload();await connect();if(native)await choose('Command history');await page.waitForFunction(()=>!busy&&statusReady.has(selected));
+ assert.equal(await page.locator('.command-event[data-state]').count(),0,'Reload into the new conversation does not resurrect the old clear banner');
  // Repeated commands are distinct, timestamped submissions even without rows.
  for(const text of ['/cost','/context','/compact','/compact','/rename literal <name>','/plugin:review file.py'])await command(text);
  await refresh();assert.equal(await page.locator('.sent-command').count(),7);

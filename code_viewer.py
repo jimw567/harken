@@ -1,8 +1,11 @@
-"""Read-only, content-pinned code exports from an explicitly configured inbox.
+"""Two independent read-only code views, with no cached fallback.
 
-Only <configured inbox>/<configured project key>/code.json is opened. Repository
-paths are display metadata, never host paths. There is no discovery, fallback,
-producer integration, write, subprocess, network, or model call in this module.
+Store reads only configured inbox/project-key/code.json exports: their repository
+paths are display metadata, never host paths. read_project separately reads one
+currently authorized live agent's selected project, with descriptor containment,
+filename policy, runtime private-path exclusions and bounded complete text reads.
+It supplies a local file digest, not source-control provenance. Neither reader
+performs discovery, producer integration, writes, subprocesses, network or models.
 """
 from contextlib import contextmanager
 import copy
@@ -12,6 +15,7 @@ import os
 import re
 import stat
 import unicodedata
+from urllib.parse import unquote_to_bytes
 
 
 MAX_MANIFEST = 2 * 1024 * 1024
@@ -194,6 +198,363 @@ def _directory(path):
     finally:
         for fd in reversed(descriptors):
             os.close(fd)
+
+
+# Live project browsing is deliberately separate from exported, provenance-pinned
+# code sources. This is a filename policy, NOT general secret-content detection.
+PROJECT_PATH_BYTES = 512
+PROJECT_COMPONENT_BYTES = 128
+PROJECT_COMPONENTS = 32
+PROJECT_SCAN_ENTRIES = 2000
+PROJECT_LIST_ENTRIES = 500
+PROJECT_NAME_BYTES = 64 * 1024
+PROJECT_RESPONSE_BYTES = 2 * 1024 * 1024
+_PROJECT_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_. ()+@,=-]{0,127}')
+_PROJECT_PRIVATE = frozenset(('auth', 'authentication', 'authorization', 'authz', 'credential',
+    'credentials', 'secret', 'secrets', 'password', 'passwords', 'passwd', 'shadow',
+    'token', 'tokens', 'key', 'keys', 'keychain', 'keystore', 'private', 'env', 'dotenv',
+    'config', 'configs', 'configuration', 'settings', 'session', 'sessions', 'cookie',
+    'cookies', 'history', 'transcript', 'transcripts', 'state', 'states', 'log', 'logs',
+    'cache', 'caches', 'build', 'builds', 'dist', 'target', 'out', 'coverage', 'vendor',
+    'vendors', 'dependency', 'dependencies', 'node_modules', 'venv', 'virtualenv',
+    'site-packages', 'bower_components', 'ssh', 'gnupg', 'gpg', 'aws', 'azure', 'kube',
+    'docker', 'npmrc', 'pypirc', 'netrc', 'terraform', 'vault', 'oauth', 'oauth2',
+    'envrc', 'appsettings', 'appconfig', 'localsettings', 'apikey', 'accesskey', 'clientsecret'))
+_PROJECT_EXTENSIONS = frozenset(('pem', 'key', 'p12', 'pfx', 'p8', 'p7b', 'p7c', 'jks',
+    'keystore', 'crt', 'cer', 'der', 'asc', 'gpg', 'kdbx', 'sqlite', 'sqlite3', 'db',
+    'log', 'jsonl', 'har', 'pcap', 'pcapng', 'tfstate'))
+_PROJECT_FILENAMES = frozenset(('directory', 'identity', 'identities', 'people',
+    'recipients', 'accounts', 'account', 'connections', 'connection', 'id_rsa',
+    'id_dsa', 'id_ecdsa', 'id_ed25519', 'authorized_keys', 'known_hosts', 'htpasswd',
+    'htaccess', 'serviceaccount', 'service-account', 'kubeconfig'))
+_PROJECT_SYSTEM_ROOTS = ('/etc', '/proc', '/sys', '/dev', '/run', '/var', '/root', '/boot')
+_PROJECT_LANGUAGES = {'py': 'python', 'js': 'javascript', 'mjs': 'javascript', 'cjs': 'javascript',
+    'ts': 'typescript', 'tsx': 'tsx', 'jsx': 'jsx', 'rs': 'rust', 'c': 'c', 'h': 'c',
+    'cc': 'cpp', 'cpp': 'cpp', 'hpp': 'cpp', 'css': 'css', 'html': 'html', 'json': 'json',
+    'md': 'markdown', 'toml': 'toml', 'yaml': 'yaml', 'yml': 'yaml', 'sh': 'bash',
+    'txt': 'text', 'xml': 'xml', 'sql': 'sql', 'go': 'go', 'java': 'java'}
+
+
+class ProjectFileError(Exception):
+    """Only fixed sanitized messages may cross the HTTP boundary."""
+    def __init__(self, status):
+        self.status = status
+        self.detail = {400: 'Exact live thread and safe relative path required',
+                       403: 'Project path blocked by safety policy',
+                       404: 'Project files unavailable',
+                       415: 'Unsupported project file (text and size limits apply)'}[status]
+        super().__init__(self.detail)
+
+
+def project_path(value):
+    """Validate an already once-decoded, bounded ASCII relative path."""
+    if (not isinstance(value, str) or len(value) > PROJECT_PATH_BYTES
+            or (value and (len(value.split('/')) > PROJECT_COMPONENTS
+                or any(not _PROJECT_NAME.fullmatch(part) or part.endswith((' ', '.'))
+                       for part in value.split('/'))))):
+        raise ProjectFileError(400)
+    return value
+
+
+def project_parameters(query, fragment=''):
+    """Exact raw keys; decode the path once only, refusing encoded escapes."""
+    if not isinstance(query, str) or len(query) > 2048 or fragment:
+        raise ProjectFileError(400)
+    fields = query.split('&')
+    values = {}
+    for field in fields:
+        key, separator, value = field.partition('=')
+        if not separator or key not in ('thread', 'path') or key in values:
+            raise ProjectFileError(400)
+        values[key] = value
+    if (len(fields) != 2 or set(values) != {'thread', 'path'}
+            or not _DIGEST.fullmatch(values['thread'])):
+        raise ProjectFileError(400)
+    raw = values['path']
+    # Native/browser callers percent-encode spaces and separators. Literal safe
+    # ASCII characters are also accepted; malformed or nested encoding is not.
+    if re.search(r'%(?![A-Fa-f0-9]{2})', raw) or any(ord(c) < 33 or ord(c) > 126 for c in raw):
+        raise ProjectFileError(400)
+    try:
+        path = unquote_to_bytes(raw.replace('+', ' ')).decode('ascii')
+    except (UnicodeError, ValueError):
+        raise ProjectFileError(400) from None
+    return values['thread'], project_path(path)
+
+
+def _project_sensitive(name):
+    if not name or name.startswith('.'):
+        return True
+    lower = name.lower()
+    # CamelCase and punctuation/suffix variants are checked before any open.
+    words = re.sub(r'([a-z0-9])([A-Z])', r'\1-\2', name).lower()
+    tokens = set(re.split(r'[^a-z0-9]+', words))
+    joined = re.sub(r'[^a-z0-9]', '', lower)
+    private = _PROJECT_PRIVATE | _PROJECT_FILENAMES
+    return (bool(tokens & private) or bool(tokens & _PROJECT_EXTENSIONS)
+            or any(token.startswith(('credential', 'secret', 'password', 'passwd', 'token',
+                                     'apikey', 'accesskey', 'clientsecret', 'kubeconfig')) for token in tokens)
+            or lower.startswith(('pr-list', 'pr_list', 'pr-team', 'pr_team'))
+            or any(item in lower for item in ('node_modules', 'site-packages', 'bower_components'))
+            or joined.startswith(('idrs', 'iddsa', 'idecdsa', 'ided25519', 'authorizedkeys',
+                                   'knownhosts', 'serviceaccount', 'kubeconfig'))
+            or joined in ('cmakefiles', 'cmakecache', 'pipfilelock', 'packagelock', 'yarnlock'))
+
+
+def _project_root_policy(path, protected):
+    if (not isinstance(path, str) or not _text(path, 4096) or not path.startswith('/')
+            or path.startswith('//') or path == '/' or os.path.normpath(path) != path
+            or any(_project_sensitive(part) for part in path.split('/')[1:])
+            or any(path == root or path.startswith(root + '/') for root in _PROJECT_SYSTEM_ROOTS)
+            or path == os.path.realpath(os.path.expanduser('~'))):
+        raise ProjectFileError(403)
+    _project_protected(path, protected)
+
+
+def _project_protected(path, protected):
+    for root in protected:
+        reserved = os.path.realpath(os.fspath(root))
+        if path == reserved or path.startswith(reserved + '/'):
+            raise ProjectFileError(403)
+
+
+def _mount_identity(fd):
+    """Linux mount IDs catch same-device bind mounts as well as st_dev changes.
+
+    No portable safe fallback: unknown mount identity makes browsing unavailable.
+    The only proc read is this bounded, process-owned descriptor metadata file.
+    """
+    info = os.open('/proc/self/fdinfo/' + str(fd), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        data = os.read(info, 4097)
+        if len(data) > 4096:
+            raise ProjectFileError(404)
+        match = re.search(rb'^mnt_id:\s+(\d+)\s*$', data, re.MULTILINE)
+        if not match:
+            raise ProjectFileError(404)
+        return int(match[1])
+    finally:
+        os.close(info)
+
+
+def _project_revalidate(parent, name, before, mount):
+    """Reopen only metadata, detecting same-inode bind mounts at the pathname."""
+    linked = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        after = os.fstat(linked)
+        if (_signature(before) != _signature(after) or before.st_gid != after.st_gid
+                or _mount_identity(linked) != mount):
+            raise ProjectFileError(404)
+    finally:
+        os.close(linked)
+
+
+def _project_identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
+
+
+def _project_link_snapshot(path):
+    # Save every lexical alias component too: canonicalization must not silently
+    # authorize a new root if an alias or intermediate directory is replaced.
+    result = []
+    current = ''
+    for part in path.split('/')[1:]:
+        current += '/' + part
+        info = os.lstat(current)
+        # Sibling churn changes directory timestamps, not ancestor identity.
+        # Keep the full root check and detect even same-target symlink swaps.
+        link = stat.S_ISLNK(info.st_mode)
+        result.append((current, _project_identity(info),
+                       info.st_ctime_ns if link or current == path else None,
+                       os.readlink(current) if link else None))
+    return result
+
+
+@contextmanager
+def _project_tree(root, relative, protected):
+    """Verified root aliases; NOFOLLOW requested components; no mount crossing."""
+    descriptors, chain = [], []
+    try:
+        _project_root_policy(root, protected)
+        aliases = _project_link_snapshot(root)
+        canonical = os.path.realpath(root, strict=True)
+        _project_root_policy(canonical, protected)
+        _project_protected(canonical + ('/' + relative if relative else ''), protected)
+        current = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptors.append(current)
+        components = canonical.split('/')[1:]
+        root_depth = len(components)
+        components += relative.split('/') if relative else []
+        root_mount = None
+        for index, component in enumerate(components):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if index < root_depth or index < len(components) - 1:
+                flags |= os.O_DIRECTORY
+            else:
+                flags = os.O_PATH | os.O_NOFOLLOW
+            before = os.stat(component, dir_fd=current, follow_symlinks=False)
+            if stat.S_ISLNK(before.st_mode):
+                raise ProjectFileError(403)
+            if not (stat.S_ISDIR(before.st_mode) or stat.S_ISREG(before.st_mode)):
+                raise ProjectFileError(415)
+            if stat.S_ISREG(before.st_mode) and before.st_nlink != 1:
+                raise ProjectFileError(403)
+            child = os.open(component, flags, dir_fd=current)
+            descriptors.append(child)
+            info = os.fstat(child)
+            mount = _mount_identity(child)
+            full = index >= root_depth - 1
+            if (_project_identity(before) != _project_identity(info)
+                    or full and _signature(before) != _signature(info)):
+                raise ProjectFileError(404)
+            if flags & os.O_PATH:
+                # Reopen the pinned, type-checked inode, not its mutable name.
+                # This proc descriptor reference is intentionally followed.
+                child = os.open('/proc/self/fd/' + str(child), os.O_RDONLY | os.O_NONBLOCK
+                                | (os.O_DIRECTORY if stat.S_ISDIR(info.st_mode) else 0))
+                descriptors.append(child)
+                if (_signature(os.fstat(child)) != _signature(info)
+                        or _mount_identity(child) != mount):
+                    raise ProjectFileError(404)
+            if index == root_depth - 1:
+                root_mount = mount
+            if index >= root_depth and (mount != root_mount or info.st_dev != root_device):
+                raise ProjectFileError(403)
+            if index == root_depth - 1:
+                root_device = info.st_dev
+            chain.append((current, component, child, info, mount, full))
+            current = child
+        if (_project_link_snapshot(root) != aliases or os.path.realpath(root, strict=True) != canonical):
+            raise ProjectFileError(404)
+        yield current, root_mount, canonical + ('/' + relative if relative else '')
+        for parent, name, child, before, mount, full in reversed(chain):
+            for after in (os.fstat(child), os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                if (_project_identity(before) != _project_identity(after)
+                        or full and _signature(before) != _signature(after)):
+                    raise ProjectFileError(404)
+            if _mount_identity(child) != mount:
+                raise ProjectFileError(404)
+            if full:
+                _project_revalidate(parent, name, before, mount)
+            else:
+                linked = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    if (_project_identity(os.fstat(linked)) != _project_identity(before)
+                            or _mount_identity(linked) != mount):
+                        raise ProjectFileError(404)
+                finally:
+                    os.close(linked)
+        if (_project_link_snapshot(root) != aliases or os.path.realpath(root, strict=True) != canonical):
+            raise ProjectFileError(404)
+    finally:
+        for fd in reversed(descriptors):
+            os.close(fd)
+
+
+def _project_directory(fd, path, mount, absolute, protected):
+    entries, pins, names = [], [], 0
+    truncated = False
+    with os.scandir(fd) as scan:
+        for count, entry in enumerate(scan):
+            if count >= PROJECT_SCAN_ENTRIES:
+                truncated = True
+                break
+            names += len(entry.name.encode('utf-8', errors='surrogatepass'))
+            if names > PROJECT_NAME_BYTES:
+                truncated = True
+                break
+            candidate = path + '/' + entry.name if path else entry.name
+            try:
+                project_path(candidate)
+                _project_protected(absolute + '/' + entry.name, protected)
+                if _project_sensitive(entry.name):
+                    raise ProjectFileError(403)
+                before = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(before.st_mode) or (stat.S_ISREG(before.st_mode) and before.st_nlink != 1):
+                    raise ProjectFileError(403)
+                if not (stat.S_ISDIR(before.st_mode) or stat.S_ISREG(before.st_mode)):
+                    raise ProjectFileError(415)
+                # O_PATH inspects directories/files without touching their data
+                # or risking device/FIFO behavior during a metadata race.
+                child = os.open(entry.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    after = os.fstat(child)
+                    if _signature(before) != _signature(after) or before.st_gid != after.st_gid:
+                        raise ProjectFileError(404)
+                    if after.st_dev != os.fstat(fd).st_dev or _mount_identity(child) != mount:
+                        raise ProjectFileError(403)
+                finally:
+                    os.close(child)
+                if len(entries) >= PROJECT_LIST_ENTRIES:
+                    truncated = True
+                    break
+                pins.append((entry.name, before))
+                entries.append({'name': entry.name, 'path': candidate,
+                                'kind': 'directory' if stat.S_ISDIR(before.st_mode) else 'file'})
+            except ProjectFileError as exc:
+                if exc.status == 404:
+                    raise
+                truncated = True  # Omission is generic: never disclose hidden names.
+        for name, before in pins:
+            _project_revalidate(fd, name, before, mount)
+    entries.sort(key=lambda item: (item['kind'] != 'directory', item['name'].lower(), item['name']))
+    return {'kind': 'directory', 'path': path, 'entries': entries, 'truncated': truncated}
+
+
+def _project_file(fd, path):
+    before = os.fstat(fd)
+    if not stat.S_ISREG(before.st_mode):
+        raise ProjectFileError(415)
+    if before.st_nlink != 1:
+        raise ProjectFileError(403)
+    if before.st_size > MAX_TEXT:
+        raise ProjectFileError(415)
+    blocks, remaining = [], MAX_TEXT + 1
+    while remaining:
+        block = os.read(fd, min(65536, remaining))
+        if not block:
+            break
+        blocks.append(block)
+        remaining -= len(block)
+    data = b''.join(blocks)
+    if len(data) > MAX_TEXT:
+        raise ProjectFileError(415)
+    try:
+        text = data.decode('utf-8')
+    except UnicodeError:
+        raise ProjectFileError(415) from None
+    if not _text(text, MAX_TEXT, multiline=True, empty=True) or line_count(text) > MAX_LINES:
+        raise ProjectFileError(415)
+    if len(data) != before.st_size or _signature(before) != _signature(os.fstat(fd)):
+        raise ProjectFileError(404)
+    return {'kind': 'file', 'path': path, 'language': _PROJECT_LANGUAGES.get(path.rsplit('.', 1)[-1].lower(), 'text'),
+            'text': text, 'start_line': 1, 'total_lines': line_count(text), 'complete': True,
+            'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def read_project(agent, path, protected=()):
+    """Read one live authorized project's disk snapshot; caller pins live binding.
+
+    No caller root, config discovery, git, subprocess, write, or cached fallback.
+    The digest is local filebytes only, never commit/revision/provenance evidence.
+    """
+    project_path(path)
+    if binding(agent) is None or any(not hasattr(os, flag) for flag in ('O_PATH', 'O_NOFOLLOW', 'O_DIRECTORY')):
+        raise ProjectFileError(404)
+    if any(_project_sensitive(part) for part in path.split('/') if part):
+        raise ProjectFileError(403)
+    try:
+        with _project_tree(agent['project'], path, protected) as (fd, mount, absolute):
+            info = os.fstat(fd)
+            result = (_project_directory(fd, path, mount, absolute, protected) if stat.S_ISDIR(info.st_mode)
+                      else _project_file(fd, path))
+            if len(json.dumps(result).encode('utf-8')) > PROJECT_RESPONSE_BYTES:
+                raise ProjectFileError(415)
+        return result
+    except ProjectFileError:
+        raise
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
+        raise ProjectFileError(404) from None
 
 
 class _Snapshot:

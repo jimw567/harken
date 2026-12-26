@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+from urllib.parse import quote
 from unittest.mock import patch
 
 
@@ -151,7 +152,7 @@ class CodeViewerHTTPTests(unittest.TestCase):
         result = dict(messages=[self.message], model='fixture', activity=None, bounded=False, notice='saved')
         with patch.object(server, 'discover', return_value=[self.agent]), \
              patch.object(server.Path, 'glob', return_value=[transcript]), \
-             patch.object(server, 'recent', side_effect=lambda *_: copy.deepcopy(result)), \
+             patch.object(server, 'recent', side_effect=lambda *_, **kwargs: copy.deepcopy(result)), \
              patch.object(server.time, 'time', return_value=1800000000):
             status, before = self.request(route)
             self.assertEqual(status, 200)
@@ -187,7 +188,7 @@ class CodeViewerHTTPTests(unittest.TestCase):
         route = '/api/messages?thread=' + self.agent['id']
         result = dict(messages=[self.message], model=None, activity=None, bounded=False, notice='saved')
         with patch.object(server.Path, 'glob', return_value=[transcript]), \
-             patch.object(server, 'recent', side_effect=lambda *_: copy.deepcopy(result)), \
+             patch.object(server, 'recent', side_effect=lambda *_, **kwargs: copy.deepcopy(result)), \
              patch.object(server.time, 'time', return_value=1800000000):
             with patch.object(server, 'discover', return_value=[self.agent]):
                 before = self.request(route)[1]
@@ -205,6 +206,110 @@ class CodeViewerHTTPTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertNotIn('revision', body)
                 self.assertNotIn('code_references', body['messages'][0])
+
+
+class ProjectFilesHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixture.ConnectorTests('runTest')
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.workspace = self.fixture.root / 'workspace'
+        self.workspace.mkdir()
+        (self.workspace / 'ordinary file.py').write_text('synthetic\n')
+        (self.workspace / 'src').mkdir()
+        self.agent = dict(id='a' * 64, session='fixture', project=str(self.workspace),
+                          server='fixture', pane='p1', terminal='t1', cli='claude')
+        self.handler = self.fixture.handler(configured=False)
+        self.endpoint = '/api/project-files?thread=' + self.agent['id'] + '&path='
+
+    def request(self, path='', route=None, **kwargs):
+        return self.fixture.request(self.handler, route if route is not None else
+                                    self.endpoint + quote(path, safe=''), **kwargs)
+
+    def test_auth_unreferenced_file_empty_root_query_validation_and_no_config(self):
+        with patch.object(server, 'discover', return_value=[self.agent]), \
+             patch.object(server.subprocess, 'run', side_effect=AssertionError('No subprocess')):
+            self.assertEqual(self.request(authorized=False)[0], 401)
+            self.assertEqual(self.request(host='foreign.example')[0], 403)
+            status, body = self.request()
+            self.assertEqual(status, 200)
+            self.assertEqual(body, dict(kind='directory', path='', entries=[
+                dict(name='src', path='src', kind='directory'),
+                dict(name='ordinary file.py', path='ordinary file.py', kind='file')], truncated=False))
+            status, body = self.request('ordinary file.py')
+            self.assertEqual(status, 200)
+            self.assertEqual(body['text'], 'synthetic\n')
+            self.assertNotIn(str(self.workspace), json.dumps(body))
+            for query in ['', '?thread=' + self.agent['id'], '?thread=' + self.agent['id'] + '&path=x&path=y',
+                          '?thread=' + self.agent['id'] + '&path=x&root=x',
+                          '?thread=' + self.agent['id'] + '&path=%252e%252e%252foutside',
+                          '?thread=' + self.agent['id'] + '&path=x#fragment',
+                          '?thread=' + self.agent['id'] + '&%70ath=x']:
+                self.assertEqual(self.request(route='/api/project-files' + query)[0], 400)
+            self.assertEqual(self.request(route=self.endpoint.replace('a' * 64, 'b' * 64))[0], 404)
+            self.assertEqual(self.request('missing.txt')[0], 404)
+            (self.workspace / 'secrets.txt').write_text('synthetic')
+            self.assertEqual(self.request('secrets.txt')[0], 403)
+            (self.workspace / 'binary.txt').write_bytes(b'\0')
+            self.assertEqual(self.request('binary.txt')[0], 415)
+
+    def test_full_binding_session_replacement_disappearance_duplicate_ended_and_no_fallback(self):
+        for field, value in [('session', 'changed'), ('server', 'changed'), ('pane', 'p2'),
+                             ('terminal', 't2'), ('project', str(self.workspace / 'src')),
+                             ('conversation', 'changed'), ('cli', 'codex')]:
+            with self.subTest(field=field), patch.object(server, 'discover', side_effect=[
+                    [self.agent], [dict(self.agent, **{field: value})]]):
+                self.assertEqual(self.request('ordinary file.py')[0], 404)
+        for current in [[], [self.agent, self.agent], [dict(self.agent, status='ended')]]:
+            with patch.object(server, 'discover', return_value=current), \
+                 patch.object(code, 'read_project', side_effect=AssertionError('No file IO for unavailable binding')):
+                self.assertEqual(self.request()[0], 404)
+        with patch.object(server, 'discover', side_effect=[[self.agent], []]):
+            self.assertEqual(self.request()[0], 404)
+        original = code.read_project
+        def ended(agent, path, **kwargs):
+            value = original(agent, path, **kwargs)
+            self.agent['terminal'] = 'mutated'
+            return value
+        with patch.object(server, 'discover', return_value=[self.agent]), \
+             patch.object(code, 'read_project', side_effect=ended):
+            self.assertEqual(self.request()[0], 404)
+
+    def test_configured_qr_artifact_nonobvious_name_hidden_and_blocked(self):
+        artifact = self.workspace / 'phone.svg'
+        artifact.write_text('<svg>synthetic placeholder only</svg>')
+        original_serve = server.serve
+        def configured_serve(*args, **kwargs):
+            return original_serve(*args, qr_file=str(artifact), **kwargs)
+        # No QR or actual credential is generated: only capture the handler's
+        # configured artifact path, with a harmless synthetic file in its place.
+        with patch.object(server, 'serve', side_effect=configured_serve), \
+             patch.object(server, 'save_qr_svg', return_value=None):
+            handler = self.fixture.handler(configured=False)
+        with patch.object(server, 'discover', return_value=[self.agent]):
+            status, body = self.fixture.request(handler, self.endpoint)
+            self.assertEqual(status, 200)
+            self.assertTrue(body['truncated'])
+            self.assertNotIn(artifact.name, [entry['name'] for entry in body['entries']])
+            status, body = self.fixture.request(handler, self.endpoint + artifact.name)
+            self.assertEqual(status, 403)
+            self.assertEqual(body, {'error': 'Project path blocked by safety policy'})
+            self.assertNotIn(str(artifact), json.dumps(body))
+
+    def test_runtime_state_inbox_config_and_aliases_protected_even_under_project(self):
+        self.agent['project'] = str(self.fixture.root)
+        configured = self.fixture.handler(configured=True)
+        with patch.object(server, 'discover', return_value=[self.agent]):
+            for path in ['state', 'state/auth-token', 'inbox', 'inbox/example/prs.json', 'connectors.json']:
+                status, body = self.fixture.request(configured, self.endpoint + quote(path, safe=''))
+                self.assertEqual(status, 403, path)
+                self.assertNotIn(str(self.fixture.root), json.dumps(body))
+            result = self.fixture.request(configured, self.endpoint)[1]
+            self.assertTrue(result['truncated'])
+            self.assertNotIn('inbox', [entry['name'] for entry in result['entries']])
+        self.agent['project'] = str(self.fixture.inbox)
+        with patch.object(server, 'discover', return_value=[self.agent]):
+            self.assertEqual(self.fixture.request(configured, self.endpoint)[0], 403)
 
 
 if __name__ == '__main__':

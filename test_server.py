@@ -29,6 +29,20 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(result['messages'][0]['kind'], 'command')
         self.assertEqual(result['messages'][0]['role'], 'system')
 
+    def test_assistant_command_envelopes_never_establish_user_provenance(self):
+        for action in ('review', 'rereview'):
+            with self.subTest(action=action):
+                text = ('<command-name>/pr</command-name><command-message>pr</command-message>'
+                        '<command-args>' + action + ' https://forge.example/team/project/pull/42</command-args>')
+                rows = [self.row('question', None, 'user', 'Explain the command format'),
+                        self.row('example', 'question', 'assistant', text),
+                        self.row('result', 'example', 'assistant', 'A later assistant update')]
+                messages = self.parse(rows)['messages']
+                self.assertEqual(messages[1]['role'], 'assistant')
+                self.assertNotIn('kind', messages[1])
+                self.assertEqual(messages[1]['text'], text)
+                self.assertFalse(any(message.get('kind') == 'command' for message in messages))
+
     def test_rename_ack_requires_exact_paired_local_stdout(self):
         name = 'My project'
         command = '<command-name>/rename</command-name><command-message>rename</command-message><command-args>' + name + '</command-args>'
@@ -232,6 +246,19 @@ class TranscriptTests(unittest.TestCase):
         result = self.parse(rows)
         expected = rows[1:3] + rows[5:]
         self.assertEqual([m['id'] for m in result['messages']], [r['uuid'] for r in expected])
+        self.assertTrue(result['bounded'])
+
+    def test_native_pr_commands_anchor_their_responses_in_retained_exchanges(self):
+        rows = []
+        for i in range(23):
+            verb = ('review', 'rereview', 'address-comments')[i % 3]
+            command = '<command-name>/pr</command-name><command-message>pr</command-message><command-args>' + verb + ' https://forge.example/team/project/pull/' + str(i + 1) + '</command-args>'
+            rows.append(self.row(f'cmd-{i}', rows[-1]['uuid'] if rows else None, 'user', command))
+            for j in range(3):
+                rows.append(self.row(f'a-{i}-{j}', rows[-1]['uuid'], 'assistant', 'Saved response'))
+        result = self.parse(rows)
+        self.assertEqual([m['id'] for m in result['messages']], [r['uuid'] for r in rows[12:]])
+        self.assertEqual(sum(m.get('kind') == 'command' for m in result['messages']), 20)
         self.assertTrue(result['bounded'])
 
     def test_command_only_fallback_keeps_twenty_or_recent_records(self):

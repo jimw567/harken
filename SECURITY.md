@@ -7,8 +7,9 @@ against other processes running as the same operating-system user.
 
 ## Deployment
 
-- Keep the Harken server on loopback. Use SSH forwarding or an explicitly
-  configured, VPN-reachable HTTPS reverse proxy with a trusted certificate.
+- Keep the Harken server on its private Unix socket. Use SSH forwarding from a
+  trusted client or a same-account VPN-reachable HTTPS proxy with a trusted
+  certificate. Read [transport migration](#transport-migration) before upgrading.
 - Protect the persistent bearer token, pairing URL, and QR. Possession authorizes
   reading allowed sessions and coordinated control under the CLI account, including
   prompt submission, interruption, and PR-action requests. Every server startup
@@ -17,15 +18,15 @@ against other processes running as the same operating-system user.
   is shared with anyone not authorized to control these sessions, stop the server
   and restart with `--rotate-token`; all clients must pair with the new token.
   Never rely on a routine restart for revocation. Default
-  startup prints only the base URL without credentials; `--show-token`, `--qr`,
+  startup prints the socket and client URL without credentials; `--show-token`, `--qr`,
   and `--qr-file` are explicit credential-bearing pairing outputs.
 - Keep the required private durable host-local `--state-dir` outside HOME and
   temporary cleanup, owned by the server account with mode `0700`. Its
   `auth-token` is owned by the same account with mode `0600`, generated with
   `secrets.token_urlsafe(32)` as a high-entropy random 43-character base64url token.
-  Normal startup reuses it. The first startup of this implementation creates a
-  persistent token rather than importing the old ephemeral token; pair clients
-  once after upgrading. Explicit `--rotate-token` startup invalidates the old
+  Normal startup reuses it. Only a missing token file triggers automatic creation;
+  older ephemeral tokens are not imported. Follow the migration steps below when
+  upgrading from TCP. Explicit `--rotate-token` startup invalidates the old
   token when the new server starts; all clients need the new credential. A
   state-directory lock prevents concurrent servers sharing it, and a failed
   listener bind does not rotate the token.
@@ -46,8 +47,9 @@ against other processes running as the same operating-system user.
 - The server validates Host independently and requires exact configured browser
   POST origins. Do not add permissive CORS, arbitrary forwarded-header trust,
   unauthenticated tunnels, or disabled TLS verification.
-- Each user needs their own server process, private state directory, and a unique
-  listener port on a shared host. The default port is not automatically allocated.
+- Each user needs a separate OS account, server process and private state
+  directory. Use a trusted personal client: its local forwarding port must not
+  be accessible for substitution by untrusted accounts or processes.
 - Preserve WebView/browser microphone prompts and OS privacy settings. Never
   automatically grant permissions or load untrusted pages into privileged IPC.
 
@@ -56,12 +58,49 @@ socket reads. Incremental bytes do not renew the deadline. A timed-out upload
 closes its connection, releases the upload slot and removes only its temporary
 reservation; saved tracks remain intact and no retry is automatic.
 
-## Read-Only Code Exports
+## Transport migration
 
-The optional code viewer reads only owner-private `code.json` files under an
-explicit connector mapping. Repository paths are display metadata, never host
-paths; API callers supply only exact live thread and content IDs. Harken does
-not walk repositories, run Git, fetch source URLs or expose arbitrary files.
+The Linux server no longer binds TCP. It uses `/run/user/<uid>/harken-4317.sock`
+(mode `0600`) in the login account's private runtime directory (mode `0700`).
+The root-owned `/run` and `/run/user` parents must not be writable by other
+users. Missing runtime directories, unsafe paths and occupied sockets fail
+closed. Have the administrator provision a normal login runtime directory
+if necessary. Do not change directory permissions or put durable state there.
+
+1. Disconnect old desktop clients. Disable old TCP forwards and remove the old
+   proxy upstream **before** stopping the old server. Never leave a client or
+   proxy targeting a vacant TCP port. Keep the trusted HTTPS origin unchanged;
+   pause proxy traffic during cutover rather than redirecting to another site.
+2. Install the matching server, browser assets and desktop build. Start normally
+   with the same private state directory and public origin. This preserves the
+   persistent token, history and duplicate-delivery journal. Reload the same
+   browser tab to retain a tab-only grant. Do not clear site data. Rotation is
+   not required by the transport change. If exposure is suspected, revoke the
+   token as described above. Use `--show-token` privately only if needed.
+3. Use the printed `UID:token` code only in the desktop app over SSH to that
+   same account. The SSH forward uses the numeric UID, never the token, in its
+   destination. The client and SSH server must support stream-local forwarding.
+   Desktop requires the default `--port 4317`.
+4. For browsers, [forward to the printed socket](docs/mobile-browser.md) or
+   change the same-account HTTPS proxy upstream to that socket. The client
+   URL is valid only through that transport. `--port` selects the browser
+   forward port, Host/Origin and socket suffix; it never opens a TCP listener.
+   Pair using the browser URL, not the desktop code. Do not reuse a browser
+   origin across unrelated applications or SSH destinations.
+
+
+## Read-Only Project Files and Code Exports
+
+**Files** lets paired clients list directories and read bounded text files in
+an authorized live thread's verified project, even without a connector. This
+includes uncommitted work. Hidden and sensitive paths and links are excluded,
+but ordinary source can still contain secrets. Only authorize projects whose
+working files you trust every paired client to read.
+
+**Commit-pinned references** use a separate path: owner-private `code.json`
+files under an explicit connector mapping. Exported repository paths are display
+metadata, never host paths. Clients request exports by live thread and content
+IDs. Harken does not run Git or fetch source URLs to resolve them.
 Producers must verify commit/message provenance and exclude secrets before
 publishing; all paired clients authorized for that project can read its exports.
 Content hashing pins bytes, not trust in the producer or permission to edit.
@@ -83,6 +122,12 @@ queue dispatch or automatic resend occurs. A new explicit request still requires
 the remaining identity/lifecycle checks. Expired uncertain sends retain conservative
 receipt reservations, so one delayed record cannot confirm a different send.
 
+The optional [structured input relay](docs/input-relay.md) requires both
+`--input-relay` and matching native hooks. When enabled, every bearer token
+holder can see and answer supported requests for authorized threads, including
+permission prompts if configured. Arguments and questions may contain private
+data. Decisions apply to a single live request and are never replayed.
+
 The normal CLI permission policy remains authoritative. Do not use Harken to
 bypass an approval. Hands-free command recognition is fallible and can misread
 spoken intent; keep it opt-in and initially review drafts on screen.
@@ -94,8 +139,11 @@ validated, re-encoded and stored as private generated files, never client paths.
 Images are referenced for the existing agent to read, subject to its provider and
 permissions. Do not treat screenshot content as trusted instructions.
 
-Audio remains in tab memory until transcription. Local STT processes on the host;
-cloud providers receive selected audio and explicit vocabulary. There is no
+Prompt text goes to the verified Herdr Unix socket, never subprocess arguments.
+There is no command-line fallback if private delivery is unavailable.
+See [data handling](PRIVACY.md) for recording, readback and retention details.
+Host-local STT processes on the server; Mac on-device STT runs on the Mac.
+Cloud providers receive selected audio and explicit vocabulary. There is no
 automatic daily spending cap. Deleting browser audio does not recall provider
 copies. Private files are not encrypted by Harken; host storage protection applies.
 

@@ -1,6 +1,7 @@
 """Private server music endpoints with synthetic WAV bytes only."""
 import contextlib
 import http.client
+import private_http
 import importlib.util
 import io
 import json
@@ -19,7 +20,7 @@ spec.loader.exec_module(server)
 
 class MusicHTTPTests(unittest.TestCase):
     def test_authenticated_upload_settings_restart_and_audio_range(self):
-        original = server.ThreadingHTTPServer
+        original = server.PrivateHTTPServer
         original_serve = original.serve_forever
         token = 'f' * 43
         raw = b'RIFF' + (64).to_bytes(4, 'little') + b'WAVE' + b'\0' * 60
@@ -28,18 +29,18 @@ class MusicHTTPTests(unittest.TestCase):
             for iteration in range(2):
                 ready, captured = threading.Event(), []
                 def factory(*args):
-                    instance = original(*args); captured.append(instance); return instance
+                    instance = private_http.listener(server, original, directory, *args); captured.append(instance); return instance
                 def serving(instance):
                     ready.set(); original_serve(instance, poll_interval=0.01)
-                with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), patch.object(original, 'serve_forever', serving), \
+                with patch.object(server, 'PrivateHTTPServer', side_effect=factory), patch.object(original, 'serve_forever', serving), \
                      patch.object(server, 'discover', return_value=[]), patch.object(server, 'claude_integration_installed', return_value=True), \
                      patch.object(server.secrets, 'token_urlsafe', return_value=token), contextlib.redirect_stdout(io.StringIO()):
-                    worker = threading.Thread(target=server.serve, args=(0,set()), kwargs={'state_dir':directory})
-                    worker.start(); self.assertTrue(ready.wait(5)); port = captured[0].server_port
+                    worker = threading.Thread(target=server.serve, args=(4317,set()), kwargs={'state_dir':directory})
+                    worker.start(); self.assertTrue(ready.wait(5))
                     def request(method, path, body=None, auth=True, headers=None):
                         values = {'Authorization':'Bearer '+token} if auth else {}
                         values.update(headers or {})
-                        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        conn = private_http.Connection(captured[0])
                         conn.request(method, path, body=body, headers=values)
                         response = conn.getresponse(); data=response.read(); code=response.status; result_headers=dict(response.getheaders());conn.close()
                         return code, data, result_headers

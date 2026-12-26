@@ -65,7 +65,12 @@ class SearchTests(unittest.TestCase):
             def server_close(self):
                 pass
         no_shells = type('NoShellIndex', (), {'decorate': lambda self, agents: agents, 'close': lambda self: None})()
-        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server, 'BackgroundShellIndex', return_value=no_shells), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
+        with (patch.object(server, 'PrivateHTTPServer', FakeServer),
+              patch.object(server, 'claude_integration_installed', return_value=True),
+              patch.object(server, 'BackgroundShellIndex', return_value=no_shells),
+              patch.object(server, 'LoopStatusIndex', return_value=no_shells),
+              patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43),
+              patch('sys.stdout', io.StringIO())):
             server.serve(4317, allowed or set(), discover_all=discover_all, state_dir=self.root / 'state')
         return captured['handler']
 

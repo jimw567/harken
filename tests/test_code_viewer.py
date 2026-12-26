@@ -329,5 +329,269 @@ class CodeViewerTests(unittest.TestCase):
         self.assertIsNone(self.store.read_source(snapshot, self.source['id']))
 
 
+class ProjectFilesTests(unittest.TestCase):
+    """Only synthetic workspaces: no real project browsing or external calls."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.base = Path(self.temporary.name)
+        self.root = self.base / 'workspace'
+        self.root.mkdir()
+        self.live = agent(project=str(self.root))
+        (self.root / 'src').mkdir()
+        (self.root / 'src' / 'new file.py').write_bytes(b'one\r\ntwo\n')
+        (self.root / 'empty.txt').write_bytes(b'')
+
+    def read(self, path='', **kwargs):
+        return code.read_project(self.live, path, **kwargs)
+
+    def error(self, path, statuses=(403, 404, 415), **kwargs):
+        with self.assertRaises(code.ProjectFileError) as raised:
+            self.read(path, **kwargs)
+        self.assertIn(raised.exception.status, statuses)
+        self.assertNotIn(str(self.base), str(raised.exception))
+        return raised.exception.status
+
+    def test_directory_and_unreferenced_complete_file_digest_and_empty(self):
+        with patch.object(server.subprocess, 'run', side_effect=AssertionError('No subprocess')):
+            self.assertEqual(self.read(), dict(kind='directory', path='', entries=[
+                dict(name='src', path='src', kind='directory'),
+                dict(name='empty.txt', path='empty.txt', kind='file')], truncated=False))
+            item = self.read('src/new file.py')
+        self.assertEqual(item, dict(kind='file', path='src/new file.py', language='python',
+            text='one\r\ntwo\n', start_line=1, total_lines=2, complete=True,
+            sha256=hashlib.sha256(b'one\r\ntwo\n').hexdigest()))
+        self.assertNotIn('revision', item)
+        self.assertEqual(self.read('empty.txt')['total_lines'], 0)
+        self.assertEqual(self.read('empty.txt')['sha256'], hashlib.sha256(b'').hexdigest())
+        (self.root / 'empty.txt').unlink()
+        self.error('empty.txt', (404,))
+
+    def test_exact_query_and_relative_name_bounds(self):
+        identity = self.live['id']
+        self.assertEqual(code.project_parameters('path=src%2Fnew%20file.py&thread=' + identity),
+                         (identity, 'src/new file.py'))
+        self.assertEqual(code.project_parameters('thread=' + identity + '&path='), (identity, ''))
+        for tail in ['&path=../x', '&path=%2Fetc%2Fpasswd', '&path=src%5Cx', '&path=src%00x',
+                     '&path=%252e%252e%252fx', '&path=%ZZ', '&path=%FF', '&path=src//x',
+                     '&path=src/./x', '&path=src/../x', '&path=x#fragment', '&path=x?',
+                     '&path=' + 'a' * 129, '&path=' + '/'.join(['a'] * 33),
+                     '&path=' + '/'.join(['a' * 127] * 5), '&path=a%0Ax', '&path=a%7Fx',
+                     '&path=foo&root=x', '&path=foo&path=bar', '&path=foo&thread=' + identity]:
+            with self.subTest(tail=tail), self.assertRaises(code.ProjectFileError) as raised:
+                code.project_parameters('thread=' + identity + tail)
+            self.assertEqual(raised.exception.status, 400)
+        for query in ['thread=' + identity, 'thread=' + identity + '&%70ath=x',
+                      'thread=' + 'A' * 64 + '&path=', 'thread=%61' + identity[1:] + '&path=']:
+            with self.assertRaises(code.ProjectFileError):
+                code.project_parameters(query)
+
+    def test_sensitive_roots_names_suffixes_and_runtime_paths_omitted(self):
+        blocked = ['.env', 'env.prod.bak', 'client_secret.json.old', 'api-key.txt',
+                   'settings.local.json', 'appSettings.json', 'directory.json.bak',
+                   'credentials-backup.txt', 'id_ed25519.pub', 'serviceAccount.json',
+                   'server.pem.old', 'dump.sqlite3-wal', 'events.jsonl.gz', 'trace.log.old',
+                   'session-data.txt', 'token-cache.txt', 'people.json']
+        for name in blocked:
+            (self.root / name).write_text('synthetic private text')
+            self.error(name, (400, 403))
+        for name in ['node_modules', 'build-debug', 'cache', '.git', 'secrets', 'logs']:
+            directory = self.root / name
+            directory.mkdir()
+            (directory / 'visible.py').write_text('synthetic')
+            self.error(name + '/visible.py', (400, 403))
+        selected = self.read()
+        self.assertTrue(selected['truncated'])
+        self.assertEqual({item['name'] for item in selected['entries']}, {'src', 'empty.txt'})
+        for name in ['secrets', '.ssh', 'node_modules', 'state']:
+            self.live['project'] = str(self.root / name)
+            self.error('', (403,))
+        self.live['project'] = str(self.root)
+        custom = self.root / 'ordinary'
+        custom.mkdir()
+        (custom / 'visible.py').write_text('synthetic')
+        self.error('ordinary/visible.py', (403,), protected=[custom])
+        self.assertNotIn('ordinary', [e['name'] for e in self.read(protected=[custom])['entries']])
+        self.live['project'] = str(custom)
+        self.error('', (403,), protected=[custom])
+        for root in ['/', '/etc', str(Path.home())]:
+            self.live['project'] = root
+            self.error('', (403,))
+
+    def test_sibling_activity_during_open_and_read_does_not_invalidate_project(self):
+        original_open, original_read = os.open, code._project_file
+        def opening(name, *args, **kwargs):
+            if name == self.base.name and args[0] & os.O_DIRECTORY:
+                (self.base / 'other-workspace').mkdir()
+            return original_open(name, *args, **kwargs)
+        with patch.object(code.os, 'open', side_effect=opening):
+            self.assertEqual(self.read('empty.txt')['text'], '')
+        self.assertTrue((self.base / 'other-workspace').is_dir())
+
+        def reading(*args, **kwargs):
+            data = original_read(*args, **kwargs)
+            (self.base / 'other-workspace').rmdir()
+            return data
+        with patch.object(code, '_project_file', side_effect=reading):
+            self.assertEqual(self.read('src/new file.py')['text'], 'one\r\ntwo\n')
+        self.assertFalse((self.base / 'other-workspace').exists())
+
+    def test_root_alias_accepted_but_symlink_requests_and_hardlinks_blocked(self):
+        alias = self.base / 'alias'
+        alias.symlink_to(self.base, target_is_directory=True)
+        self.live['project'] = str(alias / 'workspace')
+        self.assertEqual(self.read('empty.txt')['text'], '')
+        for name, target in [('internal.py', self.root / 'empty.txt'),
+                             ('escape.py', self.base / 'outside.py'),
+                             ('aliasdir', self.root / 'src')]:
+            (self.root / name).symlink_to(target)
+            self.error(name, (403,))
+        self.error('aliasdir/new file.py')
+        os.link(self.root / 'empty.txt', self.root / 'linked.txt')
+        self.error('linked.txt', (403,))
+        self.error('empty.txt', (403,))
+        self.assertEqual(self.read()['entries'], [dict(name='src', path='src', kind='directory')])
+        private = self.base / 'private'
+        private.mkdir()
+        other = self.base / 'other'
+        other.symlink_to(private, target_is_directory=True)
+        self.live['project'] = str(other)
+        self.error('', (403,))
+
+    def test_binary_control_text_size_line_and_read_budgets(self):
+        target = self.root / 'sample.txt'
+        for data in [b'\x00text', b'\xff', b'escape\x1b[0m', b'\x7f', '\u0085'.encode(),
+                     '\u202e'.encode(), b'x' * (code.MAX_TEXT + 1), b'\n' * (code.MAX_LINES + 1)]:
+            target.write_bytes(data)
+            self.error('sample.txt', (415,))
+        target.write_bytes(b'x' * code.MAX_TEXT)
+        original = code.os.read
+        lengths = []
+        inode = target.stat().st_ino
+        def counted(fd, size):
+            data = original(fd, size)
+            if os.fstat(fd).st_ino == inode:
+                lengths.append(len(data))
+            return data
+        with patch.object(code.os, 'read', side_effect=counted):
+            self.assertEqual(len(self.read('sample.txt')['text']), code.MAX_TEXT)
+        self.assertLessEqual(sum(lengths), code.MAX_TEXT + 1)
+        target.write_bytes(b'\n' * code.MAX_LINES)
+        self.assertEqual(self.read('sample.txt')['total_lines'], code.MAX_LINES)
+        with patch.object(code, 'PROJECT_RESPONSE_BYTES', 100):
+            self.error('sample.txt', (415,))
+        fifo = self.root / 'pipe'
+        os.mkfifo(fifo)
+        self.error('pipe', (415,))
+        import socket
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.root / 'socket'))
+        self.error('socket', (415,))
+
+    def test_listing_scan_entries_names_response_budget_and_omissions(self):
+        for index in range(510):
+            (self.root / ('item%04d.txt' % index)).write_text('')
+        result = self.read()
+        self.assertEqual(len(result['entries']), code.PROJECT_LIST_ENTRIES)
+        self.assertTrue(result['truncated'])
+        with patch.object(code, 'PROJECT_SCAN_ENTRIES', 3):
+            result = self.read()
+            self.assertLessEqual(len(result['entries']), 3)
+            self.assertTrue(result['truncated'])
+        with patch.object(code, 'PROJECT_NAME_BYTES', 2):
+            self.assertTrue(self.read()['truncated'])
+        with patch.object(code, 'PROJECT_RESPONSE_BYTES', 50):
+            self.error('', (415,))
+
+    def test_changes_root_swap_rename_alias_swap_and_mount_identity_fail_closed(self):
+        original = code._project_file
+        def replaced(fd, path):
+            result = original(fd, path)
+            target = self.root / path
+            target.rename(target.with_name('saved.txt'))
+            target.write_text('replacement')
+            return result
+        with patch.object(code, '_project_file', side_effect=replaced):
+            self.error('empty.txt', (404,))
+        def swapped(fd, path):
+            result = original(fd, path)
+            self.root.rename(self.base / 'moved')
+            self.root.mkdir()
+            return result
+        with patch.object(code, '_project_file', side_effect=swapped):
+            self.error('empty.txt', (404,))
+        self.root.rmdir()
+        (self.base / 'moved').rename(self.root)
+        alias = self.base / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.live['project'] = str(alias)
+        def alias_swap(fd, path):
+            result = original(fd, path)
+            alias.unlink()
+            alias.symlink_to(self.root, target_is_directory=True)
+            return result
+        with patch.object(code, '_project_file', side_effect=alias_swap):
+            self.error('empty.txt', (404,))
+        self.live['project'] = str(self.root)
+        mount = code._mount_identity
+        inode = (self.root / 'empty.txt').stat().st_ino
+        with patch.object(code, '_mount_identity', side_effect=lambda fd: mount(fd) +
+                          (1 if os.fstat(fd).st_ino == inode else 0)):
+            self.error('empty.txt', (403,))
+        with patch.object(code, '_mount_identity', side_effect=code.ProjectFileError(404)):
+            self.error('', (404,))
+
+    def test_missing_descriptor_platform_support_fails_closed(self):
+        flag = code.os.O_PATH
+        del code.os.O_PATH
+        try:
+            self.error('', (404,))
+        finally:
+            code.os.O_PATH = flag
+
+    def test_final_path_mount_revalidation_detects_same_inode_rebinding(self):
+        original_file, original_mount = code._project_file, code._mount_identity
+        finished = False
+        inode = (self.root / 'empty.txt').stat().st_ino
+        def file_read(fd, path):
+            nonlocal finished
+            result = original_file(fd, path)
+            finished = True
+            return result
+        def rebound_mount(fd):
+            import fcntl
+            value = original_mount(fd)
+            # A new final pathname descriptor sees a bind-mount identity even
+            # when stat inode/device are unchanged; the pinned file fd does not.
+            if finished and os.fstat(fd).st_ino == inode and fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_PATH:
+                return value + 1
+            return value
+        with patch.object(code, '_project_file', side_effect=file_read), \
+             patch.object(code, '_mount_identity', side_effect=rebound_mount):
+            self.error('empty.txt', (404,))
+
+    def test_requested_symlink_type_swap_at_open_and_mutation_during_read(self):
+        original_open, original_read = code.os.open, code.os.read
+        target = self.root / 'empty.txt'
+        def raced_open(path, flags, *args, **kwargs):
+            if path == 'empty.txt' and kwargs.get('dir_fd') is not None:
+                target.unlink()
+                target.symlink_to(self.base / 'outside')
+            return original_open(path, flags, *args, **kwargs)
+        with patch.object(code.os, 'open', side_effect=raced_open):
+            self.error('empty.txt', (403, 404))
+        target.unlink()
+        target.write_text('before')
+        inode = target.stat().st_ino
+        def raced_read(fd, size):
+            data = original_read(fd, size)
+            if os.fstat(fd).st_ino == inode:
+                target.write_text('after!')
+            return data
+        with patch.object(code.os, 'read', side_effect=raced_read):
+            self.error('empty.txt', (404,))
+
+
 if __name__ == '__main__':
     unittest.main()

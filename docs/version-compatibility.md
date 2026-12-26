@@ -16,6 +16,16 @@ asset is implied. To use the development architecture, install/build from the
 current checkout and rebuild the native client; refreshing an old desktop UI
 alone cannot update its compiled bridge.
 
+## Private Socket Migration
+
+Early development builds labeled 0.4.0 used a different SSH destination and
+pairing format. They also lack the server-instance check required for cloud
+voice requests. Version numbers alone cannot identify those builds. Replace
+both ends together, including any browser forwards or proxy upstreams, and
+follow the [transport migration](../SECURITY.md#transport-migration). For
+prompt delivery, use Herdr 0.9.5 or a compatible [private socket API](integration-findings.md).
+Older observations about working/running input do not establish socket compatibility.
+
 ## Required State and Always-Available Coordinated Sending
 
 Every server startup requires an explicit `--state-dir` pointing to private

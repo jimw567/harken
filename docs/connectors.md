@@ -10,6 +10,52 @@ producer. Any standalone script, CI job, or scheduled reporting tool can produce
 the documented contract; no particular dashboard, skill, or external package is
 required by Harken.
 
+## Optional Multi-Repository Snapshot v2
+
+A project may show multiple explicitly mapped repositories in one PR panel without
+mixing their identities. The existing v1 mapping and snapshot remain unchanged.
+Use this mutually exclusive receiver mapping (synthetic example):
+
+```json
+{"root":"/workspace/project","key":"project","repositories":["forge.example/team/fork","forge.example/community/project"]}
+```
+
+`repositories` contains 1-8 unique canonical lowercase identities, never author
+filters, credentials or collector commands. The producer writes the same private
+`<key>/prs.json` path with an exact v2 container:
+
+```json
+{"schema_version":2,"repositories":[
+  {"schema_version":1,"repository":"forge.example/team/fork","updated_at":"2026-12-23T10:00:00Z","stale":false,"truncated":false,"items":[]},
+  {"schema_version":1,"repository":"forge.example/community/project","updated_at":"2026-12-23T09:55:00Z","stale":false,"truncated":false,"items":[]}
+]}
+```
+
+Every configured repository appears exactly once, including explicit empty results.
+Missing, extra, duplicated or URL-mismatched sections fail closed; the aggregate
+100-row/512-KiB project limits still apply. Each section retains its actual source
+timestamp, stale/truncated flags, versions, ownership, head and status metadata.
+The producer owns team/author selection and collection; Harken never discovers
+upstream PRs, guesses team membership or imports another repository under a fork's
+identity. Author-filtered exports can include only data the external collector
+actually fetched; an absent upstream source is not a fresh empty list.
+
+The panel groups repository sections with explicit identity/freshness labels and
+preserves row order within each. Counts aggregate delivered rows. Updates and
+handled watermarks remain per repository/generation/PR number. Child snapshot IDs
+bind the exact landed export and repository, so two repositories' PR #42 cannot
+share action context or acknowledgment. The existing action payload/native bridge
+schemas are unchanged. Acknowledging one section does not clear another section's
+highlights, and stale/unavailable sibling state cannot overwrite a fresh section.
+Native full-URL review completion matches one exact section; a bare PR number
+present in several sections refuses controls until a full URL identifies it.
+Warm cache and display metadata still grant no authority. Existing v1 code-source
+exports do not authorize source viewing for a multi-repository mapping; these
+remain unavailable until an independently verified compatible producer exists.
+
+This is a capability addition only: changing live mappings, collecting/exporting
+real data, changing schedules and restarting remain explicit operations.
+
 ## Handoff Contract: PR Snapshot v1
 
 For each configured project key, the producer writes:
@@ -45,7 +91,8 @@ Example data (synthetic values):
       "state": "OPEN",
       "review": "pending 0/1",
       "review_tooltip": "0 approvals out of 1 tracked human reviewer. Pending: reviewer-one. This is not a required-approval quota or a count of comments resolved.",
-      "my_review": "REQUESTED",
+      "my_review": "RE-REVIEW R2",
+      "my_review_tooltip": "Round 2 requested; 1 completed review round. Direct review request pending. Last reviewed 2026-12-18 08:00 UTC. A pending request alone does not identify who requested it.",
       "ci": "running",
       "created": "12-01",
       "updated": "12-18",
@@ -89,9 +136,13 @@ Producer requirements:
   `pending 0/1` and `running`), not raw check/review objects. Harken displays
   them verbatim after bounded-text validation. `my_review` is the producer's
   ready-to-display personal review label; `created` and `updated` are display
-  labels, not dates for Harken to interpret or calculate. These three fields are
-  optional backward-compatible v1 additions and default to `-`; missing `p0`
-  defaults false. Do not freshen the source `updated_at` when formatting dates.
+  labels. Date-only/yearless labels such as `12-24` remain unchanged: Harken
+  cannot infer their missing year or timezone. Explicit full timestamp instants
+  instead display in the viewing device's local timezone, including hover text.
+  These three fields are optional backward-compatible v1 additions and default
+  to `-`; missing `p0` defaults false. Do not freshen the source `updated_at` when
+  formatting dates. Localization is presentation only: raw fields, source
+  timestamps, comparisons, versions, ordering and action evidence are unchanged.
 - `review_tooltip`: optional plain text, <=2000 characters, supplied by the producer
   from its verified review details. Use it to explain the review ratio and name
   approving, changes-requested, commented, pending, or re-requested reviewers;
@@ -100,8 +151,83 @@ Producer requirements:
   without parsing or recomputing verdicts.
   Missing, empty, or identical-to-cell text produces no Review tooltip. Old
   snapshots remain valid. Other cell labels and the source timestamp are unchanged.
+  Within bounded producer explanations, explicit ISO `Z`/numeric-offset instants
+  and `YYYY-MM-DD HH:MM[:SS] UTC`/`GMT` instants are localized on display only.
+  My Review and approval explanations use the same formatter for hover and
+  accessible expanded text. Ambiguous zone abbreviations, naive timestamps,
+  date-only labels and URL/identifier contents are not guessed or rewritten.
+  Raw conversation/code/commands remain verbatim; this is not a transcript rewrite.
+- `my_review_tooltip`: optional producer-owned plain-text explanation, <=2000
+  characters, for the compact `my_review` label. The producer may explain the
+  current review round versus completed rounds, direct/team request evidence,
+  own-thread counts, last verdict/time, and whether commits were observed since
+  that review. Include only verified collected facts; a pending request does not
+  establish who requested it, a reply does not prove a fix, and a round count is
+  not a number of unresolved comments. No review bodies, commands, credentials or
+  markup. For standard labels, including `-` and `?`, Harken presents a display
+  glossary and any supplied facts as **Status** bullets and a single **Next**
+  suggestion. `REPLIED` uses open threads; `WAITING` and `RESOLVED` use all
+  threads started by the reviewer. `Rn` is the requested round on `RE-REVIEW`,
+  otherwise the completed round count. The label alone does not verify the
+  current head, a fix, or ownership. Desktop hover and the full-width tap or
+  keyboard disclosure share the same text. Custom labels stay literal.
+  The original snapshot freshness applies; detail
+  cannot freshen evidence, change action eligibility, acknowledge work or trigger
+  collection. Last-good fallback retains the original explanation and timestamp.
+- `approval_presentation`: optional display-only verified assessment with exactly
+  `{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","review_decision":"APPROVED","state":"followups","summary":"Optional: simplify the input helper."}`.
+  `state` is `clean` (green approval, no follow-ups) or `followups` (yellow
+  approval, non-blocking follow-ups); nonempty literal `summary` is <=1000
+  characters. The producer must bind its explicit semantic assessment to the
+  original approval and current full lowercase head, on a complete, fresh,
+  non-draft OPEN PR. Absence is unknown, never clean. Do not derive it from
+  approval labels, prose searches, resolved threads, or lack of known comments.
+  The existing Review label is preserved beside the short assessment label;
+  hover and click/tap/keyboard disclosure show supplied reasons. Stale,
+  unavailable, truncated or head-mismatched evidence receives no approval color.
+  Awaiting re-review takes display precedence. Independent Review update marks
+  use a yellow left border so a clean green approval is not repainted yellow.
+  This object never changes attention, approval/merge gates, prompts or consent.
+  Producers without original structured evidence must omit it; adding receiver
+  support alone cannot classify existing approvals.
+- `approval_classification`: optional exact-key display report `{state, head_sha,
+  review_decision, summary, checked_at, review_ids, evidence_sha256}`. States are
+  `clean`, `followups`, or explicit `unknown`; decision is `APPROVED` or `UNKNOWN`.
+  Known classification needs nonempty unique positive review IDs and a SHA256
+  original-evidence digest. Plain APPROVED is not a clean/nonblocking assessment.
+  Unclassified approvals retain an explicit "Classification: unknown" label,
+  never follow-up yellow; an independent update remains a yellow left border. The report must
+  match the OPEN row head and expires 15 minutes after its explicit-zone
+  `checked_at`. Explicit unknown or expired classification suppresses legacy
+  approval color. Stored timestamps remain unchanged; displayed times are local.
+- `merge_readiness`: optional exact-key producer report `{state, head_sha, base_sha,
+  base_ref, checked_at, expires_at, reasons, policy_sha256, evidence_sha256,
+  executor, required_approvals, qualifying_approvals, conversation_required,
+  unresolved}`. States are `ELIGIBLE`, `BLOCKED`, `UNKNOWN`, `UNSUPPORTED`.
+  `executor` is separately `{state: SUPPORTED|UNSUPPORTED|UNKNOWN, reasons: [...]}`;
+  ordinary policy eligibility can be ELIGIBLE while submission is UNSUPPORTED.
+  Nullable facts remain unknown, not zero/optional. ELIGIBLE requires full head/
+  base identity, safe base ref, both SHA256 digests, known satisfied approval
+  quorum and conversation requirement/count. Reports have 1-30 literal reasons
+  (<=1000 characters each), counters 0-10000 or null, explicit-zone timestamps,
+  and a maximum 15-minute lifetime. Executor reasons are bounded the same way.
+  Stale/unavailable/truncated/head-mismatched/expired evidence is not displayed.
+  A compact status strip keeps merge eligibility and executor support separate,
+  alongside conflicts and conversation counts/policy when supplied. Tap/keyboard
+  disclosure shows supplied reasons only; it adds no footnotes, timestamp or
+  digest dumps. Expiry removes stale reasons and approval color. It performs no
+  forge queries, policy interpretation, automatic merge, permission change, or refresh request.
+  Only Merge requires this report for confirmation. ELIGIBLE must include
+  verified normal merge permission for the authenticated viewer on the target.
+  SUPPORTED indicates executor compatibility, not permission. Neither ownership
+  nor source-write access is sufficient. The CLI must still verify live
+  authority and all ordinary rules before execution.
+  A producer cadence longer than 15 minutes can leave reports absent
+  or expired between collections; receiving/exporting cached data cannot renew
+  their source timestamps.
 - `head_sha`: optional lowercase full 40- or 64-character hexadecimal source-head
-  identity. It is required with `review_followup`, not inferred from local files.
+  identity. It is required with `review_followup` and `approval_presentation`,
+  not inferred from local files.
 - `review_followup`: optional current-head workflow metadata, for example:
   `{"state":"AWAITING_REREVIEW","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requested_at":"2026-12-18T17:00:00Z","reviewers":["reviewer-one"]}`.
   This is separate from the last formal `review` verdict. Harken displays
@@ -391,13 +517,14 @@ the header button opens a dedicated full-screen project view, not Settings.
 Each PR card shows every delivered field immediately: PR key/priority, full
 wrapping title, author, base, state, review, personal review, CI, created, and
 updated. Applicable PR actions are direct touch-sized buttons, not an Actions
-menu. Own PRs show Show comments, Address comments, Commit & push, and optional
-Resolve conversations when resolution metadata is delivered; other
-PRs show Review, Re-review, Approve, and Post comments. Nothing is hidden behind Details. Metadata and snapshot freshness wrap
+menu. Own PRs show Show comments, Address comments, Commit & push, Request re-review,
+optional Resolve conversations when resolution metadata is delivered, and Merge last; other
+PRs show Review, Re-review, conditional Resolve conflicts, Post comments,
+Approve, then Merge. Nothing is hidden behind Details. Metadata and snapshot freshness wrap
 without clipping. The complete delivered list scrolls vertically through as many
-screens as needed, with no pagination or horizontal table scrolling. The Back
+screens as needed, with no pagination or horizontal table scrolling. The Close
 header stays outside the scrolling list. All fields use the same landed snapshot;
-no mobile producer format is required. Back returns to the conversation with
+no mobile producer format is required. Close returns to the conversation with
 drafts/attachments untouched. Fine-pointer windows from 651-900px use a separate
 project dialog with the table. No composer
 control is added. Changing desktop dock mode closes the view. Closing the panel,
@@ -408,7 +535,15 @@ poll or when a newer producer version is announced. Refresh is event-driven:
 opening the view, switching to a different thread while the desktop dock is open
 (including another thread in the same project), or explicit Refresh reads the
 landed snapshot. Reselecting the current thread does not reload the table. A
-closed connector stays closed and does not fetch on thread switches. On phones,
+closed connector stays closed and does not fetch on thread switches. One guarded
+UI-wide browser preference remembers explicit open/close, not per thread/project.
+Desktop reload/reconnect restores an open dock only after a fresh compatible
+connection and selected authorized thread, then reads the current mapped snapshot.
+No PR rows, permission, action context or readiness are persisted. Transient closure
+for disconnect, unavailable capability, identity changes or code viewing retains
+this preference; explicit Close, backdrop/Escape and accepted iPhone action
+return clear it. Storage failures leave ordinary in-page open/close usable. Phone
+reloads do not automatically open a full-screen dialog. On phones,
 switching threads closes the connector dialog; reopening reads the destination's
 snapshot. Ordinary thread polls may update the header highlight, but never reload the
 open table just because the producer version changed.
@@ -442,11 +577,16 @@ collector. PR links open in the normal external browser.
 
 ### Optional Code Exports
 
-The same explicit project mapping can carry a separate owner-private `code.json`
-manifest. Harken presents bounded, content-pinned source supplied by a producer;
+An existing single-repository project mapping can carry a separate owner-private
+`code.json` manifest. The current source-export contract remains single-repository;
+a v2 multi-repository PR mapping does not expand its authority or accept a guessed
+source repository. Harken presents bounded, content-pinned source supplied by a producer;
 it never opens the displayed repository path or queries the forge. Optional PR
 file controls require matching PR number/head, and conversation references match
-an exact final message ID/text hash. Snippet Expand needs no producer. See
+an exact final message ID/text hash. Snippet Expand needs no producer. The
+separate Files browser reads bounded working-tree content from the selected live
+project, not these exported repository paths; it never supplies commit/head or
+review evidence and cannot replace a missing exported source ID. See
 [Code and File Viewer](code-viewer.md) for the complete schema, safety limits,
 and standalone explicit producer example. No export or collection is automatic.
 
@@ -505,17 +645,24 @@ seven-field action receipt and posts only to `/api/project-prs/action`.
 
 ### Review Completion in the Conversation
 
-A fixed Harken Review/Re-review prompt puts all findings, issue details,
-validation evidence, coverage and limitations first. Its last two human-readable
-items are the full fetched PR title in a completion summary and one exact short
-verdict: no issues/OK to approve, non-blocking issues/OK to approve, or blocking
-issues/Needs updates. The summary links only the PR number to the verified
-canonical PR URL, for example `Review completed for [PR #42](https://forge.example/team/project/pull/42): Improve startup`.
-Concrete author requests and non-blocking limitations stay above this pair;
-no extra details follow the verdict.
-Validation assessment is part of review, not a new action. Actual tool/budget
-failures remain honestly incomplete; missing essential validation assessed as
-blocking becomes a specific author request, not a generic partial-review note.
+New short grouped Review/Re-review requests delegate the detailed workflow to
+the PR skill. All findings, author requests, validation, coverage and caveats go
+first. The final two human-readable lines are exactly:
+
+> Status: Re-review completed for [PR #42](https://forge.example/team/project/pull/42): Improve startup
+> Next: Address blocking issues and request re-review.
+
+The Status links only the verified PR number and preserves the full fetched title.
+No repeated findings, coverage qualifiers, action syntax or other explanation is
+appended to those final lines. Other review next steps are `Next: Approve.` and
+`Next: Approve or request another round.` A verified current-head blocker is decisive for `changes` even
+with disclosed residual unchecked scope; coverage stays honestly PARTIAL above.
+Approval/non-blocking recommendations require the applicable matrix/evidence
+assessment to be complete. No extra review budget or automatic second pass is
+implied. Without a decisive result, use a blocked Status and `Next: Review could
+not finish. Resolve the execution blocker.` as an execution failure, not an author
+finding or fourth review recommendation. Essential validation assessed as blocking
+is a concrete author request, not a generic execution failure.
 
 A cooperating CLI can append one final fenced `harken-pr-review` JSON block:
 
@@ -527,8 +674,10 @@ The six keys are exact. `kind` is `review`/`rereview`; `outcome` is
 `approve`/`nonblocking`/`changes`/`incomplete`; the reviewed SHA is full lowercase
 40 or 64 hex. This is untrusted presentation metadata, not review proof or
 permission. Harken recognizes it only as the final top-level code block of the
-latest assistant response following its exact fixed review prompt, with a
-matching final completion/partial summary and exact outcome sentence. A summary
+latest assistant response following its exact fixed review prompt or eligible
+native command, with a matching final labeled Status/Next pair. Saved Status/Verdict
+pairs and exact previous short prompts remain supported; mixed/duplicate Next and
+Verdict lines are rejected. A summary
 link must match the metadata's verified canonical URL exactly. For saved reviews,
 Harken also recognizes its previous exact fixed prompt and opening summary pair;
 it moves that pair below the preserved details and hyperlinks the PR number for
@@ -537,10 +686,27 @@ are not reclassified. Contradictory/duplicate summaries, ordinary prose, example
 mismatched PRs, and wrong summary links do not create controls. The recognized
 footer is hidden from presentation; original transcript/history is unchanged.
 
+Exact native composer `/pr review <full HTTPS PR URL|number>` and `/pr rereview
+<target>` are supported; rereview also accepts `--since <full lowercase SHA40/64>`
+before or after its single target. No posting/resolution flags, other verbs,
+extra arguments, shell syntax, quoted examples or partial command matches are
+eligible. Complete native user-record command envelopes are normalized as
+commands; assistant-authored envelopes remain prose and cannot establish request
+provenance. The nearest saved user/command record binds the result; later prompts/commands retire
+it, and command echo deduplication does not remove the binding. Bare PR numbers
+must resolve to one exact PR in the current project's mapped repository. Native
+results require mapped matching head metadata; missing/ambiguous mapping refuses
+actions. No historical footer is fabricated or inferred from a verdict alone.
+
 Harken reads the mapped connector snapshot once for that response/navigation,
-not on every poll and never from the forge. Below the verdict it reuses only
-**Approve** and **Post comments**. Approval is disabled for `changes`; both are
-disabled for genuinely `incomplete` review. Fresh complete mapped OPEN PR data,
+not on every poll and never from the forge. Beneath new labeled verdicts it reuses
+read-only **Re-review**, **Post comments**, then **Approve**, in that order. Historical completions
+keep their prior two buttons. Approval is disabled for `changes`; verified findings
+may be posted after separate confirmation despite residual overall coverage.
+Posting still revalidates each finding and the complete current discussion, rejects
+duplicates, and never publishes unchecked speculation. Native execution failure
+shows a failure note without external-action buttons; historical `incomplete`
+results keep disabled actions. Fresh complete mapped OPEN PR data,
 verified non-author ownership, matching URL/number/repository, and fresh session
 verification are required. If a delivered head is present it must match the
 reviewed SHA; missing head metadata never substitutes for live CLI verification.
@@ -548,24 +714,26 @@ Unmapped data shows an unavailable explanation. Thread/endpoint changes and late
 reads fail closed. Warm history cannot enable actions. Existing panel buttons
 remain independent and unchanged.
 
-Both actions retain the existing external-write confirmation, draft preservation,
+Approve and Post comments retain the existing external-write confirmation, draft preservation,
 fixed prompt submission, optional exact-receipt action acknowledgment, and no
 retry behavior. The conversation prompt additionally pins the selected reviewed
 SHA and requires the CLI to verify the actual review and unchanged live head
 before any external write. A footer cannot supply commands, recipients, or action
 templates. A confirmation requests the action; it never proves review/approval
-or posting succeeded. New UI code needs reload (and native assets a rebuild),
-not a backend restart. Existing saved reviews are not retroactively reclassified.
+or posting succeeded. New UI code needs reload (and native assets a rebuild).
+The backend command-provenance and native-exchange retention updates require a
+server restart. Existing saved reviews are not retroactively reclassified.
 
 ### Own-PR Comment Completion
 
-After the fixed **Show comments** request, a cooperating CLI starts its final
-response with `Show comments completed for PR #42: Full fetched title` and either
-`Reviewer comments are ready to address.` or
-`No actionable reviewer comments found.`. It summarizes the complete discussion,
-links and reviewer requests without claiming the code was reviewed or feedback
-fixed. Incomplete discussion uses `Show comments blocked for PR #42: Full fetched title`
-and `Discussion incomplete. No edit recommendation.` instead of a success claim.
+After the fixed **Show comments** request, a cooperating CLI puts discussion
+links, reviewer requests and limitations first, then ends with
+`Status: Show comments completed for [PR #42](https://forge.example/team/project/pull/42): Full fetched title`
+and either `Next: Address reviewer comments.` or
+`Next: No comment follow-up needed.`. This does not claim code was
+reviewed or feedback fixed. Incomplete discussion uses blocked Status and
+`Next: Complete discussion collection before editing.`. Exact historical
+opening summaries remain recognized for saved conversations.
 
 The final fenced `harken-pr-comments` metadata uses exactly:
 
@@ -574,7 +742,7 @@ The final fenced `harken-pr-comments` metadata uses exactly:
 ```
 
 `head_sha` is the collected head, not a reviewed-code assertion. Outcomes are
-`comments`, `none`, or `incomplete`, consistent with the opening prose. The same
+`comments`, `none`, or `incomplete`, consistent with the final labeled pair (or an exact historical opening pair). The same
 strict exact-request/final-block/schema/head/session checks apply. Harken reads
 one mapped snapshot, requires verified own-PR ownership, and renders only the
 existing **Address comments** button. It is enabled for `comments`, disabled for
@@ -608,14 +776,15 @@ stay unchanged; receipt acknowledgment means forwarded, not fixed.
 
 ### Local Fixes Ready for Publication
 
-After **Address comments**, the final response names the full PR title/number:
-`Address comments completed for PR #42: Full fetched title`, followed by
-`Local fixes are ready to commit and push.` only for verified PR-scoped local
-fixes with passing relevant tests and no remaining publication blocker. It lists
-per-comment outcomes, changed paths and actual tests. No changes needed uses
-`No local fixes to commit or push.`; failed/partial/unchecked work uses a blocked
-headline and `Local fixes are not ready to publish.`. Neither success prose nor
-metadata means anything was already committed or pushed.
+After **Address comments**, per-comment outcomes, changed paths, actual tests and
+limitations precede the final two lines:
+`Status: Address comments completed for [PR #42](https://forge.example/team/project/pull/42): Full fetched title`
+and `Next: Commit and push prepared fixes.` only for verified
+PR-scoped fixes with passing relevant tests and no publication blocker. No changes
+needed uses `Next: No publication needed.`; failed/partial/unchecked
+work uses blocked Status and `Next: Resolve preparation blockers before publishing.`.
+Historical opening pairs remain recognized. No prose or footer claims anything
+was already committed or pushed.
 
 One final fenced `harken-pr-fixes` block has exactly these six keys:
 
@@ -674,6 +843,149 @@ requests do not gain follow-up consent. No force push, unrelated comments, appro
 merge, resolution or uncertain retry is added; normal tool permissions still apply.
 The UI cannot itself certify tests, repository state or reviewer identity.
 
+### Recently Merged Tracked PRs
+
+Each v1 repository section may include `recently_merged`, a separate passive list
+for the last 72 hours. Missing means no delivered history (legacy compatible).
+Each entry has exactly these seven fields:
+
+```json
+{"number":41,"url":"https://forge.example/team/project/pull/41","title":"Previously tracked work","author":"contributor","base":"main","merged_at":"2026-12-22T12:00:00Z","tracked_at":"2026-12-21T12:00:00Z"}
+```
+
+The external producer must establish that this exact repository/PR was previously
+included as OPEN in a successful fresh complete export for this exact project
+key. A new producer ledger cannot safely reconstruct successful delivery from
+unreceipted legacy snapshots; initial activation may therefore have no history
+until later OPEN deliveries establish that provenance. Repository membership, an author/team match or broad monitoring alone is
+not evidence it was tracked in this project's panel. Keep durable producer-side
+membership across disappearance; no repository-wide merged discovery is implied.
+`tracked_at` is the actual proven prior delivery observation, not an invented
+backdated timestamp. `merged_at` is an explicitly collected timezone-qualified
+merge instant, never inferred from a display date or first disappearance.
+
+Require `tracked_at <= merged_at <= updated_at`, with the merge no older than
+72 hours at source collection. Harken independently expires entries older than
+72 hours at read time, including stale/unavailable cached fallback. Exact
+repository URL/number, unique identity and bounded plain text are validated;
+an identity cannot occur in both active and merged lists of the same section.
+The shared 100-row/512-KiB project budget includes active plus merged entries
+across all sections; producers prioritize active rows, then newest merges.
+
+The panel shows **Recently merged PRs (last 3 days)** under its corresponding
+repository, newest merge first, with PR link, title, author, base and merge time.
+Merged entries have no PR action controls, attention highlights, change-version
+markers or acknowledgment targets. Open counts and sidebar/header attention
+continue to use only active `items`; history visibility never grants permission
+or revives review actions. Harken does not query a forge or keep a second status
+history. Missing producer history cannot be reconstructed from arbitrary titles.
+This source change alone does not deploy, re-export live data or restart Harken.
+
+### Saved Review Result Controls
+
+Recognized review/re-review results keep their existing controls on the original
+saved result message through unrelated later conversation. Each canonical PR has
+at most one active assessment: a newer same-PR workflow initiation or assessment
+supersedes older controls, including incomplete results. Explicit posting,
+approval or publication attempts retire the older action context conservatively;
+forwarding is not proof of actual posting/approval and is never replayed. The CLI
+still revalidates actual unposted findings and current-head coverage before any
+separately confirmed write. A displayed changes verdict does not prove findings
+remain unposted. Different PR results remain separately bound while sharing one
+mapped snapshot read, not per-result background polling.
+
+Action eligibility retains exact originating-request, canonical repository/URL,
+number, full assessed/current head, ownership, current session/navigation and fresh
+complete snapshot checks. An older button is not fresh authorization. A newer
+same-PR incomplete result must not revive an older approval recommendation.
+Local fixes/conflict preparation retain their separate publication contracts.
+
+Metadata hiding is display-only and independent of whether an older result can
+currently offer controls. A structurally valid exact six-field review footer
+with a consistent final labeled summary can be hidden even if an intervening
+unrelated user turn prevents trustworthy request association. Do not add a
+visible origin warning. Any retained unverified controls stay disabled, with
+the diagnostic available to assistive technology and in button titles.
+Never search backward across
+unrelated input and guess which request authorized an interleaved legacy result.
+Such older interleaved results remain non-actionable without verified originating
+provenance. Malformed/contradictory examples do not create controls. Raw transcript
+and readback text are not rewritten, and footer data never grants consent.
+
+### Final Summary Presentation
+
+On narrow screens, recognized re-review Prior Comments tables stack each
+feedback link, status and evidence within its row. Keep the optional number,
+all links and the table headings. Desktop and unrelated tables retain their
+normal layout. This changes neither the saved message nor action eligibility.
+
+New PR skill replies use `**Status:** <existing action-specific text>`, one blank
+line, then `**Next:** <existing exact next step>`. Separate Markdown paragraphs
+keep the labels bold and Next visibly below Status; a single soft newline is not
+sufficient. Details/receipts/limitations stay above, and only the action's eligible
+hidden completion footer may follow. The generic PR status command's verbatim
+output exception remains unchanged.
+
+Completion recognition accepts those exact bold labels as well as historical
+plain Status/Next and Status/Verdict forms, without changing identity/head,
+request/metadata or outcome gates. Duplicate or contradictory bold/plain endings
+fail closed. Accepted Status/Next completion display is normalized to bold separate
+paragraphs even for older soft-newline output; raw history is never rewritten.
+Terminal write results have no review/preparation footer or inferred new controls.
+
+### Confirmed PR Merge
+
+Every active PR row offers **Merge** last, independent of `viewer_is_author`.
+It requires an OPEN non-draft row, a fresh complete repository snapshot,
+a canonical URL and a current `merge_readiness` report for the exact source
+head with `state: ELIGIBLE` and `executor.state: SUPPORTED`. Missing or expired
+reports, conflicts and mismatched target evidence disable it. Neither cached
+approval/CI labels nor source-write access establish normal merge permission.
+Expiry withdraws pending confirmation. The server rechecks current readiness
+for snapshot-tagged submissions. Other actions retain their ownership rules.
+
+A separate confirmation names the canonical PR URL, full selected source head,
+and target branch from the report, not the abbreviated base display label. Cancel sends nothing. The context and exact
+pinned prompt are rechecked after confirmation. It forwards only this fixed
+request plus `Selected source head: <SHA>. Stop if the live head changed.`:
+
+> Use the PR skill to merge PR <URL>.
+> - Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.
+> - Limits: Pin the selected head; stop if it moved. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.
+> - Result: Actual merge outcome, then Status and Next lines.
+
+The PR skill must use its dedicated guarded merge workflow with fresh identity,
+source/target, permission, required-review/check and policy verification plus an
+exact-head conditional merge. Unknown/unmet gates or unsupported policy stop;
+there is no admin/protection bypass, auto-merge/queue, explicit branch deletion,
+settings change, source push, notification or uncertain retry. New confirmations
+permit the forge's existing repository-configured source-branch auto-deletion
+as a normal merge side effect; they never request a separate delete operation or
+change that setting. Older saved requests explicitly prohibiting branch deletion
+retain that limit and require the skill's preserve-source-branch mode on both
+preparation and submission. They are not retroactively upgraded or replayed.
+Historical `merge my PR` requests remain author-only. Repository-specific
+restrictions remain. Harken performs no forge operation itself. Its existing five-field action receipt
+accepts `merge`, not extra execution fields; acknowledgment only means prompt
+forwarded, never PR merged. Actual terminal merge outcomes use Status/Next, not a
+review/preparation footer or new follow-up controls. Matching UI/server/native
+versions are needed for this new action identifier.
+
+### Retained Result Action States
+
+Conversation result rows retain explained controls while their actual result is
+within the bounded history view. Unrelated chat or loop updates do not steal the
+row. A newer same-PR workflow supersedes old executable actions but leaves disabled
+history; **Show newer result** navigates to a newer retained assessment. Missing
+origin proof disables mutations without a banner; the reason remains available
+in button titles and to assistive technology. Changed head/ownership, stale or
+unavailable snapshots and merged or closed PRs still show a visible reason.
+If the mapped snapshot read fails or returns unavailable, subsequent verified
+conversation refreshes retry the read up to three times (after 3, 6 and 12
+seconds). These reads never send or acknowledge a PR action. Unrequested
+examples and malformed footers do not gain active controls. Retention still applies; no summary can recreate a missing
+original result or authorize a historical operation.
+
 ### One-Click CLI Actions
 
 Each PR has its own full-width action row below the data, on desktop and phone.
@@ -681,9 +993,9 @@ Actions use the producer's explicit ownership hint:
 
 | Snapshot ownership | Available actions |
 | --- | --- |
-| Your PR (`viewer_is_author: true`) | Show comments, Address comments, Commit & push; optional Resolve conversations and Resolve conflicts |
-| Another user's PR (`viewer_is_author: false`) | Review, Re-review, Approve, Post comments; optional Resolve conflicts with verified source-write access |
-| Unknown (field omitted) | Standard ownership actions disabled; Resolve conflicts may still use independently verified source-write access |
+| Your PR (`viewer_is_author: true`) | Optional Resolve conflicts, Show comments, Address comments, Commit & push, Request re-review, optional Resolve conversations, then Merge last |
+| Another user's PR (`viewer_is_author: false`) | Review, Re-review, optional Resolve conflicts with verified source-write access, Post comments, Approve, then Merge |
+| Unknown (field omitted) | Standard ownership actions disabled; Resolve conflicts uses separate source-write evidence; Merge requires independent readiness and authority |
 
 Inapplicable ownership actions are omitted for known ownership, and the dispatch
 guard also rejects them rather than relying on visibility alone. Live CLI
@@ -694,7 +1006,7 @@ labels. Existing guards determine whether those buttons are enabled. Tooltips
 and accessibility labels also explain author notifications for Approve/Post comments.
 Actions send one fixed natural-language prompt through the **same submission path
 as the composer**, without requiring Enter. Approve, Post comments, and
-Commit & push (and Resolve conversations when available) first show an explicit confirmation naming the validated PR URL
+Commit & push, Request re-review (and Resolve conversations when available) first show an explicit confirmation naming the validated PR URL
 and the requested external writes; Cancel sends nothing. Commit & push explains
 that local fixes will be published to the PR source branch and, only after a
 confirmed successful push, re-review requested and applicable verified reviewers
@@ -711,17 +1023,15 @@ author and messaging service, never PR-supplied destinations.
 Approve and Post comments send short goals and scoped permissions. Their detailed
 review, posting, deduplication and notification checks live in the PR skill:
 
-> Use the PR skill to approve <PR URL>. Complete any missing current-head review
-> and verify my feedback. Independently verified non-blocking P3 issues may remain
-> unresolved; blocking or unreviewed work may not. After confirmed approval,
-> message the verified author. You have permission for these actions without
-> asking again. Report approval, accepted limitations, and notification results.
+> Use the PR skill to approve <PR URL>.
+> - Work: Complete any missing current-head review and verify my feedback. Approve only with complete coverage. After confirmed approval, send one short linked note to the verified author through this skill only. Both actions authorized. No separate send or uncertain retry.
+> - Limits: I explicitly permit only independently verified non-blocking P3 issues to remain unresolved; blocking or unreviewed work may not. Pin the reviewed SHA; stop if the live head moved.
+> - Result: Actual approval, accepted limitations and notification outcomes, then Status and Next lines.
 
-> Use the PR skill to post this conversation's verified, unposted review findings
-> for <PR URL> inline, or in the review summary where no honest inline location
-> exists. After confirmed posting, message the verified author. You have permission
-> for these actions without asking again. No new review or code changes. Report
-> posting and notification results.
+> Use the PR skill to post comments for <PR URL>.
+> - Work: Revalidate/deduplicate this conversation's verified, unposted review findings. Post inline, or in the review summary where no honest inline location exists. After confirmed posting, message the verified author. These actions are authorized without asking again.
+> - Limits: No new review, code changes or unrelated actions.
+> - Result: Actual posting/notification outcomes, then Status and Next lines.
 
 Conversation buttons append only `The selected review context is commit <SHA>.
 Verify that review and stop if the live head changed.` The confirmation,
@@ -753,11 +1063,14 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
   their references, remaining limitations, and acceptance reasons. Immediately
   before approval, refresh the live head, stop if it moved, and explicitly submit
   against the reviewed commit SHA. Any item outside this exception means report
-  blockers without approving or messaging. Only after confirmed approval may the CLI's
-  available messaging skill verify the live PR author and their messaging
-  identity, then send one short linked approval notification. Never guess a
-  recipient; if verification fails, report approval succeeded but notification
-  unsent. No merging or automatic retries of uncertain approval/message delivery.
+  blockers without approving or messaging. The confirmation includes one short
+  note with a PR link, not a test-report waiver. The same PR skill used by native
+  Approve owns the only send through its configured messaging skill. Harken
+  never sends a second message. Older requests retain their original permissions.
+  Only after confirmed approval (and exact waiver text for a separately authorized
+  native waiver), verify the live author and messaging account before sending.
+  Report approval and notification separately. An unverified recipient means
+  no send. No merging or automatic retries of uncertain approval/message delivery.
 - **Post comments** authorizes the CLI to publish the latest unposted review findings for
   that exact PR from its current conversation, not to invent findings or run a
   new review. This action is only for another user's PR, not replying to feedback
@@ -776,7 +1089,17 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
   or automatic retry of uncertain publication/message delivery is permitted.
   The click requests these external writes; ordinary skill/tool permissions
   still apply. Findings and verified recipient mapping live in the CLI/skills,
-  not Harken or producer-provided row fields.
+  not Harken or producer-provided row fields. The prompt groups Work, Limits and
+  Result rather than duplicating the skill. Receipts, links and caveats go above
+  a final linked Status plus Next pair. Status distinguishes confirmed inline
+  posting from summary-only posting and separately reports actual author-message
+  delivery. Partial success never becomes an all-done claim; uncertain delivery
+  uses `Next: Verify delivery before retrying.`, confirmed posting with an unsent
+  message uses `Next: Verify the author and send the remaining notification.`,
+  no-op uses `Next: No new comments to post.`. Only confirmed required posting and
+  notification may say to wait for the verified developer. These are outcome
+  descriptions, never automatic actions. Terminal writes emit no review/fix footer
+  and cannot create another action button from prose.
 
 - **Show comments** asks for a read-only summary of other reviewers' feedback on
   the user's own PR, not a new code review. The CLI verifies live ownership and
@@ -822,8 +1145,37 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
   per-reviewer checks above. Old requests gain no added consent. No-op or
   failed/uncertain pushes cause no follow-ups. Report push/request/message results
   separately; failed or uncertain operations have no automatic retry or rebase/
-  merge repair. A green sent marker is not proof of completion. Ordinary skill,
+  merge repair. A gray sent marker is not proof of completion. Ordinary skill,
   repository, and tool permissions still apply. Address comments remains local-only.
+
+- **Request re-review** is a separate own-PR action for fixes already published;
+  it does not run the reviewer's **Re-review** assessment or publish another
+  commit. It follows Commit & push and precedes conversation cleanup/Merge. A
+  fresh complete OPEN non-draft snapshot, verified ownership and full selected
+  head are required. Confirmation names the PR/head and authorizes review
+  requests plus optional short DMs through an available configured messaging
+  skill. The CLI's `request-rereview` workflow verifies live author, permissions,
+  exact head, complete review history and current requests. It selects human
+  reviewers whose effective review still requests changes, excluding superseded
+  approvals, bots/self/unknown accounts, already-pending requests and reviewers
+  already finished at this head. No participant names or destinations are taken
+  from PR prose. It never claims the requested fixes are correct merely because
+  another review is requested. Head movement stops the action.
+  Forge requests are the primary operation. No particular messaging provider or
+  messaging skill is required: unavailable support or unverified recipients are
+  reported as notification skipped, without undoing confirmed review requests.
+  Optional messaging follows only confirmed or verified pending requests and
+  respects prior matching receipts; uncertain delivery is never replayed. There
+  is no auto-install, guessed recipient, group broadcast or fallback channel.
+  Results distinguish per-reviewer requested/pending/skipped/failed/uncertain
+  states from notification outcomes. No code edits, commit/push, comments,
+  review dismissal, thread resolution, approval or merge is authorized. The
+  panel only forwards the fixed prompt through the normal guarded submission
+  path; accepted/observed is not proof the forge operation succeeded. A supporting
+  CLI implementation may require secure durable state for uncertain-delivery
+  protection; preparation must refuse an unsafe or missing ledger rather than
+  send without that guard. Harken does not configure that directory or repair
+  permissions.
 
 - **Resolve conflicts** appears only with current-head `merge_status.state=CONFLICTING`.
   It is enabled only for a fresh complete snapshot and `can_update: true`, for
@@ -835,27 +1187,57 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
 
   The fixed short request is:
 
-  > Resolve merge conflicts for <PR URL> against its current base using the PR
-  > skill. Preserve intended changes and unrelated work, and run relevant tests.
-  > Creating an isolated local worktree if needed is authorized. No commits,
-  > pushes, or external changes. Use the Harken completion contract.
+  > Resolve merge conflicts for <PR URL> using the PR skill.
+  > - Prepare: Verify PR/source access, fetch verified refs, create isolated scratch
+  >   worktrees as needed, resolve/stage conflicts, and test. Select an already-authorized,
+  >   compatible, available runner and stage/test the exact candidate there when needed.
+  >   These steps are authorized without asking again.
+  > - Target: Use the directly fetched live target tip; keep the source head pinned.
+  >   Retry target-only movement up to twice in fresh worktrees, preserving prior work.
+  > - Limits: Preserve unrelated work and normal security checks. No commit, push,
+  >   PR merge, or forge write.
+  > - Result: Use the Harken completion contract and report the actual base SHA used.
 
-  Append the selected head SHA, JSON-quoted safe base ref and base SHA with a
-  stop-if-either-changed condition. The skill prepares a non-committing local
-  merge, verifies intended behavior and tests, retains its checkout/worktree,
-  and reports ambiguity rather than blindly choosing ours/theirs. Do not call
-  an existing auto-pushing resolve/rebase verb. This action never publishes.
+  One preparation confirmation authorizes these action-scoped steps, including
+  routine use of an already-permitted runner, not a remote forge mutation;
+  it does not disable tool, repository or security checks. The skill/runner workflow
+  owns bounded runner discovery, compatible hardware/toolchain selection, normal
+  access and reservation/busy checks, isolated scratch staging, and validation
+  receipts for the exact candidate tree, source/actual fetched target SHAs, runtime
+  configuration, dependencies, command, runner and result. Preserve unrelated work
+  on both hosts; no provisioning, permission/config changes or resource takeover.
+  Check staged/tested content before and after execution. A target refresh needs
+  new exact-candidate test evidence, not a prior attempt's passing result. The skill
+  decides and reports required tests; no permitted compatible available runner
+  for one is a specific incomplete blocker, never a waiver. Saved local-only
+  requests remain recognized but gain no runner authorization. Append only the selected
+  source head SHA and JSON-quoted safe target ref, stopping on source movement or
+  PR retargeting. The UI's `base_sha` and possibly stale PR base metadata are not
+  merge inputs. The skill verifies the target repository/ref and directly fetches
+  that remote branch's current tip, pinning its SHA for the non-committing merge
+  and relevant tests. It rechecks source access/identity and both remote refs
+  before reporting ready. A target-only move permits at most two refreshes (three
+  attempts total), each in a fresh isolated scratch worktree at the same source
+  head with all earlier work preserved and resolution/tests redone. Source moves,
+  retargets, permission failures, persistent target churn, ambiguous resolutions
+  and failed tests stop preparation. Never blindly choose ours/theirs or call an
+  existing auto-pushing resolve/rebase verb. This action never publishes.
 
-  A completed preparation begins `Resolve conflicts completed for PR #<number>:
-  <full fetched title>` and `Local conflict resolution is ready to commit and push.`
-  A no-op uses `No local conflict resolution to publish.`; blocked work uses
-  `Resolve conflicts blocked for PR #<number>: <full fetched title>` and
-  `Local conflict resolution is not ready to publish.` Append one final closed
+  A completed preparation puts all details first, then ends with
+  `Status: Resolve conflicts completed for [PR #<number>](<verified PR URL>): <full fetched title>`
+  and `Next: Commit and push prepared conflict resolution.` A no-op
+  uses `Next: No publication needed.`; blocked work uses
+  blocked Status and `Next: Resolve preparation blockers before publishing.`
+  Historical exact opening pairs remain recognized. Append one final closed
   `harken-pr-conflicts` block with exactly `schema_version: 1`, `url`, `number`,
   `head_sha`, `base_sha`, `base_ref`, `outcome` (ready/none/incomplete), and
   `kind: resolve-conflicts`. Exact initiating request, schema, title/outcome,
-  source head, base SHA/ref and mapped source-write permission must match.
-  This metadata is an untrusted hint, not test proof or publication permission.
+  source head, target ref and mapped source-write permission must match. `base_sha`
+  is the final directly fetched and tested target SHA, which may differ from the
+  PR snapshot. The source request and exact footer remain bound; arbitrary suffixes
+  are rejected. Historical requests retain their original strict base-SHA pin and
+  do not gain retry permissions. This metadata is an untrusted hint, not test proof
+  or publication permission.
 
   Only the EXISTING Commit & push button follows a ready preparation. Retain it
   through ordinary follow-up chat with the same retirement rules as addressed
@@ -865,7 +1247,12 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
   both commits, pending-merge parents, exact candidate/tests, secrets and source
   destination; stop on changes. No force push, PR merge, review requests,
   messages or other external actions. Standard own-PR publication stays unchanged.
-  A base move disables prepared publication even if the source head is unchanged.
+  Publication pins the actual prepared base SHA and must directly fetch/recheck
+  the live target tip before commit and push. A changed target stops publication
+  and requires fresh local preparation, never a silent re-resolution under push
+  consent. For new live-target requests the UI checks the target ref, source head
+  and source-write metadata, but does not equate a lagging snapshot `base_sha` with
+  the live tip. Old base-pinned preparations keep their stricter snapshot check.
   The conflict label stays until a later producer snapshot reports it cleared.
 
 - **Resolve conversations** is for the author's own approved OPEN non-draft PR, after
@@ -913,8 +1300,10 @@ skill must exist in the selected CLI environment; this is not a dependency of
 Harken's receiver. The CLI's tools, skill rules, and permissions own execution.
 No claim is made that transport acknowledgment proves an action succeeded.
 
-A button turns green after its own action prompt has a confirmed forwarding
-response (`accepted`/`observed`). Its tooltip shows the send time and explicitly
+A button gains a muted gray completed-forwarding style after its own action
+prompt has a confirmed forwarding response (`accepted`/`observed`). Gray never
+disables an otherwise eligible action; disabled controls retain their independent
+eligibility checks and reduced-opacity styling. Its tooltip shows the send time and explicitly
 says completion is not confirmed; labels and authoritative review/CI values do
 not change. Rejected, failed, uncertain, or stale-response sends create no mark.
 These per-PR/action marks are a per-browser convenience saved in guarded

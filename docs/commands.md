@@ -14,7 +14,7 @@ Initial allowlist: exactly `/cost` and `/context`, with no arguments, leading/tr
 
 Exactly `/clear` (no whitespace or arguments) clears Claude context directly, without a separate confirmation or `confirmed_clear` field. It does not delete transcripts or Harken history. A successful Herdr acknowledgment is reported as `context-clear-requested`, not proof of completion, and does not wait for a transcript receipt. Uncertain dispatch is never replayed.
 
-After an acknowledged Harken `/clear`, Harken follows one session-ID change within 120 seconds only when the same server, pane, terminal, and unique Claude process (PID and Linux process start time) still match. The original Harken thread ID and saved number/order stay unchanged; no manual rebind is needed. Bindings persist across Harken server restarts. A same-process session-ID transition is reported as `context-changed`: `Conversation changed after clear request. Harken history retained; reset completion not independently verified.` A new ID alone is not proof of reset because resuming an existing conversation can also change it. No lifecycle hook is installed in this beta, so no green reset-completion claim is made. The latest clear status is returned separately from ordinary submission status, survives server restarts, and cannot be hidden by a subsequent prompt. Older `context-cleared` journal rows are conservatively migrated to `context-changed`. `/clear` never deletes saved memory files or transcripts. If no transition is observed, the event remains requested/unconfirmed. Unrelated process replacements, ambiguous identities, expired transitions, or unavailable process evidence are not adopted. This continuation applies to clears sent through Harken, not arbitrary external context changes.
+After an acknowledged Harken `/clear`, Harken follows one session-ID change within 120 seconds only when the same server, pane, terminal, and unique Claude process (PID and Linux process start time) still match. The original Harken thread ID and saved number/order stay unchanged; no manual rebind is needed. Bindings persist across Harken server restarts. A same-process session-ID transition is reported as `context-changed`: `Conversation changed after clear request. Harken history retained; reset completion not independently verified.` A new ID alone is not proof of reset because resuming an existing conversation can also change it. No lifecycle hook is installed in this beta, so no green reset-completion claim is made. The latest clear status remains in the private journal separately from ordinary submission status and survives server restarts. Its UI acknowledgment is timestamped at the original clear request, not pinned as a current banner. Once a later ordinary prompt starts the new conversation, an already-viewed acknowledgment stays in its historical position without warning styling or a live-status announcement. Reloading directly into the new conversation does not import the old journal status as a new banner. Journal identity/receipt checks remain unchanged. Older `context-cleared` journal rows are conservatively migrated to `context-changed`. `/clear` never deletes saved memory files or transcripts. If no transition is observed, the event remains requested/unconfirmed. Unrelated process replacements, ambiguous identities, expired transitions, or unavailable process evidence are not adopted. This continuation applies to clears sent through Harken, not arbitrary external context changes.
 
 The browser retains the latest 20 ordinary prompt/response exchanges regardless of age, plus older exchanges with activity within the last 24 hours, including already-viewed history when a new transcript is initially empty. A prompt's multiple assistant updates stay together. This replaces the fixed 200-message cap. Reloading the page starts a new view of the active transcript within the server's bounded read window; this is not a permanent transcript archive. See [History Retention](history-retention.md). Legacy Harken queue items and attachment references remain preserved, paused and inert; there is no Resume or retargeting into the new context. Harken cannot inspect, cancel, or confirm input already buffered in the native CLI, including across `/clear`. Old requests and attachments are never automatically resent, migrated, or deleted.
 
@@ -26,7 +26,9 @@ Exactly `/compact` (no whitespace, arguments, or extra lines) submits directly o
 
 Blocked sends produce a timestamped warning at that point in the conversation. It stays in the thread's local history (up to 10 warnings per thread in this tab) and scrolls away as newer prompts and replies arrive; polling never pins it above the composer. Reloading preserves its timestamp and position relative to available transcript messages. Warnings saved by older clients without timestamps receive a one-time migration timestamp. Drafts and pending delivery receipts are preserved.
 
-`/help` and `/status` remain blocked pending interactive-panel behavior validation. `/model` needs dedicated model-change handling. `/exit` and permission/configuration commands remain blocked. Personal skills are blocked by default and can be enabled explicitly in the server configuration below.
+`/model` opens Harken's existing provider/model picker without forwarding an interactive terminal command. Exact `/model <model-name>` accepts one catalog model ID (ASCII letters/digits plus `.`, `_`, `:`, `-`, up to 160 characters), refreshes the selected session's model catalog and uses the existing dedicated `/api/model` / native model-selection route. Unknown models, extra arguments, screenshots, busy/unverified sessions and pending deliveries stay unsent with the draft preserved. A late catalog response cannot retarget a different thread, including A-B-A navigation. No arbitrary `/model` text goes to the prompt endpoint; existing server/native identity, supported-model, permission and no-retry checks still apply. Model changes are requests, not confirmation of the next turn's model. The composer text is preserved so a failed/uncertain request is never silently retried or lost.
+
+`/help` and `/status` remain blocked pending interactive-panel behavior validation. `/exit` and permission/configuration commands remain blocked. Personal skills are blocked by default and can be enabled explicitly in the server configuration below.
 
 Command delivery confirmation accepts the matching local `<command-name>` / `<command-message>` / empty `<command-args>` transcript envelope. Only the information commands `/cost` and `/context` also accept matching plain text; `/compact` requires the envelope. Acknowledged `/clear` uses the context-clear-requested lifecycle described above instead of waiting for transcript evidence. This envelope structure was observed for other local commands in the current session; `/cost` and `/context` end-to-end transcript behavior has NOT been live-tested. Command observation confirms receipt only, not successful output rendering or completion. If the local command is not recorded in the supported form, it remains unconfirmed until the 30-second notification expires and releases the pending gate; expiry is not evidence of failure or success. There is no automatic retry or manual bypass.
 
@@ -92,5 +94,38 @@ An enabled skill can be sent alone or with single-line arguments, for example `/
 Only whitelist skills you trust. They run with the live CLI's tools and permissions and may edit files, invoke tools, or contact external services. This is not a read-only sandbox or approval of everything the skill might do. Harken cannot distinguish a custom skill from an unknown/new CLI built-in with the same name, verify installation, or certify its behavior; review the exact command in your CLI before adding it. There is no automatic skill discovery or auto-enablement. No real skill was run during implementation.
 
 Matching exact command-name/argument transcript envelopes or exact ordinary user text can establish receipt, never successful completion. Missing or changed envelope formats remain unconfirmed and expire through the normal 30-second notification policy without replay.
+
+### Native PR Preparation Completion
+
+When `/pr` is already explicitly enabled and the installed skill supports it,
+`/pr address-comments <full-canonical-HTTPS-PR-URL>` is the exact native Address
+comments form. Use the hyphenated verb and full URL; numeric targets, the
+space-separated `address comments` spelling, extra arguments and quoted examples
+do not establish a completion origin. This command requests focused local fixes
+and relevant tests, not publication or new worktree permission.
+
+A saved initiating user/command turn plus a consistent labeled result and strict
+six-field `harken-pr-fixes` footer can offer the existing **Commit & push** action.
+Harken requires an exact fresh, complete project-mapped own OPEN PR and matching
+full remote baseline head. Missing/ambiguous/interleaved or overlapping origins
+never grant controls; prose alone and old results cannot gain fabricated metadata.
+The skill must verify actual fixes/candidate/tests. Display metadata is not proof
+or consent: publication still requires a separate confirmed click and CLI
+revalidation of the actual prepared work. No automatic send, commit or push occurs.
+
+### Request Re-review
+
+An installed supporting PR skill can provide
+`/pr request-rereview <full-canonical-HTTPS-PR-URL>`, optionally with `--notify`.
+This asks other eligible changes-requesting reviewers to review your OPEN,
+non-draft PR again; `/pr rereview` instead performs your own review assessment.
+The standalone verb defaults to forge requests only. Optional messaging uses an
+available configured skill and independently verified reviewer identities; lack
+of messaging support does not block the forge request. Live ownership, current
+head, reviewer history/requests and tool/repository restrictions remain required.
+The panel action separately confirms its selected head and optional notification
+scope. No new skill is installed/enabled, no caller root/recipient list is
+inferred, and no code publication, approval or thread resolution follows. This
+terminal action emits no review/preparation footer or renewed approval controls.
 
 Official command reference: https://code.claude.com/docs/en/interactive-mode

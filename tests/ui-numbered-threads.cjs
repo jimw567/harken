@@ -16,7 +16,7 @@ async function scenario(browser,base,native,mac=false){
  await page.locator('button.thread').first().click();await page.locator('#prompt').fill('Preserved first draft');
  const selected=()=>page.evaluate(()=>selected);
  for(let digit=0;digit<=9;digit++){
-  await page.keyboard.press('Control+Shift+Digit'+digit);
+  await page.keyboard.press('Alt+Shift+Digit'+digit);
   assert.equal(await selected(),'number-'+(10+digit));
   assert.equal(await page.locator('#prompt').evaluate(n=>n===document.activeElement),true);
  }
@@ -24,39 +24,53 @@ async function scenario(browser,base,native,mac=false){
  await page.keyboard.press('Alt+Digit1');assert.equal(await page.locator('#prompt').inputValue(),'Preserved first draft');
  await page.keyboard.press('Alt+Shift+Digit9');assert.equal(await selected(),'number-19');assert.equal(await page.locator('#prompt').inputValue(),'Preserved thread nineteen');
  if(mac){await page.keyboard.press('Meta+Shift+Digit2');assert.equal(await selected(),'number-12');}
- // event.code identifies shifted top-row keys independent of localized key text.
+ // Ctrl+digits must remain unhandled, including shifted digits and on Mac.
  const fire=options=>page.evaluate(options=>{const event=new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...options});document.getElementById('prompt').dispatchEvent(event);return event.defaultPrevented;},options);
- assert.equal(await fire({key:'!',code:'Digit1',ctrlKey:true,shiftKey:true}),true);assert.equal(await selected(),'number-11');
+ const preservedSelection=await selected(),preservedDraft=await page.locator('#prompt').inputValue();
+ for(let digit=0;digit<=9;digit++)for(const shiftKey of [false,true]){
+  assert.equal(await fire({key:String(digit),code:'Digit'+digit,ctrlKey:true,shiftKey}),false);
+  assert.equal(await selected(),preservedSelection);
+  assert.equal(await page.locator('#prompt').inputValue(),preservedDraft);
+ }
+ if(mac){assert.equal(await fire({key:'1',code:'Digit1',metaKey:true}),true);assert.equal(await selected(),'number-1');}
+ for(let digit=1;digit<=9;digit++){
+  assert.equal(await fire({key:String(digit),code:'Digit'+digit,altKey:true}),true);
+  assert.equal(await selected(),'number-'+digit);
+ }
+ assert.match(await page.locator('button.thread').first().getAttribute('title'),/Alt\+1/);
+ assert.doesNotMatch(await page.locator('button.thread').first().getAttribute('title'),/Ctrl\+/);
+ // event.code identifies shifted top-row keys independent of localized key text.
+ assert.equal(await fire({key:'!',code:'Digit1',altKey:true,shiftKey:true}),true);assert.equal(await selected(),'number-11');
  await fire({key:'@',code:'Digit2',altKey:true,shiftKey:true});assert.equal(await selected(),'number-12');
- await fire({key:'1',ctrlKey:true,shiftKey:true});assert.equal(await selected(),'number-11');
+ await fire({key:'1',altKey:true,shiftKey:true});assert.equal(await selected(),'number-11');
  const before=await selected();
- for(const options of [{key:'#',code:'Digit3',ctrlKey:true,shiftKey:true,isComposing:true},{key:'#',code:'Digit3',ctrlKey:true,shiftKey:true,repeat:true},{key:'#',code:'Digit3',ctrlKey:true,altKey:true,shiftKey:true},{key:'#',code:'Digit3',ctrlKey:true,metaKey:true,shiftKey:true}]){
+ for(const options of [{key:'#',code:'Digit3',altKey:true,shiftKey:true,isComposing:true},{key:'#',code:'Digit3',altKey:true,shiftKey:true,repeat:true},{key:'#',code:'Digit3',ctrlKey:true,altKey:true,shiftKey:true},{key:'#',code:'Digit3',ctrlKey:true,metaKey:true,shiftKey:true}]){
   await fire(options);assert.equal(await selected(),before);
  }
- await page.locator('#settings-trigger').click();await page.keyboard.press('Control+Shift+Digit4');assert.equal(await selected(),before);
+ await page.locator('#settings-trigger').click();await page.keyboard.press('Alt+Shift+Digit4');assert.equal(await selected(),before);
  await page.locator('#settings-tab-shortcuts').click();
  assert.equal(await page.locator('#keyboard-shortcuts').isVisible(),true);assert.match(await page.locator('#shortcuts-list').textContent(),/10-19/);
- await page.keyboard.press('Control+Shift+Digit5');assert.equal(await selected(),before);
+ await page.keyboard.press('Alt+Shift+Digit5');assert.equal(await selected(),before);
  await page.locator('#settings-close').click();
- await page.keyboard.press(mac?'Meta+Shift+k':'Control+Shift+k');await page.keyboard.press('Control+Shift+Digit6');assert.equal(await selected(),before);await page.keyboard.press('Escape');
- await page.locator('#model-trigger').click();await page.keyboard.press('Control+Shift+Digit7');assert.equal(await selected(),before);await page.keyboard.press('Escape');
+ await page.keyboard.press(mac?'Meta+Shift+k':'Control+Shift+k');await page.keyboard.press('Alt+Shift+Digit6');assert.equal(await selected(),before);await page.keyboard.press('Escape');
+ await page.locator('#model-trigger').click();await page.keyboard.press('Alt+Shift+Digit7');assert.equal(await selected(),before);await page.keyboard.press('Escape');
  // Polling uses the server's current positions, not array order or browser order.
  live=fixtures.map((thread,index)=>({...thread,number:fixtures.length-index}));revision='2'.repeat(32);
  await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
  assert.equal(await page.locator('button.thread').first().getAttribute('data-thread-id'),'number-24');
  assert.equal(await page.locator('button.thread').first().getAttribute('data-thread-number'),'1');
  assert.equal(await page.locator('.thread-number').first().textContent(),'1');
- await page.keyboard.press('Control+Shift+Digit0');assert.equal(await selected(),'number-15');
+ await page.keyboard.press('Alt+Shift+Digit0');assert.equal(await selected(),'number-15');
  // Filtering preserves shared numbers, including gaps; hidden numbers do not retarget.
  await page.locator('#search').fill('odd');
  assert.equal(await page.locator('button.thread').first().getAttribute('data-thread-number'),'1');
  await page.keyboard.press('Alt+Shift+Digit1');assert.equal(await selected(),'number-14');
  const missingBefore=await selected();
  assert.equal(await fire({key:'@',code:'Digit2',altKey:true,shiftKey:true}),false);
- assert.equal(await fire({key:')',code:'Digit0',ctrlKey:true,shiftKey:true}),false);
+ assert.equal(await fire({key:')',code:'Digit0',altKey:true,shiftKey:true}),false);
  assert.equal(await selected(),missingBefore);
  assert.deepEqual(errors,[]);assert.deepEqual(mutations,[]);await page.close();
- console.log('PASS: Ctrl/Alt+Shift+0..9 -> 10..19, shifted punctuation, Mac Cmd, drafts/focus, dialog/IME/repeat guards, shared current-position numbers and filtered gaps ('+(native?mac?'native Mac':'native Windows':'browser')+')');
+ console.log('PASS: Alt+digits and Shift 10..19, Ctrl+digits untouched, shifted punctuation, Mac Cmd, drafts/focus, dialog/IME/repeat guards, shared current-position numbers and filtered gaps ('+(native?mac?'native Mac':'native Windows':'browser')+')');
 }
 (async()=>{const server=http.createServer((req,res)=>{const name=req.url==='/'?'index.html':req.url.slice(1);if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(name))return res.writeHead(404).end();res.setHeader('Content-Type',name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,name)));});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-numbers-'));const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
  try{const base='http://127.0.0.1:'+server.address().port;await scenario(browser,base,false);await scenario(browser,base,true);await scenario(browser,base,true,true);}finally{await browser.close();fs.rmSync(home,{recursive:true,force:true});await new Promise(resolve=>server.close(resolve));}
