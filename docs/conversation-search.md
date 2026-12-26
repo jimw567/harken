@@ -1,6 +1,6 @@
 # Search Active Conversations
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Use the conversation-search icon in the header or **Ctrl+Shift+F**
 (**Cmd+Shift+F** on Mac). Enter a keyword or literal phrase and press Enter.
@@ -39,7 +39,16 @@ so opening an old result does not disconnect the desktop tunnel. Public results
 and tokens do not expose raw CLI session IDs; a per-process keyed binding keeps
 session-change checks server-side.
 
-This view does not switch the active thread, overwrite your draft, reinsert old
+Each result also has an explicit **Switch to thread** button. It revalidates that
+result's signed match against its live conversation and switches to the matched
+thread, not whichever thread is currently selected. A successful switch closes
+the search popup and preserves each thread's draft using normal navigation.
+Stale, mismatched or disappeared results leave the popup open with an explanation;
+close/cancel or connection changes discard late verification replies. Switching
+opens the conversation's normal retained view; it does not restore an old search
+match into history or automatically send anything.
+
+The separate temporary preview does not switch the active thread, overwrite your draft, reinsert old
 messages into retained history, add prompt-recall entries, or trigger read-back.
 There are no Read aloud controls in it. Close exchange clears its text. Closing
 the search dialog clears the query, results, temporary exchange, and pending

@@ -13,7 +13,7 @@ async function scenario(browser,base,native,mobile=false){
   if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
   if(p==='/api/threads')return{order_revision:'1'.repeat(32),threads:fixtures};
   if(p==='/api/submission')return{submission:null};
-  if(p==='/api/dictation/providers')return{providers:[]};
+  if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false,model:'Test'}]};
   if(p==='/api/models')return{options:[]};
   assert.equal(p,'/api/messages');
   const id=parsed.searchParams.get('thread');
@@ -63,9 +63,39 @@ async function scenario(browser,base,native,mobile=false){
   assert(commit.gap<=2,'New thread must be positioned before paint: '+JSON.stringify(commit));
   assert.equal(state.follow,true);
  }
+ if(mobile){
+  // A transient layout change can move the text and snap back before refresh resolves.
+  await page.waitForFunction(()=>!busy && dictProvider()?.id==='local');
+  for(const bottom of [true,false]){
+   const positions=await page.evaluate(async bottom=>{
+    const view=document.getElementById('messages'), wrap=document.querySelector('.composer-wrap');
+    view.scrollTop=bottom?view.scrollHeight:2400;
+    const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+    await frame();await frame();
+    const top=node=>node.getBoundingClientRect().top;
+    const anchor=[...view.querySelectorAll('.markdown')].find(node=>node.getBoundingClientRect().bottom>top(view));
+    const positions=new Set();
+    let sampling=true;
+    function sample(){
+     positions.add([top(anchor),view.scrollTop,view.clientHeight,followConversation].join(':'));
+     if(sampling)requestAnimationFrame(sample);
+    }
+    sample();
+    for(let i=0;i<3;i++){await refresh();await frame();await frame();}
+    sampling=false;
+    // No provider row or reserved blank space above the idle composer.
+    const gap=top(wrap.querySelector('.composer'))-top(wrap)-parseFloat(getComputedStyle(wrap).paddingTop);
+    return {states:[...positions],gap,follow:followConversation};
+   },bottom);
+   assert.equal(positions.states.length,1,JSON.stringify(positions));
+   assert.equal(positions.follow,bottom);
+   assert.equal(positions.gap,0,'No idle notice space');
+  }
+  await page.evaluate(()=>{const view=document.getElementById('messages');view.scrollTop=view.scrollHeight;view.dispatchEvent(new Event('scroll'));});
+ }
  await page.locator('#prompt').fill('Keep this local draft');
  // Keyboard switching must take the same instant path.
- await page.keyboard.press('Control+Shift+Digit1');
+ await page.keyboard.press('Alt+Shift+Digit1');
  await page.waitForFunction(()=>!busy&&selected==='scroll-10'&&document.querySelectorAll('#messages article').length===40);
  assert((await metrics()).gap<=2);
  await page.keyboard.press('Alt+q');

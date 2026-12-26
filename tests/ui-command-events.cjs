@@ -95,6 +95,14 @@ async function scenario(browser,base,native,mobile){
  await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
  assert.equal(await clear.getAttribute('data-state'),'context-changed');
  assert.equal(await page.locator('.command-event[data-state=context-cleared]').count(),0);
+ const lifecycle=await page.evaluate(()=>{
+  const stamp=Date.parse('2026-12-23T10:00:00Z'),record={request_id:'fixed',state:'context-changed',created_at:stamp/1000},prompt={id:'new',role:'user',text:'New conversation',timestamp:new Date(stamp+1000).toISOString()};
+  const fresh=new Map([[prompt.id,prompt]]);updateClearHistory(fresh,record,null,[prompt]);
+  const existing=new Map([['clear-event-fixed',{id:'clear-event-fixed',role:'system',kind:'command',command:'/clear',state:'context-changed',timestamp:new Date(stamp).toISOString()}],[prompt.id,prompt]]);updateClearHistory(existing,record,null,[prompt]);const first=[...existing.keys()];updateClearHistory(existing,record,null,[prompt]);
+  const absentStamp=new Map([['new',{...prompt,timestamp:undefined}]]);updateClearHistory(absentStamp,{...record,created_at:undefined},null,[{...prompt,timestamp:undefined}]);
+  return{fresh:[...fresh.keys()],existing:[...existing.keys()],historical:existing.get('clear-event-fixed').historical,stable:first.join(',')===[...existing.keys()].join(','),absent:[...absentStamp.keys()]};
+ });
+ assert.deepEqual(lifecycle,{fresh:['new'],existing:['clear-event-fixed','new'],historical:true,stable:true,absent:['new']},'New conversation never revives old clear, and original timestamp/position remain stable');
  assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
  await page.close();console.log('PASS: legacy/current command envelopes and cached history render clean events, without false clear confirmation ('+(native?'native bridge':mobile?'mobile':'browser')+')');
 }

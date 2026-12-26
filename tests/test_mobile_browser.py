@@ -1,7 +1,7 @@
 """Isolated HTTP policy tests: no real Herdr, audio, or prompts."""
 import argparse
 import contextlib
-import http.client
+import private_http
 import importlib.util
 import io
 import json
@@ -25,16 +25,21 @@ class OriginTests(unittest.TestCase):
                     server.main()
                 self.assertEqual(error.exception.code, 2)
             start.assert_not_called()
-            with patch('sys.argv', ['harken-server', '--discover', '--state-dir', '/fixture/state']):
-                server.main()
-            start.assert_called_once_with(4317, set(), True, state_dir='/fixture/state',
-                                          public=None, qr=False, qr_file=None, connectors_config=None, rotate_token=False, show_token=False)
+            for flags, enabled in (([], False), (['--input-relay'], True)):
+                argv = ['harken-server', '--discover', '--state-dir', '/fixture/state', *flags]
+                with self.subTest(flags=flags), patch('sys.argv', argv):
+                    start.reset_mock()
+                    server.main()
+                    start.assert_called_once_with(
+                        4317, set(), True, state_dir='/fixture/state', public=None, qr=False,
+                        qr_file=None, connectors_config=None, rotate_token=False, show_token=False,
+                        relay_input=enabled)
 
     def test_invalid_state_fails_before_binding_instead_of_read_only_fallback(self):
-        with patch.object(server, 'ThreadingHTTPServer') as listener:
+        with patch.object(server, 'PrivateHTTPServer') as listener:
             for directory in (None, '', 'relative-state'):
                 with self.subTest(directory=directory), self.assertRaises(ValueError):
-                    server.serve(0, set(), state_dir=directory)
+                    server.serve(4317, set(), state_dir=directory)
             listener.assert_not_called()
 
     def test_normalization(self):
@@ -79,11 +84,11 @@ class OriginTests(unittest.TestCase):
                 server.save_qr_svg('fixture', qrcode, link)
 
     def test_qr_prerequisites_before_binding(self):
-        with patch.object(server, 'ThreadingHTTPServer') as listener:
+        with patch.object(server, 'PrivateHTTPServer') as listener:
             with patch.dict('sys.modules', {'qrcode': None}):
                 for public in (None, 'https://phone.example'):
                     with self.assertRaisesRegex(ValueError, 'optional harken-server'):
-                        server.serve(0, set(), state_dir='/unused/fixture', public=public, qr=True)
+                        server.serve(4317, set(), state_dir='/unused/fixture', public=public, qr=True)
             listener.assert_not_called()
 
     def test_disconnected_response_is_not_replied_to_again(self):
@@ -92,9 +97,9 @@ class OriginTests(unittest.TestCase):
         def capture_handler(address, handler):
             captured.append(handler)
             raise RuntimeError('handler captured before binding')
-        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'ThreadingHTTPServer', side_effect=capture_handler):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'PrivateHTTPServer', side_effect=capture_handler):
             with self.assertRaisesRegex(RuntimeError, 'handler captured'):
-                server.serve(0, set(), state_dir=directory)
+                server.serve(4317, set(), state_dir=directory)
         handler_type = captured[0]
         for stage in ('headers', 'body'):
             for error in (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -114,30 +119,30 @@ class OriginTests(unittest.TestCase):
                         handler.wfile.write.assert_not_called()
 
     def test_skill_policy_is_authenticated_server_configuration(self):
-        original = server.ThreadingHTTPServer
+        original = server.PrivateHTTPServer
         original_serve = original.serve_forever
         ready = threading.Event()
         captured = []
         def factory(*args):
-            instance = original(*args); captured.append(instance); return instance
+            instance = private_http.listener(server, original, directory, *args); captured.append(instance); return instance
         def serving(instance):
             ready.set(); original_serve(instance, poll_interval=0.01)
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'config.json'
             config.write_text('{"allowed_skills":["/pr","/plugin:review"]}'); config.chmod(0o600)
-            with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+            with patch.object(server, 'PrivateHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server, 'discover', return_value=[]), \
                  patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
                  patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  contextlib.redirect_stdout(io.StringIO()):
-                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'state_dir':directory})
+                worker = threading.Thread(target=server.serve, args=(4317, set()), kwargs={'state_dir':directory})
                 worker.start(); self.assertTrue(ready.wait(5))
                 port = captured[0].server_port
                 try:
                     for authorized in (False, True):
-                        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        connection = private_http.Connection(captured[0])
                         connection.request('GET', '/api/threads', headers={'Authorization':'Bearer ' + 'f' * 43} if authorized else {})
                         response = connection.getresponse(); body = response.read(); connection.close()
                         self.assertEqual(response.status, 200 if authorized else 401)
@@ -153,18 +158,22 @@ class OriginTests(unittest.TestCase):
                     # Retired queue calls never read legacy payloads or dispatch.
                     for method in ('GET', 'POST'):
                         for auth, expected in ((False, 401), (True, 410)):
-                            connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                            connection = private_http.Connection(captured[0])
                             connection.request(method, '/api/queue' + ('?thread=' + 'a'*64 if method == 'GET' else ''), headers={'Authorization':'Bearer ' + 'f' * 43} if auth else {})
                             response = connection.getresponse(); body = response.read(); connection.close()
                             self.assertEqual(response.status, expected)
                     for auth, origin, expected in [(False, None, 401), (True, 'https://foreign.example', 403), (True, f'http://127.0.0.1:{port}', 200)]:
-                        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        connection = private_http.Connection(captured[0])
                         headers = {'Content-Type':'application/json'}
                         if auth:
                             headers['Authorization'] = 'Bearer ' + 'f' * 43
                         if origin:
                             headers['Origin'] = origin
-                        connection.request('POST', '/api/interrupt', body=json.dumps({'thread':'a'*64,'request_id':'00000000-0000-4000-8000-000000000001'}), headers=headers)
+                        payload = json.dumps({'thread':'a'*64,'request_id':'00000000-0000-4000-8000-000000000001'})
+                        # Rejected requests must be answered from headers alone. Do not
+                        # race a second write against the server closing the socket.
+                        headers['Content-Length'] = str(len(payload))
+                        connection.request('POST', '/api/interrupt', body=payload if expected == 200 else None, headers=headers)
                         response = connection.getresponse(); body = response.read(); connection.close()
                         self.assertEqual(response.status, expected)
                         if expected == 200:
@@ -175,7 +184,7 @@ class OriginTests(unittest.TestCase):
 
     def test_busy_direct_send_http_and_unknown_no_replay(self):
         import uuid
-        original = server.ThreadingHTTPServer
+        original = server.PrivateHTTPServer
         original_serve = original.serve_forever
         ready, captured = threading.Event(), []
         agent = dict(id='a'*64, session=str(uuid.uuid4()), server='fixture', pane='p1', terminal='t1', status='working')
@@ -188,12 +197,12 @@ class OriginTests(unittest.TestCase):
                     raise server.subprocess.TimeoutExpired('fixture', 1)
             return {'agent':current}
         def factory(*args):
-            instance = original(*args); captured.append(instance); return instance
+            instance = private_http.listener(server, original, directory, *args); captured.append(instance); return instance
         def serving(instance):
             ready.set(); original_serve(instance, poll_interval=0.01)
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'fixture.jsonl'; source.write_text('')
-            with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+            with patch.object(server, 'PrivateHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server, 'discover', return_value=[agent]), \
                  patch.object(server, 'transcript', return_value=source), \
@@ -201,11 +210,10 @@ class OriginTests(unittest.TestCase):
                  patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), \
                  patch.object(server, 'claude_integration_installed', return_value=True), \
                  contextlib.redirect_stdout(io.StringIO()):
-                worker = threading.Thread(target=server.serve, args=(0, {agent['session']}), kwargs={'state_dir':directory})
+                worker = threading.Thread(target=server.serve, args=(4317, {agent['session']}), kwargs={'state_dir':directory})
                 worker.start(); self.assertTrue(ready.wait(5))
-                port = captured[0].server_port
                 def send(payload):
-                    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    connection = private_http.Connection(captured[0])
                     connection.request('POST', '/api/send', body=json.dumps(payload), headers={'Authorization':'Bearer ' + 'f' * 43,'Content-Type':'application/json'})
                     response = connection.getresponse(); body = json.loads(response.read()); connection.close()
                     self.assertEqual(response.status, 200)
@@ -239,7 +247,7 @@ class OriginTests(unittest.TestCase):
                 pass
         gateway = {'url': 'wss://gateway.example.com/v1/realtime', 'key': 'private-fixture-key', 'model': 'm-1'}
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(server, 'ThreadingHTTPServer', FakeServer), \
+             patch.object(server, 'PrivateHTTPServer', FakeServer), \
              patch.object(server, 'claude_integration_installed', return_value=True), \
              patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
              patch.object(server.dictation, '_gateway', None), \
@@ -253,11 +261,20 @@ class OriginTests(unittest.TestCase):
             self.assertEqual(server.dictation._gateway['url'], gateway['url'])
             self.assertEqual(server.dictation._gateway['model'], gateway['model'])
             token = (Path(directory) / 'auth-token').read_text().strip()
-            payload = {'provider': 'gateway', 'text': 'Synthetic read-back only'}
-            encoded = json.dumps(payload).encode()
-            def request(auth=True, origin=None, body=encoded, content_type='application/json'):
+            def listing_instance():
                 handler = captured[-1].__new__(captured[-1])
-                handler.path = '/api/speech'
+                handler.path = '/api/dictation/providers'
+                handler.headers = Message()
+                handler.headers['Host'] = 'localhost:4317'
+                handler.headers['Authorization'] = 'Bearer ' + token
+                handler.reply = lambda status, data: data
+                return handler.do_GET()['voice_instance']
+            instance = listing_instance()
+            payload = {'provider': 'gateway', 'text': 'Synthetic read-back only'}
+            encoded = json.dumps(dict(payload, voice_instance=instance)).encode()
+            def request(auth=True, origin=None, body=encoded, content_type='application/json', path='/api/speech'):
+                handler = captured[-1].__new__(captured[-1])
+                handler.path = path
                 handler.headers = Message()
                 handler.headers['Host'] = 'localhost:4317'
                 handler.headers['Content-Type'] = content_type
@@ -284,39 +301,54 @@ class OriginTests(unittest.TestCase):
             status, data = request()
             self.assertEqual(status, 503)
             self.assertNotIn('Private provider failure', json.dumps(data))
+            # Same account, token and provider ID, but a new server lifetime.
+            server.serve(4317, set(), state_dir=directory)
+            self.assertNotEqual(listing_instance(), instance)
+            speak.reset_mock()
+            with patch.object(server.dictation, 'transcribe') as transcribe:
+                for path in ('/api/speech', '/api/dictation'):
+                    for body in (encoded, json.dumps(payload).encode()):
+                        self.assertEqual(request(path=path, body=body)[0], 409)
+                transcribe.assert_not_called()
+                speak.assert_not_called()
+                transcribe.return_value = {'text': 'Synthetic'}
+                clip = {'provider': 'gateway', 'audio_base64': 'AAAA'}
+                current = json.dumps(dict(clip, voice_instance=listing_instance())).encode()
+                self.assertEqual(request(path='/api/dictation', body=current)[0], 200)
+                transcribe.assert_called_once_with(clip)
             config.unlink()
             server.serve(4317, set(), state_dir=directory)
             self.assertIsNone(server.dictation._gateway)
 
     def test_real_http(self):
-        original = server.ThreadingHTTPServer
+        original = server.PrivateHTTPServer
         original_serve = original.serve_forever
         for public in [None, 'https://phone.example:8443']:
             ready = threading.Event()
             captured = []
             def factory(*args):
-                instance = original(*args)
+                instance = private_http.listener(server, original, directory, *args)
                 captured.append(instance)
                 return instance
             def serving(instance):
                 ready.set()
                 original_serve(instance, poll_interval=0.01)
             with tempfile.TemporaryDirectory() as directory, \
-                 patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+                 patch.object(server, 'PrivateHTTPServer', side_effect=factory), \
                  patch.object(original, 'serve_forever', serving), \
                  patch.object(server.secrets, 'token_urlsafe', return_value='t' * 43), \
                  patch.object(server, 'claude_integration_installed', return_value=True), \
                  patch.object(server.subprocess, 'run', side_effect=AssertionError('No real subprocess')), \
                  patch.object(server.dictation, 'transcribe', side_effect=AssertionError('No audio')), \
                  contextlib.redirect_stdout(io.StringIO()) as output:
-                worker = threading.Thread(target=server.serve, args=(0, set()), kwargs={'public': public, 'state_dir': directory})
+                worker = threading.Thread(target=server.serve, args=(4317, set()), kwargs={'public': public, 'state_dir': directory})
                 worker.start()
                 self.assertTrue(ready.wait(5))
                 port = captured[0].server_port
                 def request(method, path, extra=None, auth=True):
                     headers = {'Authorization': 'Bearer ' + 't' * 43} if auth else {}
                     headers.update(extra or {})
-                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                    conn = private_http.Connection(captured[0])
                     conn.request(method, path, headers=headers)
                     response = conn.getresponse()
                     result = response.status, dict(response.getheaders()), response.read()

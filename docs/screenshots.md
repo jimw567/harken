@@ -1,6 +1,6 @@
 # Screenshot Pasting
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Paste an image into the prompt (Ctrl/Cmd+V), or choose one with the desktop composer paperclip button. On phones, tap the composer's `+` More button, then Attach screenshot. Ordinary text pasting is unchanged. The thumbnail appears above the composer and can be removed. One PNG or JPEG per prompt is supported, up to 5 MiB and 16 megapixels. Animated images, SVG, WebP and HEIC are not supported; convert to static PNG/JPEG first.
 

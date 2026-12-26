@@ -4,6 +4,7 @@ import base64
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import ipaddress
@@ -19,7 +20,11 @@ import sys
 import threading
 import uuid
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import MappingProxyType
+import fcntl
+import socket
+import socketserver
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
@@ -52,6 +57,27 @@ _activity_spec.loader.exec_module(thread_activity)
 _views_spec = importlib.util.spec_from_file_location('harken_connector_views', ROOT / 'connector_views.py')
 connector_views = importlib.util.module_from_spec(_views_spec)
 _views_spec.loader.exec_module(connector_views)
+_names_spec = importlib.util.spec_from_file_location('harken_thread_names', ROOT / 'thread_names.py')
+thread_names = importlib.util.module_from_spec(_names_spec)
+_names_spec.loader.exec_module(thread_names)
+_colors_spec = importlib.util.spec_from_file_location('harken_project_colors', ROOT / 'project_colors.py')
+project_colors = importlib.util.module_from_spec(_colors_spec)
+_colors_spec.loader.exec_module(project_colors)
+_status_spec = importlib.util.spec_from_file_location('harken_response_status', ROOT / 'response_status.py')
+response_status = importlib.util.module_from_spec(_status_spec)
+_status_spec.loader.exec_module(response_status)
+_loop_spec = importlib.util.spec_from_file_location('harken_loop_status', ROOT / 'loop_status.py')
+loop_status = importlib.util.module_from_spec(_loop_spec)
+_loop_spec.loader.exec_module(loop_status)
+_input_spec = importlib.util.spec_from_file_location('harken_input_relay', ROOT / 'input_relay.py')
+input_relay = importlib.util.module_from_spec(_input_spec)
+_input_spec.loader.exec_module(input_relay)
+_code_spec = importlib.util.spec_from_file_location('harken_code_viewer', ROOT / 'code_viewer.py')
+code_viewer = importlib.util.module_from_spec(_code_spec)
+_code_spec.loader.exec_module(code_viewer)
+_prompt_spec = importlib.util.spec_from_file_location('harken_herdr_prompt', ROOT / 'herdr_prompt.py')
+herdr_prompt = importlib.util.module_from_spec(_prompt_spec)
+_prompt_spec.loader.exec_module(herdr_prompt)
 # Built-in commands keep their dedicated argument rules, without extra approval.
 SAFE_COMMANDS = frozenset(('/cost', '/context', '/clear', '/compact'))
 ENVELOPE_ONLY_COMMANDS = frozenset(('/compact',))
@@ -233,6 +259,16 @@ def command_envelope(content, expected, allowed_skills=frozenset()):
 
 
 def run(*args):
+    # Keep the existing adapter boundary, but never turn a prompt into argv.
+    match args:
+        case ('--session', name, 'agent', 'prompt', pane, text):
+            return herdr_prompt.send(name, pane, text)
+        case ('--session', _, 'agent', 'list') | ('--session', _, 'agent' | 'pane', 'get', _):
+            pass
+        case ('--session', _, 'pane', 'process-info', '--pane', _) | ('--session', _, 'agent', 'send-keys', _, 'esc'):
+            pass
+        case _:
+            raise RuntimeError('Unsupported Herdr operation')
     result = subprocess.run(['herdr', *args], capture_output=True, text=True, timeout=8)
     if result.returncode:
         raise RuntimeError('Herdr query failed')
@@ -440,8 +476,70 @@ def display_text(text):
     return ''.join(output)
 
 
-def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
-    """Bounded active-chain tail; retain 20 prompt exchanges plus 24h of history."""
+def _review_agent_launch(row, parent, prompt):
+    """Bind a native async launch to an Agent call inside the verified turn."""
+    result = row.get('toolUseResult')
+    if (not isinstance(result, dict) or result.get('isAsync') is not True
+            or result.get('status') != 'async_launched' or not parent
+            or parent.get('type') != 'assistant' or parent.get('isMeta') or parent.get('isCompactSummary')
+            or row.get('sourceToolAssistantUUID') != parent['uuid'] or row['message'].get('role') != 'user'
+            or not isinstance(prompt.get('promptId'), str) or not prompt['promptId']
+            or row.get('promptId') != prompt['promptId'] or not prompt.get('sessionId')
+            or row.get('sessionId') != prompt['sessionId'] or parent.get('sessionId') != prompt['sessionId']):
+        return None
+    task, output = result.get('agentId'), result.get('outputFile')
+    if (not isinstance(task, str) or not re.fullmatch(r'a[0-9a-f]{16}', task)
+            or not isinstance(output, str) or not output or re.search(r'[<>\r\n]', output)):
+        return None
+    blocks = row['message']['content']
+    message = parent.get('message') or {}
+    calls = message.get('content')
+    if (message.get('role') != 'assistant' or len(blocks) != 1 or blocks[0].get('is_error')
+            or not isinstance(blocks[0].get('tool_use_id'), str) or not blocks[0]['tool_use_id']
+            or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
+            or calls[0].get('type') != 'tool_use' or calls[0].get('name') != 'Agent'
+            or calls[0].get('id') != blocks[0]['tool_use_id']):
+        return None
+    return task, output, blocks[0]['tool_use_id']
+
+
+def _consume_review_completion(row, prompt, pending):
+    # User text (even a verbatim pasted notification) cannot supply native row
+    # provenance. Never infer a launch from the notification or open its path.
+    origin = row.get('origin')
+    if (not pending or not isinstance(origin, dict) or origin.get('kind') != 'task-notification'
+            or origin.get('producer') != 'session-task' or not isinstance(origin.get('runId'), str)
+            or not origin['runId'] or row.get('promptSource') != 'system' or row.get('rowSource') != 'recorded'
+            or row.get('turnOrigin') != 'task_notification' or row.get('queueSkipAttachments') is not True
+            or not isinstance(row.get('promptId'), str) or not row['promptId'] or row.get('turnPromptId') != row['promptId']
+            or row['promptId'] == prompt.get('promptId') or row.get('sessionId') != prompt.get('sessionId')
+            or row['message'].get('role') != 'user'):
+        return False
+    text = row['message'].get('content')
+    if not isinstance(text, str):
+        return False
+    match = re.match(r'<task-notification>\n<task-id>(a[0-9a-f]{16})</task-id>\n'
+                     r'(?:<tool-use-id>([^<>\r\n]+)</tool-use-id>\n)?'
+                     r'<output-file>([^<>\r\n]+)</output-file>\n<status>completed</status>\n', text)
+    if (not match or not text.endswith('\n</task-notification>') or text.count('</task-notification>') != 1
+            or text.count('<task-notification>') != 1):
+        return False
+    task, tool_id, output = match.groups()
+    launch = pending.get(task)
+    # Older notifications omit the tool ID. A supplied ID must occur once in
+    # the header and agree with the original Agent call and its tool result.
+    if launch is None:
+        return False
+    expected_output, expected_tool_id = launch
+    if (output != expected_output or (tool_id is not None and tool_id != expected_tool_id)
+            or text.find('<tool-use-id>', match.end()) != -1 or text.find('</tool-use-id>', match.end()) != -1):
+        return False
+    pending[task] = None  # A duplicate launch or completion cannot re-arm it.
+    return True
+
+
+def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=()):
+    """Bounded active-chain tail, with optional exact receipt-backed review origins."""
     from datetime import datetime, timedelta, timezone
     with path.open('rb') as stream:
         size = stream.seek(0, 2)
@@ -449,27 +547,125 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
         stream.seek(start)
         if start:
             stream.readline(max_bytes)  # Oversized partial records stay bounded.
+        data_offset = stream.tell()
+        source_info = os.fstat(stream.fileno())
         data = stream.read(max_bytes)
-    rows = []
+        after_read = os.fstat(stream.fileno())
+    rows, offsets, counts = [], {}, {}
+    offset = data_offset
     for line in data.splitlines(keepends=True):
+        line_offset, offset = offset, offset + len(line)
         if not line.endswith(b'\n'):
             continue
         try:
             row = json.loads(line)
         except (ValueError, UnicodeDecodeError):
             continue
-        if isinstance(row, dict) and row.get('uuid') and not row.get('isSidechain'):
-            rows.append(row)
+        if isinstance(row, dict) and isinstance(row.get('uuid'), str) and row['uuid']:
+            uid = row['uuid']
+            counts[uid] = counts.get(uid, 0) + 1
+            if not row.get('isSidechain'):
+                rows.append(row)
+                offsets[uid] = line_offset
     by_id = {r['uuid']: r for r in rows}
     chain, seen = [], set()
     current = rows[-1] if rows else None
     while current and current['uuid'] not in seen:
         seen.add(current['uuid'])
         chain.append(current)
-        current = by_id.get(current.get('parentUuid'))
+        parent = current.get('parentUuid')
+        current = by_id.get(parent) if isinstance(parent, str) else None
+    active_chain = list(chain)
+
+    def raw_user_text(row):
+        message = row.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        if isinstance(content, str):
+            return content
+        if (isinstance(content, list) and content and all(isinstance(block, dict)
+                and block.get('type') == 'text' and isinstance(block.get('text'), str) for block in content)):
+            return '\n'.join(block['text'] for block in content)
+        return None
+
+    # Receipt candidates are private journal data, never transcript annotations.
+    # Recheck the actual open file and raw saved turn before adding any provenance.
+    verified, sessions = {}, set()
+    stable = ((source_info.st_dev, source_info.st_ino, source_info.st_size, source_info.st_mtime_ns, source_info.st_ctime_ns)
+              == (after_read.st_dev, after_read.st_ino, after_read.st_size, after_read.st_mtime_ns, after_read.st_ctime_ns))
+    for receipt in review_origins if stable else ():
+        uid = receipt['observed_uuid']
+        row = by_id.get(uid)
+        if (not row or counts[uid] != 1 or row.get('type') != 'user' or row.get('isMeta')
+                or row.get('isCompactSummary') or row.get('isSidechain')
+                or receipt['source'] != str(path) or receipt['dev'] != source_info.st_dev
+                or receipt['inode'] != source_info.st_ino or not 0 <= receipt['offset'] <= offsets[uid]
+                or row.get('sessionId', receipt['session_key']) != receipt['session_key']):
+            continue
+        text = raw_user_text(row)
+        if text != receipt['text']:
+            # Native paste transport may add whitespace outside the envelope.
+            # Its LF delimiters and exact body remain part of the proof grammar.
+            pasted = re.fullmatch(r'\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\n([\s\S]*)\n</pasted_content id="\1">\s*', text or '')
+            if not pasted or pasted.group(2) != receipt['text']:
+                continue
+        verified[uid] = {'schema_version': 1, 'request_id': receipt['request_id'],
+                         'action': receipt['action'], 'prompt_id': uid}
+        sessions.add(receipt['session_key'])
+
+    def safe_node(row):
+        return (counts[row['uuid']] == 1 and not row.get('isSidechain')
+                and ('sessionId' not in row or row['sessionId'] in sessions))
+
+    def safe_edge(child, parent):
+        return safe_node(parent) and offsets[parent['uuid']] < offsets[child['uuid']]
+
+    safe_chain = (len(sessions) == 1 and all(safe_node(row) for row in chain)
+                  and all(safe_edge(child, parent) for child, parent in zip(chain, chain[1:]))
+                  and (not chain or chain[-1].get('parentUuid') not in seen))
+    if not safe_chain:
+        verified = {}
+    if verified and chain:
+        # Only exact CLI compaction edges may bridge segments. Build the entire
+        # extension transactionally: no receipt reached means no restored rows.
+        extension, bridge_seen, hops = [], set(seen), 0
+        proof_reached = any(row['uuid'] in verified for row in chain)
+        cursor = chain[-1]
+        while True:
+            parent_id = cursor.get('parentUuid')
+            logical_edge = parent_id is None
+            if parent_id is None:
+                if cursor.get('type') == 'system' and cursor.get('subtype') == 'compact_boundary':
+                    if ('parentUuid' not in cursor or cursor.get('isMeta') or cursor.get('isCompactSummary')
+                            or hops >= 8):
+                        verified = {}
+                        break
+                    parent_id = cursor.get('logicalParentUuid')
+                    hops += 1
+                else:
+                    # A normal root completes the validated walk. Keep every
+                    # receipt origin, so overlapping requests cannot disappear
+                    # from a fresh client's ambiguity checks.
+                    if proof_reached:
+                        chain.extend(extension)
+                    break
+            parent = by_id.get(parent_id) if isinstance(parent_id, str) else None
+            if (parent is None and start and not logical_edge and isinstance(parent_id, str)
+                    and proof_reached and parent_id not in counts):
+                # An ordinary parent can be beyond the existing byte tail. This
+                # is not permission to skip a missing logical compaction edge.
+                chain.extend(extension)
+                break
+            if not parent or parent_id in bridge_seen or not safe_edge(cursor, parent):
+                verified = {}
+                break
+            extension.append(parent)
+            bridge_seen.add(parent_id)
+            if parent_id in verified:
+                proof_reached = True
+            cursor = parent
     model = None
     model_timestamp = None
-    for row in chain:
+    for row in active_chain:
         message = row.get('message') or {}
         candidate = message.get('model') if isinstance(message, dict) else None
         if row.get('type') == 'assistant' and isinstance(candidate, str) and candidate.strip() and candidate != '<synthetic>':
@@ -477,7 +673,7 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             model_timestamp = row.get('timestamp')
             break
     activity = None
-    for row in chain:
+    for row in active_chain:
         if row.get('isCompactSummary'):
             continue
         content = (row.get('message') or {}).get('content', [])
@@ -494,10 +690,30 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                 activity = {'id': row['uuid'], 'text': 'Assistant update: ' + display_text(' '.join(texts))[:180], 'timestamp': row.get('timestamp')}
                 break
     messages = []
+    turn_origin = None
+    interrupted_review = False
+    pending_agents = {}
     for row in reversed(chain):
         if row.get('type') not in ('user', 'assistant') or row.get('isMeta') or row.get('isCompactSummary'):
             continue
         content = (row.get('message') or {}).get('content', [])
+        if row['type'] == 'user':
+            tool_reply = isinstance(content, list) and content and all(
+                isinstance(block, dict) and block.get('type') == 'tool_result' for block in content)
+            prompt = by_id[turn_origin['prompt_id']] if turn_origin else None
+            if tool_reply:
+                if prompt:
+                    launch = _review_agent_launch(row, by_id.get(row.get('parentUuid')), prompt)
+                    if launch:
+                        task, output, tool_id = launch
+                        pending_agents[task] = None if task in pending_agents else (output, tool_id)
+            elif prompt and _consume_review_completion(row, prompt, pending_agents):
+                continue  # Bookkeeping only: retain, never create or restore, the current origin.
+            else:
+                # Real input, including hidden commands and lookalikes, ends the turn.
+                pending_agents.clear()
+                interrupted_review = interrupted_review or turn_origin is not None
+                turn_origin = verified.get(row['uuid'])
         if isinstance(content, str):
             text = content
         elif isinstance(content, list):
@@ -516,8 +732,11 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                     and row.get('parentUuid') == previous['id']):
                 previous['command_ack'] = 'Session renamed to: ' + name
                 continue
-        command = parse_command_envelope(text)
+        # Only native user records establish command provenance. Assistant
+        # examples remain assistant prose even when the whole envelope matches.
+        command = parse_command_envelope(text) if row['type'] == 'user' else None
         if command:
+            interrupted_review = False
             name, arguments = command['command-name'], command['command-args']
             messages.append({'id': row['uuid'], 'role': 'system', 'kind': 'command',
                              'text': name + (' ' + arguments.strip() if arguments.strip() else ''),
@@ -525,8 +744,27 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             continue
         if text.strip() and not text.lstrip().startswith(('<task-notification>', '<system-reminder>',
                                                         '<local-command-stdout>', '<local-command-caveat>')):
-            messages.append({'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
-                             'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None})
+            visible = {'id': row['uuid'], 'role': row['type'], 'text': text[:64000],
+                       'timestamp': row.get('timestamp') if isinstance(row.get('timestamp'), str) else None}
+            # Final saved prose, not a tool/intermediate update or idle heuristic.
+            # Native status snapshots may enrich only this explicitly final row.
+            native = row.get('message')
+            if (row['type'] == 'assistant' and isinstance(native, dict)
+                    and native.get('stop_reason') == 'end_turn'
+                    and isinstance(content, list)
+                    and not any(isinstance(block, dict) and block.get('type') == 'tool_use' for block in content)):
+                fields = response_status.public_fields({'model': native.get('model'),
+                    'context_input_tokens': response_status.input_context_tokens(native.get('usage'))})
+                visible['response_status'] = fields
+            if row['type'] == 'user':
+                interrupted_review = False
+            if turn_origin is not None:
+                visible['harken_pr_origin'] = dict(turn_origin)
+            elif interrupted_review:
+                # Keep hidden input private but distinguish it from a missing
+                # receipt on a duplicate in the same visible review turn.
+                visible['harken_pr_interrupted'] = True
+            messages.append(visible)
     if limit is not None:
         selected = messages[-limit:]
         pruned = len(messages) > limit
@@ -549,7 +787,9 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
                 return False
 
         anchors = [i for i, message in enumerate(messages)
-                   if message['role'] == 'user' and message.get('kind') != 'command']
+                   if (message['role'] == 'user' and message.get('kind') != 'command')
+                   or (message.get('kind') == 'command' and
+                       re.fullmatch(r'/pr (?:(?:review|rereview) [^\r\n]+|address-comments https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]{0,9})', message.get('text', '')))]
         if not anchors:
             # A bounded tail can begin after its prompt. Preserve the newest
             # 20 assistant updates and their trailing commands in that case.
@@ -564,6 +804,46 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024):
             if first in protected or any(within_day(message) for message in group):
                 selected.extend(group)
         pruned = len(selected) < len(messages)
+    if pruned and verified:
+        # Retention must not erase an older, potentially overlapping review and
+        # thereby make a later saved result look uniquely attributable. Detect
+        # these boundaries only to withhold assistant proof, never to grant it.
+        def review_target(message):
+            text = message['text']
+            if message.get('kind') == 'command':
+                target = re.match(r'^/pr (?:review|rereview) ([^\s]+)(?:\s|$)', text)
+                if not target:
+                    return None
+                value = target.group(1)
+                if re.fullmatch(r'#?[1-9][0-9]{0,9}', value):
+                    return (None, int(value.lstrip('#')))
+            elif message['role'] == 'user':
+                pasted = re.fullmatch(r'\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\n([\s\S]*)\n</pasted_content id="\1">\s*', text)
+                if pasted:
+                    text = pasted.group(2)
+                target = re.match(r'^(?:Review|Re-review) (https://[^\s]+) using the PR skill and a read-only subagent\.', text)
+                if not target:
+                    return None
+                value = target.group(1)
+            else:
+                return None
+            canonical = re.fullmatch(r'https://([A-Za-z0-9.-]+)(/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})', value)
+            if canonical:
+                return (canonical.group(1).lower() + canonical.group(2), int(canonical.group(3)))
+            return None
+
+        retained = {message['id'] for message in selected}
+        removed, ambiguous = set(), set()
+        for message in messages:
+            target = review_target(message)
+            if target is not None:
+                if message['id'] not in retained:
+                    removed.add(target)
+                elif message.get('harken_pr_origin') and (target in removed or (None, target[1]) in removed):
+                    ambiguous.add(message['harken_pr_origin']['prompt_id'])
+            origin = message.get('harken_pr_origin')
+            if message['role'] == 'assistant' and origin and origin['prompt_id'] in ambiguous:
+                message.pop('harken_pr_origin', None)
     return {'messages': selected, 'activity': activity, 'model': model, 'model_timestamp': model_timestamp,
             'model_source': 'last-assistant-response' if model else None,
             'bounded': bool(start or pruned),
@@ -644,6 +924,182 @@ def live_background_shell_count(agent):
     return background_shell_count(result.stdout)
 
 
+def resolve_input(event, binding, agents):
+    """Require a unique authorized session and the hook's actual native parent."""
+    sid = event['session_id']
+    if not response_status._uuid(sid) or not getattr(agents, 'complete', True):
+        raise ValueError('Incomplete native input identity')
+    agent, = [a for a in agents if a['session'] == sid]
+    if (agent.get('cli') != 'claude' or agent.get('read_only') or not agent.get('terminal')
+            or agent['status'] not in ('idle', 'done', 'blocked', 'working', 'running', 'unknown')
+            or (agent['server'], agent['pane']) != (binding['server'], binding['pane'])
+            or event['transcript_path'] != str(transcript(agent))
+            or SubmissionJournal.process_generation(agent) != f"{binding['pid']}:{binding['start']}"):
+        raise ValueError('Unverified native input')
+    current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
+    session = current.get('agent_session') or {}
+    if (current.get('agent') != 'claude' or current.get('pane_id') != agent['pane']
+            or current.get('terminal_id') != agent['terminal'] or session.get('kind') != 'id'
+            or session.get('value') != sid):
+        raise ValueError('Replaced native input')
+    return agent
+
+
+def live_loop_status(agent, state_dir, owner=None):
+    """Read scheduler evidence, distinguishing unknown from verified owner reset."""
+    def result(state='unknown', fields=None, current_owner=owner):
+        return {'state': state, 'fields': fields or {}, 'owner': current_owner}
+
+    if agent.get('cli') != 'claude':
+        return result('reset', current_owner=None)
+    if owner is None and not loop_status.has_snapshot(agent.get('session'), state_dir):
+        return result()
+
+    def current():
+        value = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
+        identity = value.get('agent_session') or {}
+        # Missing fields mean unavailable, not a proven replacement.
+        required = ('agent', 'pane_id', 'terminal_id', 'agent_session')
+        if not all(key in value for key in required) or not identity.get('value'):
+            return None
+        return (value['agent'] == 'claude' and value['pane_id'] == agent['pane']
+                and value['terminal_id'] == agent['terminal'] and identity.get('kind') == 'id'
+                and identity['value'] == agent['session'])
+
+    def started(native_pid):
+        raw = Path('/proc', str(native_pid), 'stat').read_text().rsplit(')', 1)[1].split()
+        return None if raw[0] in ('Z', 'X', 'x') else int(raw[19])
+
+    if owner is not None:
+        try:
+            if started(owner[0]) != owner[1]:
+                return result('reset', current_owner=None)
+        except FileNotFoundError:
+            return result('reset', current_owner=None)
+    matched = current()
+    if matched is not True:
+        return result('reset' if matched is False else 'unknown', current_owner=None if matched is False else owner)
+    info = run('--session', agent['server'], 'pane', 'process-info', '--pane', agent['pane'])['process_info']
+    processes = [p for p in info.get('foreground_processes', []) if p.get('name') == 'claude']
+    if info.get('pane_id') != agent['pane'] or len(processes) != 1:
+        return result()
+    pid = processes[0].get('pid')
+    if type(pid) is not int or pid <= 0:
+        return result()
+    before = started(pid)
+    if type(before) is not int or before <= 0:
+        return result('reset', current_owner=None)
+    # Read the live process's routing environment, not another session's ambient
+    # socket. Only the three binding values are retained by this private helper.
+    native = loop_status._proc(pid, '/proc')
+    route = native['route']
+    if (not native['native'] or native['start'] != before
+            or route.get('HERDR_SESSION') != agent['server'] or route.get('HERDR_PANE_ID') != agent['pane']
+            or not route.get('HERDR_SOCKET_PATH')):
+        return result('reset', current_owner=None)
+    current_owner = (pid, before)
+    if owner is not None and owner != current_owner:
+        return result('reset', current_owner=current_owner)
+    try:
+        source = transcript(agent)
+    except (OSError, ValueError):
+        source = None  # A lifecycle tombstone must clear even if its file is gone.
+    observation = loop_status.read_loop_observation(agent, pid, started, state_dir=state_dir,
+                                                    transcript_path=source,
+                                                    socket_path=route['HERDR_SOCKET_PATH'])
+    matched = current()
+    if matched is False or started(pid) != before:
+        return result('reset', current_owner=None)
+    if matched is None:
+        return result(current_owner=current_owner)
+    return result(observation['state'], observation['fields'], current_owner)
+
+
+class LoopStatusIndex:
+    """Last-known scheduler work survives uncertainty, never owner replacement."""
+    def __init__(self, state_dir):
+        self.state_dir = state_dir
+        self.lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='harken-loop')
+        self.pending = {}
+        self.cache = {}
+        self.owners = {}
+
+    @staticmethod
+    def valid_fields(fields):
+        observed = connectors.stamp(fields.get('observed_at')) if isinstance(fields, dict) else None
+        if (not isinstance(fields, dict) or set(fields) != {'pending', 'count', 'observed_at', 'verified'}
+                or type(fields.get('pending')) is not bool or type(fields.get('verified')) is not bool
+                or type(fields.get('count')) is not int or not 0 <= fields['count'] <= 50
+                or fields['pending'] != (fields['count'] > 0) or observed is None
+                or observed > datetime.now(timezone.utc)):
+            return None
+        return observed
+
+    def decorate(self, agents):
+        now = time.monotonic()
+        result = []
+        with self.lock:
+            present = {tuple(agent[field] for field in ('id', 'server', 'pane', 'terminal', 'session'))
+                       for agent in agents if agent.get('cli') == 'claude'}
+            if getattr(agents, 'complete', True):
+                for key in set(self.pending) - present:
+                    self.pending.pop(key).cancel()
+            for key, future in list(self.pending.items()):
+                if future.done():
+                    try:
+                        observation, sampled = future.result()
+                    except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError, subprocess.SubprocessError):
+                        observation, sampled = {'state': 'unknown', 'fields': {}}, now
+                    previous = self.cache.get(key, ({}, now))[0]
+                    owner = observation.get('owner')
+                    if owner is not None:
+                        self.owners[key] = owner
+                    if observation.get('state') == 'reset':
+                        fields = {}
+                        if owner is None:
+                            self.owners.pop(key, None)
+                    elif observation.get('state') == 'observed' and self.valid_fields(observation.get('fields')) is not None:
+                        fields = dict(observation['fields'])
+                        # An explicit authoritative zero is removal evidence even
+                        # when its observation is old; unavailable is never zero.
+                    else:
+                        fields = {**previous, 'verified': False} if previous else {}
+                    self.cache[key] = (fields, sampled)
+                    del self.pending[key]
+            live, candidates = set(), []
+            for agent in agents:
+                row = dict(agent)
+                row.pop('loop_status', None)
+                result.append(row)
+                if agent.get('cli') != 'claude':
+                    continue
+                key = tuple(agent[field] for field in ('id', 'server', 'pane', 'terminal', 'session'))
+                live.add(key)
+                fields, sampled = self.cache.get(key, ({}, float('-inf')))
+                observed = self.valid_fields(fields)
+                if observed is not None:
+                    published = dict(fields)
+                    published['verified'] = (fields['verified'] and 0 <= now - sampled < 6
+                        and 0 <= (datetime.now(timezone.utc) - observed).total_seconds() <= 30)
+                    row['loop_status'] = published
+                if now - sampled >= 3 and key not in self.pending:
+                    candidates.append((sampled, key, dict(agent)))
+            for _, key, agent in sorted(candidates, key=lambda item: item[0])[:max(0, 16 - len(self.pending))]:
+                self.pending[key] = self.pool.submit(self._sample, agent, self.owners.get(key))
+            if getattr(agents, 'complete', True):
+                self.cache = {key: value for key, value in self.cache.items() if key in live}
+                self.owners = {key: value for key, value in self.owners.items() if key in live}
+        return thread_registry.Discovery(result, complete=getattr(agents, 'complete', True))
+
+    def _sample(self, agent, owner=None):
+        sampled = time.monotonic()
+        return live_loop_status(agent, self.state_dir, owner), sampled
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
 class BackgroundShellIndex:
     """Asynchronous, bounded, short-lived display hints; never changes readiness."""
     def __init__(self):
@@ -696,10 +1152,11 @@ class BackgroundShellIndex:
 class ResponseIndex:
     """Bounded response summaries, never operational authorization.
 
-    Unchanged Codex binding/file metadata reuse verification for at most three
-    seconds. Messages and sends still perform their own full live verification.
+    Unchanged Codex binding/file metadata reuse verification for at most 15
+    seconds, without renewal on cache hits. Messages, sends and discovery still
+    perform their own full live verification.
     """
-    CODEX_VERIFY_SECONDS = 3
+    CODEX_VERIFY_SECONDS = 15
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -711,6 +1168,8 @@ class ResponseIndex:
         with self.lock:
             for agent in agents:
                 if agent.get('cli') == 'codex' and not agent.get('capabilities', {}).get('structured_messages'):
+                    self.codex_paths.pop(agent['id'], None)
+                    self.cache.pop(agent['id'], None)
                     continue  # A terminal preview cannot prove a response exists.
                 try:
                     binding = tuple(agent.get(key) for key in ('id', 'cli', 'server', 'pane', 'terminal',
@@ -726,11 +1185,12 @@ class ResponseIndex:
                     else:
                         verified = None
                     if verified is None:
+                        self.codex_paths.pop(agent['id'], None)
                         path = transcript(agent)
                         before = path.stat()
                         if agent.get('cli') == 'codex':
                             identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                            self.codex_paths[agent['id']] = (binding, time.monotonic(), path, identity)
+                            self.codex_paths[agent['id']] = (binding, now, path, identity)
                     stamp = (binding, str(path), before.st_dev, before.st_ino,
                              before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                     cached = self.cache.get(agent['id'])
@@ -746,6 +1206,8 @@ class ResponseIndex:
                     after = path.stat()
                     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                             after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        self.codex_paths.pop(agent['id'], None)
+                        self.cache.pop(agent['id'], None)
                         continue
                     fingerprint = response_fingerprint(data)
                     timestamp = response_timestamp(data)
@@ -754,6 +1216,7 @@ class ResponseIndex:
                     timestamps[agent['id']] = timestamp
                 except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
                     self.codex_paths.pop(agent['id'], None)
+                    self.cache.pop(agent['id'], None)
                     continue  # Unknown evidence never clears/rearms read state.
             live = {agent['id'] for agent in agents}
             self.cache = {key: value for key, value in self.cache.items() if key in live}
@@ -1097,7 +1560,7 @@ class ConversationSearch:
         return result
 
 
-PR_ACTIONS = frozenset(('review', 'rereview', 'approve', 'post', 'show-comments', 'address-comments', 'commit-push'))
+PR_ACTIONS = frozenset(('review', 'rereview', 'approve', 'post', 'show-comments', 'address-comments', 'commit-push', 'request-rereview', 'resolve-comments', 'resolve-conflicts', 'merge'))
 
 
 def validate_pr_action(value):
@@ -1111,11 +1574,21 @@ def validate_pr_action(value):
 
 
 def pr_action_matches(snapshot, action):
-    return (snapshot.get('status') == 'ok' and snapshot.get('stale') is False
-            and snapshot.get('truncated') is False
-            and snapshot.get('snapshot_id') == action['snapshot_id']
-            and snapshot.get('change_tracking') == {key:action[key] for key in ('generation', 'version')}
-            and any(row.get('number') == action['number'] for row in snapshot.get('items', [])))
+    section = connectors.action_snapshot(snapshot, action)
+    if section is None or action['action'] != 'merge':
+        return section is not None
+    # The same snapshot can outlive its Merge report. Recheck at submission,
+    # not at acknowledgment (a receipt only records that text was forwarded).
+    row = next(item for item in section['items'] if item['number'] == action['number'])
+    try:
+        report = connectors.readiness_reports(row, datetime.now(timezone.utc)).get('merge_readiness')
+    except ValueError:
+        return False
+    status = row.get('merge_status')
+    return bool(report and report['state'] == 'ELIGIBLE' and report['executor']['state'] == 'SUPPORTED'
+                and connectors.pr_url(row.get('url')) == (section['repository'], action['number'])
+                and (status is None or (status['state'] != 'CONFLICTING'
+                     and all(status[key] == report[key] for key in ('head_sha', 'base_sha', 'base_ref')))))
 
 
 class SubmissionJournal:
@@ -1176,6 +1649,13 @@ class SubmissionJournal:
                 db.execute("ALTER TABLE requests ADD COLUMN conversation_key TEXT NOT NULL DEFAULT ''")
             if 'provider_home' not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN provider_home TEXT NOT NULL DEFAULT ''")
+            db.execute('CREATE INDEX IF NOT EXISTS receipt_observed_uuid ON requests(observed_uuid)')
+            db.execute('CREATE INDEX IF NOT EXISTS review_receipt_binding ON requests(thread,session_key,provider,state)')
+            # Keep ordinary traffic out of the bounded review scan, including
+            # existing journals. No payload text is stored in the index.
+            db.execute('''CREATE INDEX IF NOT EXISTS review_action_binding
+                          ON requests(thread,session_key,provider,state)
+                          WHERE instr(payload, '"pr_action"') > 0''')
 
         self.attachments = attachments.Store(self)
 
@@ -1244,7 +1724,8 @@ class SubmissionJournal:
             result['command'] = '/clear'
             result['created_at'] = row['created_at']
         if text.startswith('/model '):
-            result.update(requested_model=text[7:], model_change_state='confirmed' if row['state'] == 'observed' and row['detail'] == 'Matching Codex model settings observed' else 'unverified')
+            result.update(requested_model=text[7:], requested_model_at=row['created_at'],
+                          model_change_state='confirmed' if row['state'] == 'observed' and row['detail'] == 'Matching Codex model settings observed' else 'unverified')
         name = rename_argument(text)
         if name is not None and row['state'] == 'observed' and row['command_ack'] == 'Session renamed to: ' + name:
             result['command_ack'] = row['command_ack']
@@ -1493,6 +1974,90 @@ class SubmissionJournal:
             db.execute('INSERT INTO reconciliation_audit (request_id,thread,old_state,evidence_token,candidate_uuid,decision,reason,timestamp,prompt_hash) VALUES (?,?,?,?,?,?,?,?,?)', (row['request_id'], row['thread'], row['state'], evidence['evidence_token'], chosen, payload['decision'], reason, time.time(), hashlib.sha256(evidence['text'].encode()).hexdigest()))
             db.execute('UPDATE requests SET state=?,detail=?,observed_uuid=? WHERE request_id=?', (state, detail, chosen, row['request_id']))
             return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone())
+
+    def review_origins(self, agent, path):
+        """Bounded read-only receipt candidates, not authorization or copied history.
+
+        recent() must independently find the unique exact saved user turn in its
+        existing byte window. Do not call connect(): even a read there expires
+        pending receipts and writes the journal.
+        """
+        if (agent.get('cli', 'claude') != 'claude' or not isinstance(agent.get('id'), str)
+                or not re.fullmatch(r'[a-f0-9]{64}', agent['id'])
+                or not isinstance(agent.get('session'), str)):
+            return []
+        try:
+            info = path.stat()
+            db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=1)
+            db.row_factory = sqlite3.Row
+            deadline = time.monotonic() + 0.1
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            try:
+                # Only review requests compete for the ambiguity budget. The
+                # journal serializes literal field names with json.dumps; narrow
+                # the indexed scan before decoding, without requiring SQLite JSON1.
+                rows = db.execute('''SELECT request_id,thread,session_key,source,dev,inode,offset,
+                    observed_uuid,payload FROM requests
+                    WHERE thread=? AND session_key=? AND provider='claude' AND state='observed'
+                    AND forwarded_at>0 AND source=? AND dev=? AND inode=?
+                    AND offset>=0 AND offset<=? AND length(payload)<=65536
+                    AND observed_uuid IS NOT NULL AND instr(payload, '"pr_action"') > 0
+                    ORDER BY rowid DESC''',
+                    (agent['id'], agent['session'], str(path), info.st_dev, info.st_ino, info.st_size))
+                unique = []
+                candidates = 0
+                for row in rows:
+                    if time.monotonic() >= deadline:
+                        return []
+                    try:
+                        payload = json.loads(row['payload'])
+                        action = validate_pr_action(payload['pr_action'])
+                    except (ValueError, TypeError, KeyError, RecursionError):
+                        continue
+                    if action['action'] not in ('review', 'rereview'):
+                        continue
+                    candidates += 1
+                    if candidates > 128:
+                        return []  # Never silently omit an older overlapping request.
+                    owners = db.execute('SELECT request_id FROM requests WHERE observed_uuid=? LIMIT 2',
+                                        (row['observed_uuid'],)).fetchall()
+                    if len(owners) == 1:
+                        unique.append((row, payload, action))
+            finally:
+                db.close()
+        except (OSError, ValueError, sqlite3.Error):
+            return []
+        result, total = [], 0
+        for row, payload, action in unique:
+            try:
+                if (not isinstance(row['request_id'], str) or str(uuid.UUID(row['request_id'])) != row['request_id']
+                        or not isinstance(row['observed_uuid'], str)
+                        or str(uuid.UUID(row['observed_uuid'])) != row['observed_uuid']
+                        or type(row['offset']) is not int):
+                    continue
+                if (set(payload) != {'request_id', 'thread', 'text', 'pr_action'}
+                        or payload['thread'] != agent['id'] or payload['request_id'] != row['request_id']):
+                    continue
+                text = payload['text']
+                if (not isinstance(text, str)
+                        or not 0 < len(text.encode('utf-8')) <= 32768
+                        or any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) < 160 for c in text)):
+                    continue
+                verb = 'Review' if action['action'] == 'review' else 'Re-review'
+                # Generic identity check only. The client still requires the exact
+                # fixed Harken prompt; journal text cannot invent that contract.
+                target = re.match(re.escape(verb) + r' (https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]{0,9})) using the PR skill and a read-only subagent\.', text)
+                if not target or int(target.group(2)) != action['number']:
+                    continue
+                total += len(text.encode('utf-8'))
+                if total > 256 * 1024:
+                    return []
+                result.append({key: row[key] for key in ('request_id', 'source', 'dev', 'inode', 'offset',
+                                                        'session_key', 'observed_uuid')} |
+                              {'text': text, 'action': action['action']})
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+        return result
 
     def status(self, thread, session_key=''):
         with self.lock, self.connect() as db:
@@ -1780,9 +2345,171 @@ def save_qr_svg(url, module, destination):
             os.unlink(temporary)
 
 
-def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False, qr_file=None, connectors_config=None, rotate_token=False, show_token=False):
+def runtime_directory():
+    # sshd resolves this name on every forwarded connection. It must stay
+    # protected even when Harken (or the whole login session) is absent.
+    for parent in (Path('/run'), Path('/run/user')):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Unsafe runtime directory hierarchy')
+    return Path('/run/user') / str(os.getuid())
+
+
+class PrivateHTTPServer(socketserver.ThreadingUnixStreamServer):
+    """HTTP over a private Linux socket. The port is a client Host, not a TCP bind."""
+    daemon_threads = True
+
+    def __init__(self, port, handler):
+        self.server_port = port
+        self._owner = None
+        self._identity = None
+        try:
+            directory = runtime_directory()
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700):
+                raise ValueError('Expected an owner-only 0700 runtime directory')
+            path = directory / f'harken-{port}.sock'
+            super().__init__(str(path), handler)
+        except OSError as exc:
+            raise ValueError('Cannot open private socket; check /run/user/<uid> and whether Harken is already running') from exc
+
+    def server_bind(self):
+        path = Path(self.server_address)
+        # Keep the lock inode across restarts. A second start must not unlink
+        # the first listener, even when using a different state directory.
+        self._owner = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        info = os.fstat(self._owner)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError('Unsafe private listener lock')
+        fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            existing = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISSOCK(existing.st_mode) or existing.st_uid != os.getuid():
+                raise ValueError('Refusing to replace a non-Harken socket path')
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    path.unlink()  # stale after an unclean exit
+                else:
+                    raise ValueError('Private listener is already in use')
+        super().server_bind()
+        self._identity = path.lstat()
+        path.chmod(0o600)
+
+    def server_close(self):
+        try:
+            super().server_close()
+            if self._identity is not None:
+                path = Path(self.server_address)
+                try:
+                    if os.path.samestat(path.lstat(), self._identity):
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+                self._identity = None
+        finally:
+            if self._owner is not None:
+                os.close(self._owner)
+                self._owner = None
+
+
+UI_ASSETS = MappingProxyType({
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
+    '/favicon.png': ('favicon.png', 'image/png'),
+    '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/code-viewer.js': ('code-viewer.js', 'text/javascript; charset=utf-8'),
+    '/vendor/highlight.min.js': ('vendor/highlight.min.js', 'text/javascript; charset=utf-8'),
+    '/vendor/marked.js': ('vendor/marked.js', 'text/javascript; charset=utf-8'),
+    '/vendor/purify.js': ('vendor/purify.js', 'text/javascript; charset=utf-8'),
+    '/style.css': ('style.css', 'text/css; charset=utf-8'),
+})
+UI_ASSET_MAX_BYTES = 4 * 1024 * 1024
+UI_BUNDLE_MAX_BYTES = 16 * 1024 * 1024
+
+
+def capture_ui_bundle(directory):
+    """Capture a bounded startup snapshot, never a per-request checkout read.
+
+    This pairs the running process with its captured UI, not a signed release or
+    protection against a malicious process running as the same local user.
+    """
+    directory = Path(directory)
+    assets, stamps, total = {}, {}, 0
+
+    def stamp(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    for route, (name, kind) in UI_ASSETS.items():
+        path = directory / name
+        before = stamp(path)
+        stamps[path] = before
+        if before is None or not stat.S_ISREG(before[2]):
+            continue  # Absent/unavailable assets stay unavailable until restart.
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                opened = os.fstat(stream.fileno())
+                if (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_size,
+                        opened.st_mtime_ns, opened.st_ctime_ns) != before:
+                    raise ValueError('Installed UI changed during startup; retry after edits finish')
+                if before[3] > UI_ASSET_MAX_BYTES:
+                    raise ValueError('Installed UI asset exceeds the startup size limit')
+                content = stream.read(UI_ASSET_MAX_BYTES + 1)
+                after = os.fstat(stream.fileno())
+                if (after.st_dev, after.st_ino, after.st_mode, after.st_size,
+                        after.st_mtime_ns, after.st_ctime_ns) != before:
+                    raise ValueError('Installed UI changed during startup; retry after edits finish')
+        except OSError:
+            raise ValueError('Installed UI cannot be captured safely at startup') from None
+        total += len(content)
+        if len(content) > UI_ASSET_MAX_BYTES or total > UI_BUNDLE_MAX_BYTES:
+            raise ValueError('Installed UI exceeds the startup bundle size limit')
+        assets[route] = (content, kind)
+    if any(stamp(path) != before for path, before in stamps.items()):
+        raise ValueError('Installed UI changed during startup; retry after edits finish')
+
+    digest = hashlib.sha256(b'harken-ui-bundle-v1\0')
+    for route, (name, kind) in sorted(UI_ASSETS.items()):
+        content = assets[route][0] if route in assets else None
+        digest.update(json.dumps([route, name, kind, None if content is None else len(content)],
+                                 separators=(',', ':')).encode() + b'\0')
+        if content is not None:
+            digest.update(content)
+    revision = digest.hexdigest()
+    if '/' in assets:
+        try:
+            index = assets['/'][0].decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Installed UI index is not valid UTF-8') from None
+        if index.count('<head>') != 1:
+            raise ValueError('Installed UI index requires one head element')
+        index = index.replace('<head>', '<head><meta name="harken-ui-bundle" content="' + revision + '">', 1)
+        for route, (name, _) in UI_ASSETS.items():
+            if route == '/':
+                continue
+            pattern = r'\b(src|href)=([\'\"])((?:\./|/)?' + re.escape(name) + r')\2'
+            index = re.sub(pattern, lambda match: match[1] + '=' + match[2] + match[3]
+                           + '?bundle=' + revision + match[2], index)
+        assets['/'] = (index.encode('utf-8'), assets['/'][1])
+    return revision, MappingProxyType(assets)
+
+
+def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False, qr_file=None, connectors_config=None, rotate_token=False, show_token=False, relay_input=False):
     if not state_dir:
         raise ValueError('An explicit private state directory is required')
+    ui_bundle_revision, ui_assets = capture_ui_bundle(ROOT / 'ui')
     if public is not None:
         public = public_origin(public)
     if qr_file:
@@ -1790,7 +2517,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         # QR output must never replace persistent credentials, lock inodes,
         # journals, or configuration. Ordinary phone.svg destinations still work.
         resolved = destination.resolve()
-        reserved = {'auth-token', 'auth-token.lock', 'config.json', 'thread-map.json', 'thread-map.lock'}
+        reserved = {'auth-token', 'auth-token.lock', 'config.json', 'thread-map.json', 'thread-map.lock', input_relay.NAME}
         reserved.update(name + suffix for name in ('submissions.sqlite3', 'thread-registry.sqlite3')
                         for suffix in ('', '-journal', '-wal', '-shm'))
         if (not destination.is_absolute() or destination.is_symlink()
@@ -1807,14 +2534,19 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         except ImportError as exc:
             raise ValueError('--qr requires the optional harken-server[qr] extra') from exc
     project_prs = connectors.ProjectPRs(connectors_config)
+    code_sources = code_viewer.Store(project_prs)
     journal = SubmissionJournal(state_dir)
     music = music_library.Store(journal)
     music_upload_slot = threading.BoundedSemaphore(1)
     registry = thread_registry.ThreadRegistry(state_dir)
     activity = thread_activity.Store(journal)
+    names = thread_names.Store(journal)
+    colors = project_colors.Store(journal)
+    response_statuses = response_status.Store(state_dir)
     project_views = connector_views.Store(journal)
     response_index = ResponseIndex()
     background_shells = BackgroundShellIndex()
+    loop_statuses = LoopStatusIndex(state_dir)
     dictation.configure_gateway(load_voice_gateway(state_dir))
     def live_agents():
         discovered = discover()
@@ -1824,21 +2556,36 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 hashlib.sha256('\0'.join([a['server'], a['pane'], a['terminal'], sid]).encode()).hexdigest() == a['id']
                 for sid in allowed)))), complete=getattr(discovered, 'complete', True))
 
-    def ordered_threads(reorder=None):
+    inputs = input_relay.Relay(lambda event, binding: resolve_input(event, binding, live_agents()))
+
+    def ordered_threads(reorder=None, rename=None):
         # Bind /clear and authorize before assigning/exporting. Discovery runs
         # under the registry's cross-process lock. Never route CLI work by number.
         def discover_ordered():
             agents = live_agents()
             current = [a for a in agents
                 if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')]
+            named = names.decorate(current)
+            if rename is not None:
+                agent = next((a for a in current if a['id'] == rename['thread']), None)
+                if agent is None:
+                    raise LookupError('Session ended, changed, or not allowed')
+                fields = names.save(agent, rename['mode'], rename['title'], rename['revision'])
+                next(a for a in named if a['id'] == agent['id']).update(fields)
             responses, response_times = response_index.scan(current, include_times=True)
-            decorated = activity.observe(current, responses, response_times)
-            hints = background_shells.decorate(decorated)
+            decorated = activity.observe(named, responses, response_times)
+            sample_agents = thread_registry.Discovery(decorated, complete=getattr(agents, 'complete', True))
+            hints = loop_statuses.decorate(background_shells.decorate(sample_agents))
             return thread_registry.Discovery(hints, complete=getattr(agents, 'complete', True))
-        result = registry.lookup(discover_ordered, reorder=reorder)
+        result = registry.lookup(discover_ordered, reorder=reorder, fresh=rename is not None)
+        result['threads'] = colors.decorate(result['threads'])
+        for row in result['threads']:
+            if pending := inputs.waiting(row['id']):
+                row['pending_input'] = pending
         pr_counts, pr_updates = project_prs.summaries((a.get('project') for a in result['threads']), project_views)
-        return {'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
-                'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'order_revision': result['order_revision'],
+        return {'voice_instance': voice_instance, 'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
+                'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'thread_names_enabled': True, 'order_revision': result['order_revision'],
+                'discovery_complete': result['discovery_complete'],
                 'project_pr_counts': pr_counts, 'project_pr_updates': pr_updates,
                 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home', 'response_token')} for a in result['threads']]}
 
@@ -1846,6 +2593,9 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     # A failed duplicate-port start must never rotate the running server's token.
     token = None
     conversation_search = ConversationSearch(secrets.token_bytes(32))
+    # Bind cloud requests to the provider listing for this server lifetime.
+    # A restart can change the gateway without changing the URL or bearer.
+    voice_instance = uuid.uuid4().hex
     dictation_slot = threading.BoundedSemaphore(1)
     speech_slot = threading.BoundedSemaphore(2)
     class Handler(BaseHTTPRequestHandler):
@@ -1859,6 +2609,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Harken-UI-Bundle', ui_bundle_revision)
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()')
                 self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
@@ -1885,6 +2636,14 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 return self.reply(403, {'error': 'Cross-origin submission forbidden'})
             if self.headers.get('Sec-Fetch-Site') == 'cross-site':
                 return self.reply(403, {'error': 'Cross-site submission forbidden'})
+            bundle_headers = self.headers.get_all('X-Harken-UI-Bundle', [])
+            if bundle_headers and (len(bundle_headers) != 1
+                    or not re.fullmatch(r'[a-f0-9]{64}', bundle_headers[0])
+                    or bundle_headers[0] != ui_bundle_revision):
+                # Reject stale browser work before reading any body or touching
+                # discovery, receipts, acknowledgments, settings, or providers.
+                self.close_connection = True
+                return self.reply(409, {'error': 'UI bundle changed. Reload Harken before submitting; nothing sent or saved.'})
             music_path = urlsplit(self.path)
             if music_path.path in ('/api/music/upload', '/api/music/settings'):
                 try:
@@ -1961,7 +2720,10 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                                     or receipt['state'] not in ('accepted', 'observed') or receipt['forwarded_at'] <= 0
                                     or json.loads(receipt['payload']).get('pr_action') != action):
                                 raise ValueError('Accepted matching Harken PR action receipt required')
-                            result = project_views.acknowledge_action(snapshot, payload['generation'], payload['version'], payload['snapshot_id'], payload['number'])
+                            selected = connectors.action_snapshot(snapshot, action)
+                            if selected is None:
+                                raise ValueError('Exact fresh PR repository section required')
+                            result = project_views.acknowledge_action(selected, payload['generation'], payload['version'], payload['snapshot_id'], payload['number'])
                     except ValueError:
                         return self.reply(409, {'error': 'Project snapshot changed or is not fresh; refresh before acknowledging'})
                     row = next(item for item in result['items'] if item['number'] == payload['number'])
@@ -1972,6 +2734,30 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(400, {'error': 'Exact thread and producer view version required'})
                 except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
                     return self.reply(503, {'error': 'Project view acknowledgment unavailable; nothing retried'})
+            if self.path == '/api/thread-name':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if (len(self.headers.get_all('Content-Length', [])) != 1
+                            or not 0 < length <= thread_names.MAX_BODY or self.headers.get('Transfer-Encoding')
+                            or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'):
+                        self.close_connection = True
+                        return self.reply(400, {'error': 'Bounded thread name JSON required'})
+                    self.connection.settimeout(10)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError('Incomplete thread name request')
+                    payload = thread_names.parse_payload(raw)
+                    # Fresh discovery, shared display CAS and map export are serialized
+                    # with listing/order exports. Never send /rename or agent input.
+                    return self.reply(200, ordered_threads(rename=payload))
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Exact live thread, mode, bounded title and revision required'})
+                except LookupError:
+                    return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                except thread_names.TitleConflict:
+                    return self.reply(409, {'error': 'Thread name changed; refresh before saving again'})
+                except (OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
+                    return self.reply(503, {'error': 'Thread name save unconfirmed; refresh before trying again; nothing retried'})
             if self.path == '/api/thread-activity':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -2035,6 +2821,10 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         return self.reply(400, {'error': 'Bounded JSON body required'})
                     self.connection.settimeout(15)
                     payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError('Invalid dictation request')
+                    if payload.get('provider') != 'local' and payload.pop('voice_instance', None) != voice_instance:
+                        return self.reply(409, {'error': 'Voice configuration changed. Reconnect and review the provider.'})
                     if not dictation_slot.acquire(blocking=False):
                         return self.reply(429, {'error': 'A transcription is already in progress. No request queued.'})
                     try:
@@ -2053,6 +2843,10 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         return self.reply(400, {'error': 'Bounded JSON body required'})
                     self.connection.settimeout(15)
                     payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError('Invalid speech request')
+                    if payload.pop('voice_instance', None) != voice_instance:
+                        return self.reply(409, {'error': 'Voice configuration changed. Reconnect and review the provider.'})
                     if not speech_slot.acquire(blocking=False):
                         return self.reply(429, {'error': 'Read-back is busy. No request queued.'})
                     try:
@@ -2081,15 +2875,26 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     return self.reply(503, {'error': 'Screenshot storage unavailable; nothing sent'})
             if self.path == '/api/queue':
                 return self.reply(410, {'error': 'Harken queue retired. Send directly to the CLI; legacy items are retained but never dispatched.'})
-            if self.path not in ('/api/send', '/api/reconcile', '/api/model', '/api/interrupt'):
+            if self.path not in ('/api/send', '/api/reconcile', '/api/model', '/api/interrupt', '/api/input'):
                 return self.reply(404, {'error': 'Unknown endpoint'})
             try:
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 < length <= 200000 or self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
                     return self.reply(400, {'error': 'Bounded JSON body required'})
                 self.connection.settimeout(10)
+                if self.path == '/api/input':
+                    if (length > 1024 or len(self.headers.get_all('Content-Length', [])) != 1
+                            or (origin is not None and not bundle_headers)):
+                        return self.reply(400, {'error': 'Bounded current input decision required'})
+                    try:
+                        return self.reply(200, inputs.reply(self.rfile.read(length)))
+                    except (KeyError, TypeError, ValueError, RecursionError):
+                        return self.reply(409, {'error': 'Input changed, expired or invalid'})
                 payload = json.loads(self.rfile.read(length))
                 agents = live_agents()
+                if (self.path != '/api/reconcile' and isinstance(payload, dict)
+                        and isinstance(payload.get('thread'), str) and inputs.waiting(payload['thread'])):
+                    return self.reply(409, {'error': 'Waiting for input'})
                 if self.path != '/api/send' and isinstance(payload, dict) and any(a['id'] == payload.get('thread') and a.get('cli') == 'codex' and not ((self.path == '/api/interrupt' and a.get('capabilities', {}).get('interrupt') is True) or (self.path == '/api/model' and a.get('capabilities', {}).get('change_model') is True)) for a in agents):
                     return self.reply(403, {'error': 'This operation is unavailable for Codex; no input sent'})
                 if self.path == '/api/interrupt':
@@ -2175,12 +2980,23 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 if parsed.path == '/api/queue':
                     return self.reply(410, {'error': 'Harken queue retired. Legacy items are retained but never dispatched.'})
                 if parsed.path == '/api/dictation/providers' and not parsed.query:
-                    return self.reply(200, dictation.providers())
+                    return self.reply(200, dict(dictation.providers(), voice_instance=voice_instance))
                 if parsed.path == '/api/health':
-                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1, 'music_library': True})
+                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1, 'music_library': True, 'ui_bundle_revision': ui_bundle_revision})
                 try:
                     if parsed.path == '/api/threads':
                         return self.reply(200, ordered_threads())
+                    if parsed.path == '/api/input':
+                        match = re.fullmatch(r'thread=([0-9a-f]{64})', parsed.query)
+                        if not match:
+                            return self.reply(400, {'error': 'Exact thread required'})
+                        thread = match[1]
+                        request_id = inputs.waiting(thread)
+                        try:
+                            result = inputs.handle(thread, request_id) if request_id else None
+                        except ValueError:
+                            result = None
+                        return self.reply(200, {'input': result})
                     agents = live_agents()
                     if parsed.path in ('/api/search', '/api/search/exchange'):
                         try:
@@ -2200,6 +3016,49 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                             return self.reply(200, result)
                         except SearchError as exc:
                             return self.reply(exc.status, {'error': exc.detail})
+                    if parsed.path == '/api/project-files':
+                        try:
+                            thread, relative = code_viewer.project_parameters(parsed.query, parsed.fragment)
+                            matches = [a for a in agents if a.get('id') == thread]
+                            if (len(matches) != 1 or code_viewer.binding(matches[0]) is None
+                                    or matches[0].get('status') in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')):
+                                raise code_viewer.ProjectFileError(404)
+                            agent = matches[0]
+                            pinned = code_viewer.binding(agent)
+                            protected = [state_dir]
+                            if qr_file:
+                                protected.append(qr_file)
+                            if connectors_config:
+                                protected.append(connectors_config)
+                            if project_prs.inbox:
+                                protected.append(project_prs.inbox)
+                            result = code_viewer.read_project(agent, relative, protected=protected)
+                            current = [a for a in live_agents() if a.get('id') == thread]
+                            if (len(current) != 1 or code_viewer.binding(current[0]) != pinned
+                                    or current[0].get('status') in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')):
+                                raise code_viewer.ProjectFileError(404)
+                            return self.reply(200, result)
+                        except code_viewer.ProjectFileError as exc:
+                            return self.reply(exc.status, {'error': exc.detail})
+                    if parsed.path == '/api/code':
+                        try:
+                            query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+                            if (parsed.fragment or set(query) != {'thread', 'source'}
+                                    or any(len(values) != 1 or not re.fullmatch(r'[a-f0-9]{64}', values[0])
+                                           for values in query.values())):
+                                raise ValueError()
+                        except ValueError:
+                            return self.reply(400, {'error': 'Exact thread and source IDs required'})
+                        agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
+                        if not agent or code_viewer.binding(agent) is None:
+                            return self.reply(404, {'error': 'Code source unavailable'})
+                        snapshot = code_sources.snapshot(agent)
+                        result = code_sources.read_source(snapshot, query['source'][0])
+                        if (result is None or not code_sources.is_current(snapshot)
+                                or not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                           for a in live_agents())):
+                            return self.reply(404, {'error': 'Code source unavailable'})
+                        return self.reply(200, result)
                     if parsed.path == '/api/project-prs':
                         try:
                             query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
@@ -2210,10 +3069,15 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         agent = next((a for a in agents if a['id'] == query['thread'][0]), None)
                         if not agent:
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        code_snapshot = code_sources.snapshot(agent)
                         result = project_views.decorate(project_prs.read(agent.get('project')))
-                        # Do not return project data after the selected identity
-                        # vanished or changed while a snapshot was read.
-                        if not any((a['id'], a['session'], a.get('project')) == (agent['id'], agent['session'], agent.get('project')) for a in live_agents()):
+                        result = code_sources.decorate_prs(code_snapshot, result)
+                        if not code_sources.is_current(code_snapshot):
+                            for row in result.get('items', []):
+                                row.pop('code_sources', None)
+                        # Project data remains bound to the complete live terminal identity.
+                        if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                   and code_viewer.binding(a) is not None for a in live_agents()):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
                         return self.reply(200, result)
                     if parsed.path == '/api/models':
@@ -2285,37 +3149,57 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         if len(paths) != 1:
                             return self.reply(409, {'error': 'Transcript ambiguous'})
                         info = paths[0].stat()
+                        status_revision, status_mapping = response_statuses.snapshot(agent, paths[0])
+                        code_snapshot = code_sources.snapshot(agent)
+                        origin_candidates = journal.review_origins(agent, paths[0])
+                        origin_revision = hashlib.sha256(json.dumps(origin_candidates, sort_keys=True).encode()).hexdigest()
                         stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size,
-                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60))
+                                 info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60), status_revision,
+                                 code_snapshot.revision, origin_revision)
                         revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
                         if query.get('revision') == [revision]:
-                            return self.reply(200, {'unchanged': True, 'revision': revision})
-                        result = recent(paths[0])
+                            code_current = code_sources.snapshot(agent).revision == code_snapshot.revision
+                            if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                       and code_viewer.binding(a) is not None for a in live_agents()):
+                                return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                            if code_current:
+                                return self.reply(200, {'unchanged': True, 'revision': revision})
+                        result = recent(paths[0], review_origins=origin_candidates)
+                        result = response_statuses.decorate(agent, paths[0], result, status_mapping)
+                        result['messages'] = code_sources.decorate_messages(code_snapshot, result.get('messages', []))
                         after = paths[0].stat()
-                        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        code_current = code_sources.snapshot(agent).revision == code_snapshot.revision
+                        if not code_current:
+                            for message in result['messages']:
+                                message.pop('code_references', None)
+                        if not any(code_viewer.binding(a) == code_viewer.binding(agent)
+                                   and code_viewer.binding(a) is not None for a in live_agents()):
+                            return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
+                        if (code_current and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                                == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                             result['revision'] = revision
                         result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                         return self.reply(200, result)
                     return self.reply(404, {'error': 'Unknown endpoint'})
                 except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
                     return self.reply(503, {'error': 'Session data temporarily unavailable'})
-            files = {'/': ('index.html', 'text/html; charset=utf-8'),
-                     '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
-                     '/favicon.png': ('favicon.png', 'image/png'),
-                     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-                     '/vendor/marked.js': ('vendor/marked.js', 'text/javascript; charset=utf-8'),
-                     '/vendor/purify.js': ('vendor/purify.js', 'text/javascript; charset=utf-8'),
-                     '/style.css': ('style.css', 'text/css; charset=utf-8')}
-            if parsed.path not in files:
+            if parsed.path not in UI_ASSETS or parsed.path not in ui_assets:
                 return self.reply(404, {'error': 'Not found'})
-            name, kind = files[parsed.path]
-            try:
-                content = (ROOT / 'ui' / name).read_bytes()
-            except OSError:
-                return self.reply(503, {'error': 'Installed UI files unavailable. Restart Harken server after upgrading; reinstall the wheel if this persists.'})
+            if parsed.query or parsed.fragment:
+                try:
+                    query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+                    if parsed.fragment or set(query) != {'bundle'} or len(query['bundle']) != 1:
+                        raise ValueError()
+                except ValueError:
+                    return self.reply(400, {'error': 'Exact UI bundle revision required'})
+                if query['bundle'] != [ui_bundle_revision]:
+                    return self.reply(409, {'error': 'UI bundle changed. Reload Harken to load the running server UI.'})
+            content, kind = ui_assets[parsed.path]
             return self.reply(200, content, kind)
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('Choose a client forward port between 1 and 65535')
+    server = PrivateHTTPServer(port, Handler)
     try:
         token_store = auth_token.TokenStore(state_dir, rotate=rotate_token)
         token = token_store.token
@@ -2323,6 +3207,8 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         server.server_close()
         raise
     try:
+        if relay_input:
+            inputs.start(state_dir)
         allowed_hosts = {f'127.0.0.1:{server.server_port}', f'localhost:{server.server_port}'}
         allowed_origins = {'http://' + host for host in allowed_hosts}
         if public:
@@ -2330,10 +3216,13 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             allowed_origins.add(public)
         origin = public or f'http://127.0.0.1:{server.server_port}'
         private_url = f'{origin}/#token={token}'
-        print(f'Harken server: {origin}/', flush=True)
+        print(f'Private SSH/proxy destination: /run/user/{os.getuid()}/harken-{port}.sock (no TCP listener)', flush=True)
+        print(f'Harken client URL (requires a forward or HTTPS proxy): {origin}/', flush=True)
         print('Security: persistent token grants coordinated session control; no read-only mode. Restart does not revoke it. If a token, pairing URL, or QR is shared outside your authorized users, restart with --rotate-token and pair every client again.', flush=True)
         if show_token:
             print(f'Private pairing URL: {private_url}', flush=True)
+            if port == 4317:
+                print(f'Private desktop pairing code: {os.getuid()}:{token}', flush=True)
         if qr_file:
             try:
                 save_qr_svg(private_url, qr_module, qr_file)
@@ -2351,23 +3240,26 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         except KeyboardInterrupt:
             pass
     finally:
+        inputs.close()
         server.server_close()
         background_shells.close()
+        loop_statuses.close()
         token_store.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', action='version', version='harken-server 0.4.0')
-    parser.add_argument('--port', type=int, default=4317)
-    parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; Harken server remains on loopback')
+    parser.add_argument('--port', type=int, default=4317, help='Browser forward port and private socket suffix; desktop requires 4317. No TCP listener.')
+    parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; proxy to the owner-only Unix socket')
     access = parser.add_mutually_exclusive_group(required=True)
     access.add_argument('--allow-session', action='append', default=[], help='Exact Claude session UUID; repeat to allow more')
     access.add_argument('--discover', action='store_true', help='Authorize discovery and coordinated control of this user\'s live Herdr Claude and Codex sessions')
     parser.add_argument('--state-dir', required=True, help='Durable private directory outside HOME for credentials and the submission journal; optional config.json sets allowed_skills and voice_gateway')
+    parser.add_argument('--input-relay', action='store_true', help='Enable the private socket for explicitly configured native input hooks')
     parser.add_argument('--connectors-config', help='Private 0600 JSON with Harken inbox and project mappings; reads externally landed PR snapshots only')
     parser.add_argument('--rotate-token', action='store_true', help='Explicitly replace the persistent bearer token on this startup; all clients must pair again')
-    parser.add_argument('--show-token', action='store_true', help='Print the private fragment-token pairing URL explicitly; never use in shared logs')
+    parser.add_argument('--show-token', action='store_true', help='Print the private browser URL and (port 4317) desktop pairing code; never use in shared logs')
     parser.add_argument('--qr', action='store_true', help='Print a private URL QR (localhost for SSH forwarding, or --public-origin; requires qr extra)')
     parser.add_argument('--qr-file', help='Save/replace a private QR SVG at an absolute path outside HOME, instead of terminal QR')
     args = parser.parse_args()
@@ -2376,7 +3268,7 @@ def main():
     try:
         serve(args.port, set(args.allow_session), args.discover, state_dir=args.state_dir,
               public=args.public_origin, qr=args.qr, qr_file=args.qr_file, connectors_config=args.connectors_config,
-              rotate_token=args.rotate_token, show_token=args.show_token)
+              rotate_token=args.rotate_token, show_token=args.show_token, relay_input=args.input_relay)
     except ValueError as exc:
         parser.error(str(exc))
 

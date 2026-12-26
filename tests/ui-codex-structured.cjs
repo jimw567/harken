@@ -66,7 +66,7 @@ async function scenario(browser,base,native,mobile){
  assert.equal(await page.locator('#send-button').isDisabled(),true);assert.equal(await page.evaluate(()=>window.spoken.includes('Synthetic approval screen')),false,'Approval screen never becomes spoken assistant text');
  status='idle';await refresh();assert.equal(await page.locator('.terminal-preview').count(),0);
  catalogEnabled=true;capabilities.change_model=true;await page.locator('#model-trigger').click();await page.waitForFunction(()=>document.querySelectorAll('.model-choice').length===1);
- await page.locator('.model-choice').click();await page.waitForFunction(()=>!switchingModel);assert.equal(posts.at(-1).model,'fixture-next');assert.match(await page.locator('#picker-status').textContent(),/awaiting session confirmation/);
+ await page.locator('.model-choice').click();await page.locator('#picker-apply').click();await page.waitForFunction(()=>!switchingModel);assert.equal(posts.at(-1).model,'fixture-next');assert.match(await page.locator('#picker-status').textContent(),/awaiting a subsequent response model/);
  submission={...submission,state:'observed',model_change_state:'confirmed'};await refresh();assert.match(await page.locator('#picker-status').textContent(),/Confirmed by saved Codex/);await page.keyboard.press('Escape');
  contextClear={thread:id,request_id:'clear-fixture',state:'context-clear-requested',command:'/clear'};await refresh();await page.locator('#prompt').fill('After clear draft');assert.equal(await page.locator('#send-button').isDisabled(),true,'Stale clear conversation blocks input');
  contextClear={...contextClear,state:'context-changed'};await refresh();assert.equal(await page.locator('#send-button').isEnabled(),true,'Verified transition unblocks normal input');

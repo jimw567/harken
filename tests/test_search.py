@@ -22,7 +22,7 @@ class SearchTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.agent = dict(id='a' * 64, session='11111111-1111-4111-8111-111111111111',
-                          server='fixture', pane='p1', terminal='t1')
+                          server='fixture', pane='p1', terminal='t1', cli='claude', project='/fixture/project')
         self.path = self.root / (self.agent['session'] + '.jsonl')
         self.rows = []
         self.searcher = server.ConversationSearch(b'synthetic-secret' * 2)
@@ -64,7 +64,13 @@ class SearchTests(unittest.TestCase):
                 pass
             def server_close(self):
                 pass
-        with patch.object(server, 'ThreadingHTTPServer', FakeServer), patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43), patch('sys.stdout', io.StringIO()):
+        no_shells = type('NoShellIndex', (), {'decorate': lambda self, agents: agents, 'close': lambda self: None})()
+        with (patch.object(server, 'PrivateHTTPServer', FakeServer),
+              patch.object(server, 'claude_integration_installed', return_value=True),
+              patch.object(server, 'BackgroundShellIndex', return_value=no_shells),
+              patch.object(server, 'LoopStatusIndex', return_value=no_shells),
+              patch.object(server.secrets, 'token_urlsafe', return_value='f' * 43),
+              patch('sys.stdout', io.StringIO())):
             server.serve(4317, allowed or set(), discover_all=discover_all, state_dir=self.root / 'state')
         return captured['handler']
 

@@ -1,7 +1,12 @@
 """Synthetic only: never calls a live Herdr process."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import importlib.util
 import json
+import os
 from pathlib import Path
+import socket
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +15,179 @@ import uuid
 spec = importlib.util.spec_from_file_location('harken_server', Path(__file__).resolve().parents[1] / 'server.py')
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
+
+
+class PromptSocketTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(os.environ, HOME=str(self.root / 'home'), XDG_CONFIG_HOME=tmp.name,
+                         HERDR_SOCKET_PATH=str(self.root / 'wrong.sock'), HERDR_SESSION='wrong')
+        env.start()
+        self.addCleanup(env.stop)
+        cli = patch.object(server.subprocess, 'run', side_effect=AssertionError('Unexpected CLI call'))
+        self.cli = cli.start()
+        self.addCleanup(cli.stop)
+        self.path = self.root / 'herdr/sessions/fixture/herdr.sock'
+        self.text = '--synthetic\n\t"quoted" \\ \u2603'
+
+    def listen(self):
+        self.path.parent.mkdir(parents=True)
+        for parent in self.path.parents:
+            if parent == self.root:
+                break
+            parent.chmod(0o775)  # Herdr directories with a group-sharing umask.
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.settimeout(3)
+        listener.bind(str(self.path))
+        self.path.chmod(0o600)
+        listener.listen()
+        return listener
+
+    def send(self, session='fixture'):
+        return server.run('--session', session, 'agent', 'prompt', 'w1:p1', self.text)
+
+    def serve(self, listener, respond):
+        with listener.accept()[0] as peer:
+            peer.settimeout(3)
+            with peer.makefile('rb') as stream:
+                line = stream.readline(65536)
+            self.assertTrue(line.endswith(b'\n'))
+            request = json.loads(line)
+            self.assertIsInstance(request['id'], str)
+            self.assertEqual(request, {'id': request['id'], 'method': 'agent.prompt',
+                                       'params': {'target': 'w1:p1', 'text': self.text}})
+            reply = respond(request['id'])
+            if reply:
+                peer.sendall(reply[:5])
+                peer.sendall(reply[5:])
+
+    def success(self, rid):
+        return json.dumps({'id': rid, 'result': {'type': 'agent_prompted',
+                                                'agent': {'pane_id': 'w1:p1'}}}).encode() + b'\n'
+
+    def test_exact_wire_for_named_and_default_no_subprocess(self):
+        for session in ('fixture', 'default'):
+            if session == 'default':
+                del os.environ['XDG_CONFIG_HOME']
+                self.path = self.root / 'home/.config/herdr/herdr.sock'
+            with ThreadPoolExecutor(1) as pool:
+                worker = pool.submit(self.serve, self.listen(), self.success)
+                self.assertEqual(self.send(session)['type'], 'agent_prompted')
+                worker.result()
+        self.cli.assert_not_called()
+
+    def test_invalid_destination_never_falls_back(self):
+        for session in ('', '.', '..', '../fixture', 'a/b', 'a' * 65, 'fixture'):
+            with self.assertRaises(RuntimeError):
+                self.send(session)
+        with self.assertRaises(RuntimeError):
+            server.run('agent', 'prompt', 'w1:p1', self.text)
+        listener = self.listen()
+        self.path.chmod(0o666)
+        with self.assertRaises(RuntimeError):
+            self.send()
+        self.path.chmod(0o600)
+        with patch.object(os, 'geteuid', return_value=os.geteuid() + 1), self.assertRaises(RuntimeError):
+            self.send()
+        original = Path.lstat
+
+        def foreign_socket(path):
+            info = original(path)
+            if path == self.path:
+                fields = list(info)
+                fields[4] = os.geteuid() + 1  # st_uid
+                return os.stat_result(fields)
+            return info
+
+        with patch.object(Path, 'lstat', foreign_socket), self.assertRaises(RuntimeError):
+            self.send()
+        self.path.rename(self.root / 'actual.sock')
+        self.path.symlink_to(self.root / 'actual.sock')
+        with self.assertRaises(RuntimeError):
+            self.send()
+        self.path.unlink()
+        self.path.touch(mode=0o600)
+        with self.assertRaises(RuntimeError):
+            self.send()
+        listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            listener.accept()
+        self.cli.assert_not_called()
+
+    def test_wrong_peer_or_replaced_socket_receives_no_bytes(self):
+        listener = self.listen()
+        other = struct.pack('iII', 123, os.geteuid() + 1, os.getegid())
+        for guard in (patch.object(socket.socket, 'getsockopt', return_value=other),
+                      patch.object(os.path, 'samestat', return_value=False)):
+            with guard, self.assertRaises(RuntimeError):
+                self.send()
+            with listener.accept()[0] as peer:
+                self.assertEqual(peer.recv(1), b'')
+        self.cli.assert_not_called()
+
+    def test_bad_or_uncorrelated_acknowledgments(self):
+        listener = self.listen()
+        for reply in (lambda rid: b'', lambda rid: b'{bad}\n', lambda rid: self.success('wrong'),
+                      lambda rid: self.success(rid).rstrip(), lambda rid: self.success(rid).replace(b'w1:p1', b'w1:p2'),
+                      lambda rid: self.success(rid).replace(b'agent_prompted', b'agent_info'),
+                      lambda rid: b'{"error":"synthetic",' + self.success(rid)[1:],
+                      lambda rid: b'{"id":"wrong",' + self.success(rid)[1:]):
+            with ThreadPoolExecutor(1) as pool:
+                worker = pool.submit(self.serve, listener, reply)
+                with self.assertRaisesRegex(RuntimeError, '^Unconfirmed Herdr prompt$'):
+                    self.send()
+                worker.result()
+        with patch.object(server.herdr_prompt, '_MAX_REPLY', 32), ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(self.serve, listener, self.success)
+            with self.assertRaises(RuntimeError):
+                self.send()
+            worker.result()
+        self.cli.assert_not_called()
+
+    def test_stalled_response_times_out_without_retry(self):
+        listener = self.listen()
+        with patch.object(server.herdr_prompt, '_TIMEOUT', 0.2), self.assertRaises(RuntimeError):
+            self.send()
+        with listener.accept()[0] as peer:
+            peer.settimeout(1)
+            with peer.makefile('rb') as stream:
+                self.assertEqual(json.loads(stream.readline())['params']['text'], self.text)
+                self.assertEqual(stream.read(), b'')
+        listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            listener.accept()
+        self.cli.assert_not_called()
+
+    def test_journal_unknown_before_write_and_no_replay_after_disconnect(self):
+        listener = self.listen()
+        journal = server.SubmissionJournal(self.root / 'state')
+        agent = dict(id='a' * 64, server='fixture', pane='w1:p1', terminal='t1', session=str(uuid.uuid4()), status='idle')
+        current = dict(agent='claude', pane_id='w1:p1', terminal_id='t1', agent_status='idle',
+                       agent_session=dict(kind='id', value=agent['session']))
+        payload = dict(request_id=str(uuid.uuid4()), thread=agent['id'], text=self.text)
+        source = self.root / 'fixture.jsonl'
+        source.touch()
+
+        def disconnect(_):
+            with closing(journal.connect()) as db:
+                self.assertEqual(db.execute('SELECT state FROM requests').fetchone()[0], 'unknown')
+
+        self.cli.side_effect = None
+        self.cli.return_value = server.subprocess.CompletedProcess([], 0, json.dumps({'result': {'agent': current}}))
+        with patch.object(server, 'transcript', return_value=source), ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(self.serve, listener, disconnect)
+            self.assertEqual(journal.send(payload, [agent])['state'], 'unknown')
+            worker.result()
+            restarted = server.SubmissionJournal(self.root / 'state')
+            self.assertEqual(restarted.send(payload, [agent])['state'], 'unknown')
+        self.cli.assert_called_once()
+        self.assertEqual(self.cli.call_args.args[0], ['herdr', '--session', 'fixture', 'agent', 'get', 'w1:p1'])
+        listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            listener.accept()
 
 
 class JournalTests(unittest.TestCase):
@@ -59,9 +237,74 @@ class JournalTests(unittest.TestCase):
         self.assertGreater(saved['forwarded_at'],0)
         with self.assertRaises(ValueError):self.send(dict(payload,pr_action={**action,'number':43}))
         self.assertEqual(self.dispatches,1,'Changing action metadata cannot replay an existing request')
-        for bad in [None,{},dict(action,number=True),dict(action,number=0),dict(action,action='merge'),dict(action,version=2.0),dict(action,extra=True)]:
+        for bad in [None,{},dict(action,number=True),dict(action,number=0),dict(action,action='merge --admin'),dict(action,version=2.0),dict(action,extra=True)]:
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 self.send(dict(self.request,request_id=str(uuid.uuid4()),pr_action=bad))
+
+    def test_resolve_comments_action_receipt_is_durable_and_not_replayed(self):
+        action={'generation':'c'*32,'version':2,'snapshot_id':'d'*64,'number':42,'action':'resolve-comments'}
+        payload=dict(self.request,pr_action=action)
+        self.assertEqual(self.send(payload)['state'],'accepted')
+        self.assertEqual(self.send(payload)['state'],'accepted')
+        self.assertEqual(self.dispatches,1)
+        with self.journal.connect() as db:
+            saved=db.execute('SELECT payload FROM requests WHERE request_id=?',(payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload'])['pr_action'],action)
+        with self.assertRaises(ValueError): self.send(dict(payload,pr_action={**action,'action':'review'}))
+        self.assertEqual(self.dispatches,1)
+
+    def test_resolve_conflicts_forwards_only_original_prompt_with_durable_receipt(self):
+        action = {'generation':'c' * 32, 'version':2, 'snapshot_id':'d' * 64,
+                  'number':42, 'action':'resolve-conflicts'}
+        payload = dict(self.request, pr_action=action)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        with self.journal.connect() as db:
+            saved = db.execute('SELECT payload,forwarded_at FROM requests WHERE request_id=?',
+                               (payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload']), payload)
+        self.assertGreater(saved['forwarded_at'], 0)
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, pr_action={**action, 'action':'resolve-comments'}))
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, request_id=str(uuid.uuid4()), attachment_ids=[]))
+        self.assertEqual(self.dispatches, 1, 'No replay, rewrite, or direct repository operation')
+
+    def test_merge_receipt_forwards_once_without_repository_operation(self):
+        action = {'generation':'c' * 32, 'version':2, 'snapshot_id':'d' * 64,
+                  'number':42, 'action':'merge'}
+        payload = dict(self.request, pr_action=action)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        with self.journal.connect() as db:
+            saved = db.execute('SELECT payload FROM requests WHERE request_id=?',
+                               (payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload']), payload)
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, pr_action={**action, 'head_sha':'a' * 40}))
+        self.assertEqual(self.dispatches, 1)
+
+    def test_request_rereview_prompt_receipt_forwards_once_and_preserves_text(self):
+        action = {'generation':'c' * 32, 'version':2, 'snapshot_id':'d' * 64,
+                  'number':42, 'action':'request-rereview'}
+        payload = dict(self.request, pr_action=action)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.send(payload)['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        with self.journal.connect() as db:
+            saved = db.execute('SELECT payload FROM requests WHERE request_id=?',
+                               (payload['request_id'],)).fetchone()
+        self.assertEqual(json.loads(saved['payload']), payload)
+        for invalid in ('request_rereview', 'Request-rereview', 'request-rereview --notify'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                server.validate_pr_action({**action, 'action':invalid})
+        with self.assertRaises(ValueError):
+            self.send(dict(payload, pr_action={**action, 'head_sha':'a' * 40}))
 
     def test_interrupt_sends_only_one_escape_without_native_queue_claim(self):
         self.agent['status'] = self.current['agent_status'] = 'working'
@@ -873,6 +1116,8 @@ class JournalTests(unittest.TestCase):
             second = self.journal.select_model(payload, [self.agent])
             self.assertEqual(first['requested_model'], model)
             self.assertEqual(first['model_change_state'], 'unverified')
+            self.assertIsInstance(first['requested_model_at'], (float, int))
+            self.assertGreater(first['requested_model_at'], 0)
             self.assertEqual(first, second)
             self.assertEqual(self.dispatches, 1)
             self.source.write_text(json.dumps({'type': 'user', 'uuid': str(uuid.uuid4()), 'message': {'content': '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>' + model + '</command-args>'}}) + '\n')

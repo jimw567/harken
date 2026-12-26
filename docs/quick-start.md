@@ -1,12 +1,15 @@
 # Quick Start
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.4.0 from the unchanged published 0.2.3 beta. Development 0.4.0 is a breaking API requiring matching 0.4.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
 
 ## Install and Start
 
-Requirements: Linux, Python 3.10 or newer, compatible Herdr (0.8.0 supports the working/running input path), and an existing supported session. For development 0.4.0, install from this source checkout:
+If upgrading from TCP, follow [transport migration](../SECURITY.md#transport-migration)
+before stopping the old server.
+
+Requirements: Linux, Python 3.10 or newer, Herdr 0.9.5 or a compatible [private prompt socket](integration-findings.md), and an existing supported session. For development 0.4.0, install from this source checkout:
 
 ```sh
 python -m pip install .
@@ -35,9 +38,10 @@ Harken lists only Claude sessions that Herdr reports with a session ID, which ne
 
 Replace `SESSION_UUID` with the exact session identifier from `herdr --session main agent list`. Repeat `--allow-session` for more sessions. Alternatively, replace `--allow-session SESSION_UUID` with `--discover` to explicitly authorize discovery and selected-thread access to supported sessions for your account; keep the required `--state-dir`.
 
-Default startup prints only the loopback base URL, without a credential. For
-initial pairing, explicitly add `--show-token` to the startup command and open
-the private `/#token=...` URL on the same machine. `--qr` and `--qr-file` are also
+Default startup prints the private socket path and client URL without a credential.
+Use the updated desktop client or set up one of the transports below **before**
+opening the browser URL. Add `--show-token` privately at startup for the browser
+`/#token=...` URL and desktop `UID:token` code. See [migration](../SECURITY.md#transport-migration). `--qr` and `--qr-file` are also
 explicit credential-bearing pairing outputs; see [QR setup](mobile-browser.md).
 Anyone holding the token can access allowed conversations and enabled actions.
 Do not share it, log it, or include it in screenshots.
@@ -45,9 +49,9 @@ Do not share it, log it, or include it in screenshots.
 The server stores a high-entropy random 43-character base64url token from
 `secrets.token_urlsafe(32)` in state-dir `auth-token`, owned by your account with
 mode `0600`. Normal startup reuses it, so running clients retain their credential
-and can reconnect after routine restarts with the same state directory. The first
-startup of this implementation creates a persistent token rather than importing
-the previous ephemeral one: pair clients once after upgrading. A state-directory
+and can reconnect after routine restarts with the same state directory. Older
+ephemeral tokens are not imported. Transport migration reuses an existing
+persistent token with the same private state directory. A state-directory
 lock prevents concurrent servers sharing it; a failed listener bind does not
 rotate the token.
 
@@ -59,10 +63,11 @@ show Pair this device; an actually rejected saved token shows Update token.
 Connection failures show a retry notice without requesting a new token. Sign out
 with Forget this device on shared devices; closing a remembered tab is not logout.
 
-For another computer, use your own SSH local forward rather than exposing the server:
+On the trusted browser device, use OpenSSH with the exact socket path printed
+by your server (replace 1000 below with the remote account UID):
 
 ```sh
-ssh -N -L 4317:127.0.0.1:4317 USER@HOST
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4317:/run/user/1000/harken-4317.sock USER@HOST
 ```
 
 Open the explicit pairing URL through that forward. Use a trusted browser/device.

@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Aligned with T3 Code's pinned user keybinding reference at revision e305ce735b1616446523182d6b9b661a346db173:
 https://github.com/pingdotgg/t3code/blob/e305ce735b1616446523182d6b9b661a346db173/docs/user/keybindings.md
@@ -36,8 +36,8 @@ Settings dismissal never automatically focus the composer or open its keyboard.
 | Move through provider buttons | Up/Down |
 | Inspect focused provider | Enter or Space |
 | Close picker and restore trigger focus | Escape |
-| Jump to first nine visible threads | Mod+1 through Mod+9; Alt+1 through Alt+9 fallback |
-| Jump to visible threads 10-19 | Ctrl+Shift+0 through Ctrl+Shift+9; Alt+Shift+0..9 fallback; Cmd+Shift also on Mac |
+| Jump to numbered threads 1-9 | Alt+1 through Alt+9; Cmd+1..9 also on Mac |
+| Jump to numbered threads 10-19 | Alt+Shift+0..9; Cmd+Shift+0..9 also on Mac |
 | Send in default Enter mode | Enter |
 | Insert newline | Shift+Enter |
 | Send in configurable Mod+Enter mode | Mod+Enter |
@@ -46,16 +46,16 @@ Settings dismissal never automatically focus the composer or open its keyboard.
 
 Use Settings > General > Send shortcut to choose Enter or Mod+Enter; it is saved per browser/app profile. Settings > Shortcuts opens the keyboard reference. On phones, the CLI/model icon opens the picker directly from the composer; the model-picker shortcut remains available. The phone `+` More button opens image selection and Settings links. In development 0.4.0, keyboard send uses the same enabled-state, consent, identity, and delivery checks as clicking Send. Ordinary text and screenshot prompts are forwarded once even while working/running; the native CLI owns when to process them. Commands/skills/model changes remain idle/done-only and blocked by earlier unconfirmed accepted input. There is no queue shortcut or scheduler. Held Enter and IME composition do not submit. Plain Enter inserts a newline in Mod+Enter mode.
 
-T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, and interrupt shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken handles Mod+1..9 when the client delivers the event, but Chrome/Safari may reserve it for browser tabs. Use Alt+1..9 if intercepted, or the desktop app. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
+T3's queue/steer, send-and-next, new-thread launch, effort, permissions, workspace/branch, and interrupt shortcuts are not implemented because their actions are unsupported. Escape does not interrupt live work. Mod+Enter is not silently mapped to ordinary Send in default Enter mode because T3 gives it other semantics. Harken leaves Ctrl+number and Ctrl+Shift+number unhandled, including Ctrl+1, so browser tabs and host shortcuts retain those keys. Use Alt+1..9 for numbered threads; Mac Cmd+number support is unchanged. Ctrl+Tab remains a browser control on the web; use Alt+Q for recent threads. Browser Find remains native. Mod+Shift+F opens [active conversation search](conversation-search.md), a separate bounded server-side search over current authorized session transcripts, not archives.
 
 ![Synthetic thread-number search in the browser switcher](images/thread-switcher.png)
 
 Synthetic 0.4.0 browser fixture: type a number or search by thread, project, or
 server. No real session names are shown.
 
-Shift adds ten to the digit: Ctrl+Shift+0 selects thread 10, Ctrl+Shift+1 selects
-11, through Ctrl+Shift+9 for 19. Alt+Shift has the same mapping; Cmd+Shift is also
-accepted on Mac. These use the shared server numbering (filters hide rows without
+Shift adds ten to the digit: Alt+Shift+0 selects thread 10, Alt+Shift+1 selects
+11, through Alt+Shift+9 for 19. Cmd+Shift is also accepted on Mac; Ctrl+Shift+digits
+are left to the browser/host. These use the shared server numbering (filters hide rows without
 renumbering; reordering changes positions across clients), preserve drafts, and
 focus the selected composer's input on desktop only. Phone selection leaves the
 composer unfocused for reading results. Missing numbers do nothing. Numbered switching does not take over open dialogs/model
@@ -116,8 +116,10 @@ response/export but preserves their saved order slots and numbers; reorder is
 rejected until discovery is complete. This returns HTTP 503 with code
 `discovery_incomplete`, not a stale-order conflict: browser and rebuilt desktop
 clients explain that a Herdr server is unreachable or live discovery is incomplete
-and saving must wait for recovery. Repeated refresh alone cannot repair a
-persistently unreachable provider; no order save is automatically retried.
+and saving must wait for recovery. The warning survives ordinary refreshes until
+an authenticated listing reports `discovery_complete: true` or a new order
+save supersedes it. Missing rows or an unchanged revision alone do not prove
+recovery. No order save is automatically retried.
 Returning threads regain their prior slots.
 Only a complete discovery removes ended/absent identities from saved order. Overlapping GETs
 on one server share the same in-flight discovery/export result instead of each

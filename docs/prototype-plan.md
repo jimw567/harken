@@ -1,6 +1,6 @@
 # Harken prototype plan
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Status: Original proposed plan, 2026-12-14. Planning only; no implementation or live-session testing authorized by this document.
 

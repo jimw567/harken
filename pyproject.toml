@@ -23,6 +23,9 @@ Source = "https://github.com/jimw567/harken"
 
 [project.scripts]
 harken-server = "harken_server.server:main"
+harken-statusline = "harken_server.response_status:main"
+harken-loop-hook = "harken_server.loop_status:main"
+harken-input-hook = "harken_server.input_relay:main"
 
 [tool.setuptools]
 packages = ["harken_server"]

@@ -119,12 +119,12 @@ class ActivityHTTPTests(unittest.TestCase):
                  patch.object(server.time, 'monotonic', return_value=10) as clock:
                 expected = index.scan([row])
                 self.assertIsNotNone(expected[row['id']])
-                for now in (10.1, 11, 12.9):
+                for now in (10.1, 15, 24.9):
                     clock.return_value = now
                     self.assertEqual(index.scan([row]), expected)
                 self.assertEqual(verify.call_count, 1)
                 self.assertEqual(parse.call_count, 1)
-                clock.return_value = 13
+                clock.return_value = 25
                 self.assertEqual(index.scan([row]), expected)
                 self.assertEqual(verify.call_count, 2, 'Hits do not renew the TTL')
                 path.write_text('changed bytes')
@@ -139,7 +139,7 @@ class ActivityHTTPTests(unittest.TestCase):
                 index.scan([row])
                 count = verify.call_count
                 self.assertGreater(count, 3, 'Clock rollback is not a warm hit')
-                clock.return_value = 20
+                clock.return_value = 40
                 verify.side_effect = ValueError('Live identity changed')
                 self.assertEqual(index.scan([row]), {})
                 self.assertNotIn(row['id'], index.codex_paths)

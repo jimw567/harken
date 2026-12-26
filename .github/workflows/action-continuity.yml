@@ -1,0 +1,47 @@
+name: Action continuity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  action-continuity:
+    # Match the release checks' supported Playwright runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Prepare isolated test tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hosted RUNNER_TEMP is under HOME, where private test state is forbidden.
+          test_tmp=$(mktemp -d /tmp/harken-continuity.XXXXXX)
+          printf 'TMPDIR=%s\n' "$test_tmp" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/continuity-python"
+          npm install --prefix "$RUNNER_TEMP/continuity-node" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/continuity-node/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Backend origin and immutable bundle contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/continuity-python/bin/python" -B -m unittest discover -s tests -p test_review_origins.py
+          "$RUNNER_TEMP/continuity-python/bin/python" -B -m unittest discover -s tests -p test_ui_bundle.py
+      - name: Browser phone and native-bridge continuity
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/continuity-node/node_modules/playwright"
+          export CHROME_BIN="$(node -e 'console.log(require(process.env.PLAYWRIGHT_MODULE).chromium.executablePath())')"
+          for suite in ui-review-history ui-compaction-origins ui-review-completion ui-native-pr-completion ui-bundle-compatibility; do
+            node "tests/$suite.cjs"
+          done

@@ -1,12 +1,13 @@
 # Remote browser access (desktop and mobile)
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken uses the same browser UI and bearer-token authentication on desktop and
 mobile. Current development 0.4.0 requires matching 0.4.x components; published
 0.2.3 packages remain unchanged. See [compatibility](version-compatibility.md).
 Choose either path below; HTTPS is optional, not a replacement for SSH.
-The Harken backend stays on `127.0.0.1:4317` in both cases.
+Both routes end at the Linux user's private Unix socket. See [migration](../SECURITY.md#transport-migration).
+Use the exact socket path printed at startup, replacing example UID 1000 below.
 
 | Path | Browser address | What you manage |
 | --- | --- | --- |
@@ -22,7 +23,7 @@ threads, returning from Settings/search, and refreshing results do not focus it
 automatically, so the on-screen keyboard does not cover results while browsing.
 Drafts are preserved; tap the composer when ready to type.
 
-## Option 1: SSH forwarding (unchanged)
+## Option 1: SSH forwarding to the private socket
 
 Start the server on the session host:
 
@@ -36,13 +37,15 @@ startup requires explicit `--state-dir` and has coordinated sending available;
 there is no read-only server mode. Reuse the same directory across restarts to
 preserve sensitive delivery records and durable duplicate protection.
 
-On the computer where the browser runs, keep a local forward open:
+Use the exact socket path printed by Harken in both examples below. `1000` is
+an example Linux user ID, not a default. On the trusted computer where the
+browser runs, keep a local forward open:
 
 ```sh
-ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 USER@HOST
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:4317:/run/user/1000/harken-4317.sock USER@HOST
 ```
 
-Default startup prints only `http://127.0.0.1:4317`, with no credential. For
+Default startup prints the socket and client URL without a credential. For
 initial pairing, add `--show-token` to the startup command and privately open the
 printed `http://127.0.0.1:4317/#token=...` URL through the forward. Do not add
 `--public-origin` for this path. HTTP is confined to loopback; SSH protects the
@@ -50,8 +53,8 @@ network hop. No TLS certificate is required. Browser microphone permission is
 still required; loopback is treated as a potentially trustworthy context by
 supporting browsers.
 
-On a phone, configure the equivalent local forward in an SSH app on that phone
-and keep it connected. The phone's `127.0.0.1` is the phone, not the server.
+On a phone use an SSH app that supports remote Unix sockets, or use option 2.
+Keep the forward connected. The phone's `127.0.0.1` is the phone, not the server.
 Harken does not create or keep the tunnel alive, and iOS can suspend the SSH app.
 Do not forward the backend port onto a network interface.
 
@@ -92,7 +95,7 @@ certificate resources in this repository.
 harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR --public-origin https://harken.example.com:8443
 ```
 
-The backend still listens only on `127.0.0.1:4317`; `--public-origin` declares
+The backend still listens only on the private Unix socket; `--public-origin` declares
 which HTTPS browser origin is trusted and used in the printed base URL and any
 explicit pairing output. Add `--show-token` for an initial private fragment-token
 pairing URL, or use the explicit QR outputs below. `--public-origin` does not
@@ -110,7 +113,8 @@ Forwarded headers never determine authentication trust.
 
 ### Example user-managed Caddy proxy
 
-Run the proxy on the same host as Harken. This is a configuration template,
+Run the proxy as the same OS user on the same host as Harken. Do not relax
+socket or directory permissions for a separate proxy account. This is a configuration template,
 not a deployed service. `192.0.2.10` is an RFC 5737 documentation address:
 replace it with the host's actual approved LAN/VPN interface address, and
 replace the example hostname. Bind only that interface, not `0.0.0.0`.
@@ -136,7 +140,7 @@ files, or replace the paths explicitly for an administrator-managed service.
 https://harken.example.com:8443 {
     bind 192.0.2.10
     tls /scratch/{$USER}/harken-tls/fullchain.pem /scratch/{$USER}/harken-tls/privkey.pem
-    reverse_proxy 127.0.0.1:4317 {
+    reverse_proxy unix//run/user/1000/harken-4317.sock {
         header_up Host 127.0.0.1:4317
     }
 }
@@ -146,7 +150,7 @@ The upstream Host is deliberately fixed to `127.0.0.1:4317`. Preserve the
 browser's original `Origin` and `Authorization` headers; Caddy does so by default.
 Use the same rules with other proxies. Do not rewrite Origin to loopback, strip
 the bearer token, add permissive CORS, or derive trust from forwarded headers.
-TLS terminates at the proxy; the HTTP hop is local loopback only.
+TLS terminates at the proxy; the HTTP hop uses the private socket.
 
 No access logging is enabled in this example. Do not add credential/header
 logging, URL-fragment capture, or debug logging that reveals tokens or
@@ -165,7 +169,7 @@ and temporary cleanup. An absent file is initialized with a high-entropy random
 reuses it. A state-directory lock prevents concurrent servers using the same
 directory, and a failed listener bind does not rotate the credential.
 
-Default startup prints only the base URL, without a credential. Explicitly add
+Default startup prints the client URL and socket without credentials. Explicitly add
 `--show-token` at startup when you need a private pairing URL containing
 `/#token=...`, never an HTTP query. Open it privately; do not paste it into shared
 chat, logs, or screenshots. The UI removes the fragment and defaults to keeping
@@ -181,10 +185,11 @@ may lose it.
 
 When reconnecting through the token field, check Remember this device before
 Reconnect to save the newly verified token too. Persistence is off by default:
-opening a pairing link alone never opts you in. If it supplies a different token
-from a remembered grant (for example after server rotation), the old grant is
-cleared so later visits cannot restore that revoked token. Enable Remember this
-device again to persist the replacement after verification.
+opening a pairing link alone never opts you in. A different link token must pass
+same-origin `verifyBrowserToken()` before Harken clears the previous remembered
+grant. An old/rejected link, network failure or malformed health response leaves
+that grant unchanged. A verified replacement stays tab-only until fresh opt-in;
+late verification never erases another tab's newer Remember/Forget decision.
 
 This stores a bearer credential in this origin's `localStorage`, not an encrypted
 vault. Anyone using this browser profile or able to execute same-origin scripts
@@ -213,8 +218,10 @@ start the phone's local SSH forward on the same port before scanning: the QR
 points to the phone's loopback address. Camera decoding depends on terminal font,
 contrast, and size; explicit `--show-token` output provides the URL fallback.
 
-The first startup of this implementation creates a persistent credential; it
-does not import the old ephemeral token. Pair all clients once after upgrading.
+Startup creates a persistent credential only if absent; it does not import old
+ephemeral tokens. When [migrating from TCP](../SECURITY.md#transport-migration),
+keep the same private state directory and HTTPS origin. Reload the same tab
+without clearing browser storage to keep its grant.
 Thereafter a routine restart with the same state directory reuses the token:
 running clients retain their credential and can reconnect without a new token.
 This does not guarantee continuous connectivity through iOS suspension or a

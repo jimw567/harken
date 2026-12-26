@@ -1,6 +1,6 @@
 # Coordinated Submission and Input Guards
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Status: development 0.4.0, 2026-12-18. Every server starts with coordinated
 submission available and requires an explicit private durable `--state-dir`
@@ -21,7 +21,11 @@ remain unsupported. Commands, whitelisted skills, and model selection require
 idle/done and no earlier unconfirmed accepted input. Exact argument-free
 `/compact` submits directly without an additional Harken confirmation.
 
-Herdr 0.8.0's `AgentPromptParams` contains `target`, `text`, and optional `wait`,
+Harken uses [Herdr's private socket](integration-findings.md#current-prompt-transport)
+for prompt delivery, not command-line arguments. It does not fall back to the CLI
+or retry an unconfirmed request.
+
+In earlier tests, Herdr 0.8.0's `AgentPromptParams` contained `target`, `text`, and optional `wait`,
 not expected-session, draft, lease, or idempotency guards. On its working path,
 text is written immediately using bracketed paste and Enter is scheduled 300 ms
 later. There is no intentional interrupt or draft clearing. Harken spaces inline
@@ -42,6 +46,13 @@ ordinary receipts require distinct exact-text records after the saved offsets,
 assigned to older requests first; mismatches and already claimed UUIDs are skipped.
 Commands and unknown outcomes still use first-eligible-user-only evidence.
 Substrings never count; combined or differently recorded input may stay unobserved.
+
+Restoring PR review controls requires an unambiguous match between a review or
+re-review receipt and the saved conversation. Ordinary submissions do not use
+up the 128-candidate review limit, but their receipt IDs still participate in
+duplicate detection. If the limit or lookup budget is exceeded, the server
+withholds proof rather than returning a partial set. This does not extend the
+transcript window or authorize replay.
 
 Unknown acknowledgment blocks fresh sends for up to 30 seconds. Unconfirmed
 notifications expire after 30 seconds without replay; expiry releases the pending

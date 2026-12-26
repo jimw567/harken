@@ -2,7 +2,7 @@
 import contextlib
 from datetime import datetime, timezone
 import hashlib
-import http.client
+import private_http
 import importlib.util
 import io
 import json
@@ -357,6 +357,25 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(current, saved)
         self.assertEqual([row['id'] for row in current['threads']], desired)
 
+    def test_metadata_save_is_fresh_and_invalidates_old_read_flight_without_reordering(self):
+        from concurrent.futures import Future
+        old = self.registry.lookup(lambda: [agent(1), agent(2)])
+        obsolete = Future()
+        obsolete.set_result(old)
+        self.registry._read_flight = obsolete
+        self.registry._read_flight_generation = self.registry._write_generation
+        calls = []
+        def discover():
+            calls.append(True)
+            return [agent(1, title='Pinned display name'), agent(2)]
+        saved = self.registry.lookup(discover, fresh=True)
+        self.assertEqual(len(calls), 1, 'Metadata saves must perform their own discovery')
+        self.assertEqual(saved['order_revision'], old['order_revision'])
+        current = self.registry.lookup(discover)
+        self.assertEqual(current, saved)
+        self.assertEqual(len(calls), 2, 'Post-save GET cannot join a pre-save flight')
+        self.assertEqual(current['threads'][0]['title'], 'Pinned display name')
+
     def test_coalesced_discovery_failure_does_not_poison_next_listing(self):
         with self.assertRaises(RegistryError):
             self.registry.lookup(lambda: None)
@@ -433,19 +452,19 @@ class RegistryTests(unittest.TestCase):
 
 @contextlib.contextmanager
 def running_server(directory, rows, allowed=(), discover_all=False):
-    original = server.ThreadingHTTPServer
+    original = server.PrivateHTTPServer
     original_serve = original.serve_forever
     ready, captured, errors = threading.Event(), [], []
     def factory(*args):
-        instance = original(*args); captured.append(instance); return instance
+        instance = private_http.listener(server, original, directory, *args); captured.append(instance); return instance
     def serving(instance):
         ready.set(); original_serve(instance, poll_interval=0.01)
     def start():
         try:
-            server.serve(0, set(allowed), discover_all, state_dir=directory)
+            server.serve(4317, set(allowed), discover_all, state_dir=directory)
         except Exception as exc:
             errors.append(exc); ready.set()
-    with patch.object(server, 'ThreadingHTTPServer', side_effect=factory), \
+    with patch.object(server, 'PrivateHTTPServer', side_effect=factory), \
          patch.object(original, 'serve_forever', serving), \
          patch.object(server, 'discover', side_effect=lambda: registry_module.Discovery(rows, complete=getattr(rows, 'complete', True))), \
          patch.object(server, 'claude_integration_installed', return_value=True), \
@@ -458,7 +477,7 @@ def running_server(directory, rows, allowed=(), discover_all=False):
             if not ready.wait(5) or errors:
                 raise AssertionError('Fixture HTTP server failed to start: ' + str(errors))
             def request(path='/api/threads', authorized=True, *, method='GET', payload=None, raw=None, headers=None):
-                connection = http.client.HTTPConnection('127.0.0.1', captured[0].server_port, timeout=10)
+                connection = private_http.Connection(captured[0], timeout=10)
                 extra = {'Authorization': 'Bearer ' + 'f' * 43} if authorized else {}
                 if method == 'POST':
                     extra['Content-Type'] = 'application/json'
@@ -490,9 +509,15 @@ class RegistryHTTPTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual([r['number'] for r in partial['threads']], [1, 3])
                 self.assertEqual(partial['order_revision'], original['order_revision'])
+                self.assertIs(original['discovery_complete'], True)
+                self.assertIs(partial['discovery_complete'], False)
                 rows[:] = [agent(3), agent(2), agent(1)]
+                self.assertIs(request()[1]['discovery_complete'], False, 'All known IDs alone do not prove recovery')
                 rows.complete = True
-                self.assertEqual([r['id'] for r in request()[1]['threads']], [agent(i)['id'] for i in (1, 2, 3)])
+                recovered = request()[1]
+                self.assertIs(recovered['discovery_complete'], True)
+                self.assertEqual(recovered['order_revision'], original['order_revision'])
+                self.assertEqual([r['id'] for r in recovered['threads']], [agent(i)['id'] for i in (1, 2, 3)])
 
     def test_partial_reorder_reports_unavailability_not_revision_conflict(self):
         rows = registry_module.Discovery([agent(1), agent(2), agent(3)])
@@ -571,8 +596,19 @@ class RegistryHTTPTests(unittest.TestCase):
                     with self.subTest(payload=str(bad)[:80]):
                         self.assertEqual(request('/api/thread-order', method='POST', payload=bad)[0], 400)
                 for raw in ('{"revision":"' + revision + '","revision":"' + revision + '","thread_ids":[]}',
-                            '[]', '{', ' ' * (registry_module.MAX_ORDER_BODY + 1)):
+                            '[]', '{'):
                     self.assertEqual(request('/api/thread-order', method='POST', raw=raw)[0], 400)
+                # Oversized requests must be rejected from the headers alone. Sending
+                # a separate body races the server closing the rejected connection.
+                limit = registry_module.MAX_ORDER_BODY
+                status, error = request('/api/thread-order', method='POST',
+                                        headers={'Content-Length': str(limit + 1)})
+                self.assertEqual(status, 400)
+                self.assertIn('80 KiB maximum', error['error'])
+                bounded = json.dumps(payload).encode().ljust(limit)
+                self.assertEqual(registry_module.parse_order_payload(bounded), payload)
+                with self.assertRaises(ValueError):
+                    registry_module.parse_order_payload(bounded + b' ')
                 for ids in (desired[:-1], [agent(4)['id']] + desired[1:]):
                     self.assertEqual(request('/api/thread-order', method='POST', payload=dict(payload, thread_ids=ids))[0], 409)
                 status, result = request('/api/thread-order', method='POST', payload=payload)

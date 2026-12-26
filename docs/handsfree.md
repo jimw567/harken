@@ -1,6 +1,6 @@
 # Hands-free browser MVP
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Open Settings > Voice and select a configured local transcription provider.
 Click Start hands-free in the composer on desktop or phones. The phone composer
@@ -16,10 +16,17 @@ disconnect, page closure, and capture errors release the stream. A disconnected
 or revoked device stops the mode; restarting requires an explicit click.
 Ordinary one-shot dictation still releases its stream after each clip. Permission
 persistence remains browser-controlled; this does not bypass permission prompts.
-OpenAI and Deepgram remain manual-only. The optional gateway provider can be
-marked hands-free capable by the server; enabling it explicitly warns that every
-phrase goes to that service until stopped. On-device Mac transcription stays on
-the Mac; the local server provider sends audio only to the Harken server host.
+OpenAI and Deepgram remain manual-only. To use a hands-free capable gateway,
+select it in Settings > Voice and check **Allow paid transcription** before
+starting hands-free. Each phrase, including voice commands and any enabled
+vocabulary hints, goes to that provider and incurs a charge until you stop.
+Settings > Voice shows the active providers and charges for dictation and
+readback. The composer keeps the listening indicator and Stop controls.
+No cloud provider is selected automatically, even if local transcription is
+unavailable. Changing providers, revoking consent or disconnecting stops
+capture and clears audio, results and hints. Server restarts, reconnects and provider changes require a fresh opt-in. On-device Mac
+transcription stays on the Mac; the local server provider sends audio only to
+the Harken server host.
 No transcript rewriting or additional model service is used.
 
 ### Screen keep-awake
@@ -135,11 +142,10 @@ response readback's optional voice gateway, downloaded assets, or tones. The mic
 until speech ends. Response readback takes priority and cancels an overlapping
 announcement. Stop, thread change, disconnect and Delete cancel owned speech and
 ignore late callbacks without restarting capture.
-Missing local voices or blocked/stalled speech get a visible fallback with bounded
-start/completion timeouts, and permit listening when otherwise ready without
-retrying every poll. A blocked delivery announcement explicitly says Sent to CLI
-and Do not resend; check device volume/output and installed local speech voices,
-and stop/start hands-free to reactivate audio. Keep Stop/Escape available while paused. Actual cue playback and browser/device audio policy remain
+If a local cue is unavailable, blocked, or stalls, the existing on-screen status
+remains the indicator. There is no extra warning or retry on each poll. Cue
+timeouts let listening resume when otherwise ready. Stop/Escape remains
+available while paused. Actual cue playback and browser/device audio policy remain
 unverified by synthetic tests; three-second polling can delay CLI change detection.
 
 Assistant messages have Read aloud buttons. Code (including inline code) is omitted;
@@ -207,14 +213,19 @@ the synthetic browser tests.
 
 ## Gateway read-back voice
 
-Read-back normally uses local voices only. When the server has the `gateway`
-provider configured, a "Read-back voice" selector appears in Voice settings with an
-"Voice gateway (cloud: reply text is sent)" choice. With it, the text of each response
-that is read aloud (code blocks and tool output are still skipped, and long replies
-stop after about 6000 characters; the first sentence or two is sent on its own so audio starts after about 2.5 to 4 seconds, and the rest is fetched while it plays) is sent to the voice gateway, which returns spoken
-audio that plays in the page. The choice is remembered on this device; the local voice
-stays the default, and if the gateway call or playback fails Harken says so and reads
-that response with the local voice instead. Each call is paid gateway usage.
+Readback starts local. To send text to a configured gateway, select the named
+paid cloud option under **Read-back voice** in Settings > Voice, then check
+**Allow paid readback**. This separate permission covers sample text, Read aloud,
+auto-read and hands-free reply playback. It never authorizes microphone uploads,
+and microphone consent never authorizes gateway readback. Switch back to local
+or uncheck the box to revoke permission. Reloading, reconnecting or restarting
+the server requires a new opt-in. Saved voice names are not permission.
+
+Each call is paid gateway usage. Harken skips code blocks and tool output and
+reads up to about 6000 characters in chunks. The first sentence or two goes
+first; later chunks can be requested while audio plays. Stopping playback cannot
+recall text already sent. If a gateway call or playback fails, Harken reports
+the failure and tries the local voice for the remaining text.
 
 ## Choosing the read-back voice
 

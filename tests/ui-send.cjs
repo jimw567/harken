@@ -69,6 +69,22 @@ const root = path.resolve(__dirname, '../ui');
     await page.locator('button.thread').filter({hasText:'Alpha fixture'}).click();
     await page.waitForFunction(()=>!busy&&submissions.get(selected)?.state==='observed'&&document.getElementById('delivery-status')?.textContent === '');
     assert.equal(await page.locator('#prompt').inputValue(),'');
+    assert.equal(await page.evaluate(()=>saved('draft',selected)),'');
+    // The last observed receipt keeps coming back even after the user starts a new draft.
+    const prompt = page.locator('#prompt');
+    await prompt.press('ArrowUp');
+    assert.equal(await prompt.inputValue(),'Synthetic alpha');
+    for (let poll = 0; poll < 2; poll++) {
+      records.set(a,{...records.get(a),detail:`Observed poll ${poll}`});
+      await page.waitForFunction(()=>!busy);
+      await page.evaluate(()=>refresh());
+      await page.waitForFunction(n=>submissions.get(selected)?.detail===`Observed poll ${n}`,poll);
+      assert.equal(await prompt.inputValue(),'Synthetic alpha','Polling must not erase a recalled prompt');
+      assert.equal(await page.evaluate(()=>saved('draft',selected)),'Synthetic alpha');
+    }
+    assert.equal(posts,1,'History recall must not resend');
+    await prompt.press('ArrowDown');
+    assert.equal(await prompt.inputValue(),'');
     await page.locator('button.thread').filter({hasText:'Beta fixture'}).click();
     await page.waitForFunction(()=>!document.getElementById('prompt').disabled);
     assert.equal(await page.locator('#prompt').inputValue(),'Beta draft');
@@ -135,6 +151,6 @@ const root = path.resolve(__dirname, '../ui');
     assert.equal(posts,5);
     await page.reload(); await page.waitForTimeout(3500); assert.equal(posts,5);
     assert.deepEqual(errors,[]);
-    console.log('PASS: explicit consent/click, no CtrlEnter, submitted gate, exact observed draft clear, per-thread draft, unknown refresh/no resend.');
+    console.log('PASS: explicit consent/click, no CtrlEnter, submitted gate, send clears once, history survives repeated polls, per-thread draft, unknown refresh/no resend.');
   } finally {await browser.close(); fs.rmSync(browserHome,{recursive:true,force:true}); await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,18 +1,20 @@
 # Conversation History Retention
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken is a recent working view of the existing CLI session, not a second
 transcript archive.
 
 ## Policy
 
-- Keep the latest **20 ordinary user prompts and all following assistant
-  responses**, regardless of age.
+- Keep the latest **20 ordinary user prompts or eligible native PR commands and
+  all following assistant responses**, regardless of age.
 - Beyond those 20 prompts, keep an exchange only if any message in it has a
   valid timestamp within the last **24 hours**, including the exact boundary.
 - Keep a prompt and all of its visible assistant progress/final updates together.
-  System command events do not count as prompts.
+  Native `/pr review`, `/pr rereview` and exact full-URL `/pr address-comments`
+  command events count as exchange anchors so their requests and answers stay together. Other system command events do
+  not count as prompts. Assistant-authored command examples never become commands.
 - Time is measured from message timestamps, not from polling or viewing. Repeated
   polls cannot renew an old exchange. Missing or malformed timestamps never make
   an older exchange recent; the newest 20 exchanges are still protected.
@@ -38,6 +40,54 @@ the tail, Harken retains the latest 20 assistant groups as a conservative
 fallback, plus groups active in the last day. It does not scan an unlimited
 transcript to satisfy the floor. Older already-viewed messages may still be in
 the client until they expire under this policy.
+
+### Receipt-Backed Review Prompts Across Compaction
+
+For an actual observed Harken Review/Re-review action, the server can preserve its
+original saved user turn through a CLI compaction boundary. It requires the exact
+private accepted/observed receipt, owning thread/session/source file identity,
+post-submission saved UUID and matching raw prompt. A whole matching-ID pasted
+wrapper is transport only when that exact evidence agrees. Native surrounding
+whitespace is accepted, but the enclosed body still must match exactly; extra
+outside prose, changed bodies and mismatched wrapper IDs do not qualify. Manual paste, quoted
+examples, changed text, ambiguous/duplicate UUIDs or a different source/session
+cannot establish an action origin.
+
+Restoration follows only validated native `compact_boundary` logical ancestry
+within the existing 2 MiB window, with bounded hops and no archive scan. It commits
+an older segment only when the exact receipt-backed turn is reached, preserving
+available real user/command boundaries, including earlier overlapping requests.
+The existing age/exchange policy still applies afterward: if it prunes an earlier
+same-target potential review boundary, following receipt-origin assistant rows
+lose actionable pairing rather than assuming that older work finished. Missing,
+cyclic or ambiguous links remain unverified. Skill-injected meta turns and compaction summaries do not
+replace the actual user turn or become commands. This is not general retention
+of every pre-compaction context.
+
+Restored prompts keep their original UUID, timestamp and raw text, so a fresh
+reload and an already-open view refer to the same turn rather than duplicate
+local echoes. Minimal paired origin annotations bind following assistant rows to
+that exact saved user turn; they are not review verdicts or external-write consent.
+A matching final footer, exact request grammar, fresh mapped PR/current head,
+ownership and separate confirmation gates are still required. No footer is
+fabricated for a completed old response that lacks one, and no review is rerun.
+The original prompt remains visible even when no actions qualify.
+
+### Action-Row Continuity
+
+For retained recognized results, unrelated chat, loop updates, streaming and
+polling do not move controls to a later response. Superseded or unverified results
+keep an explained row with disabled PR actions, rather than silently disappearing.
+A newer same-PR request/result or publication attempt still retires executable
+authority; a newer verified result can be reached with **Show newer result**.
+Unknown origin never enables a mutation. Stale/unavailable snapshots, changed
+heads, ownership changes and merged/closed state explain why actions are disabled.
+After a temporary snapshot failure, Harken automatically retries the read up to
+three times. It does not acknowledge updates, relax any guard or retry a mutation.
+
+Continuity is not an archive guarantee. If the original result itself falls
+outside retention or the bounded transcript and is absent after reload, Harken
+cannot recreate controls from a summary, journal text or another response.
 
 Polling sends an optional opaque `revision` for the selected thread. When the
 same authorized transcript is unchanged, the server returns a small
