@@ -272,6 +272,17 @@ def readiness_reports(row, now):
                     or value['conversation_required'] is None or value['unresolved'] is None
                     or value['conversation_required'] and value['unresolved']):
                 raise ValueError('Incomplete eligible readiness')
+            if value['state'] == 'ELIGIBLE' and 'review_resolution' in row:
+                # Policy is independent of pagination. Only a complete count
+                # is an exact total, including outdated unresolved threads.
+                resolution = row['review_resolution']
+                if (not isinstance(resolution, dict) or resolution.get('head_sha') != value['head_sha']
+                        or type(resolution.get('complete')) is not bool
+                        or 'required' not in resolution
+                        or (resolution['required'] is not None and resolution['required'] is not value['conversation_required'])
+                        or (resolution['complete'] and (type(resolution.get('unresolved')) is not int
+                            or resolution['unresolved'] != value['unresolved']))):
+                    raise ValueError('Conflicting review resolution and merge readiness')
             if checked <= now < expires:
                 result[field] = dict(value)
     return result

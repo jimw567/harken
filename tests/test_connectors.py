@@ -1112,20 +1112,104 @@ class ConnectorTests(unittest.TestCase):
         with patch.object(server,'discover',return_value=[agent]):
             current=self.request(restarted,endpoint)[1];self.assertEqual(current['items'][0]['handled_version'],2);self.assertTrue(current['update_unseen'])
 
-    def test_merge_action_rechecks_current_readiness_not_ownership(self):
+    def eligible_merge(self):
         now = datetime.now(timezone.utc)
         marker = {'generation':'c'*32, 'version':2, 'snapshot_id':'d'*64, 'number':42, 'action':'merge'}
         row = self.blob['items'][0]
         row.update(head_sha='a'*40, viewer_is_author=False, base='main')
         snapshot = dict(self.blob, status='ok', truncated=False, snapshot_id=marker['snapshot_id'],
                         change_tracking={'generation':marker['generation'], 'version':2})
-        self.assertFalse(server.pr_action_matches(snapshot, marker))
-        self.assertTrue(server.pr_action_matches(snapshot, dict(marker, action='review')))
         ready = {'state':'ELIGIBLE', 'head_sha':row['head_sha'], 'base_sha':'b'*40, 'base_ref':'main',
                  'checked_at':now.isoformat(), 'expires_at':(now+timedelta(minutes=10)).isoformat(),
                  'reasons':['Normal requirements satisfied.'], 'policy_sha256':'c'*64, 'evidence_sha256':'d'*64,
                  'executor':{'state':'SUPPORTED', 'reasons':[]}, 'required_approvals':1,
                  'qualifying_approvals':1, 'conversation_required':False, 'unresolved':0}
+        return snapshot, marker, row, ready
+
+    def test_merge_rejects_conflicting_conversation_evidence(self):
+        snapshot, marker, row, ready = self.eligible_merge()
+        row['merge_readiness'] = ready
+        for required, unresolved, policy, count in (
+                (True, 1, True, 0),   # Required, unresolved, even if all outdated.
+                (True, 0, False, 0),  # Policy alone conflicts, in either direction.
+                (False, 0, True, 0),
+                (False, 1, False, 0), # Exact counts matter even for optional resolution.
+                (None, 0, False, 1)): # Unknown policy does not erase a complete count.
+            row['review_resolution'] = {'head_sha':row['head_sha'], 'review_decision':'APPROVED',
+                'complete':True, 'required':required, 'unresolved':unresolved, 'outdated':unresolved,
+                'can_resolve':False}
+            ready.update(conversation_required=policy, unresolved=count)
+            with self.subTest(required=required, unresolved=unresolved, policy=policy, count=count, path='connector'):
+                with self.assertRaises(ValueError):
+                    connector.validate_snapshot(self.blob, self.blob['repository'])
+            with self.subTest(required=required, unresolved=unresolved, policy=policy, count=count, path='server'):
+                self.assertFalse(server.pr_action_matches(snapshot, marker))
+                self.assertTrue(server.pr_action_matches(snapshot, dict(marker, action='review')))
+
+    def test_merge_resolution_compatibility_and_last_good_fallback(self):
+        snapshot, marker, row, ready = self.eligible_merge()
+        row['merge_readiness'] = ready
+        self.blob['change_tracking'] = snapshot['change_tracking']
+        self.publish()
+        self.assertIn('merge_readiness', self.read()['items'][0])  # Legacy: no resolution report.
+        resolution = row['review_resolution'] = {'head_sha':row['head_sha'], 'review_decision':'APPROVED',
+            'complete':True, 'required':False, 'unresolved':1, 'outdated':1, 'can_resolve':False}
+        ready.update(unresolved=1)
+        for required in (False, None):
+            resolution.update(required=required)
+            self.publish()
+            current = self.read()
+            self.assertEqual(current['items'][0]['review_resolution'], resolution)
+            self.assertTrue(server.pr_action_matches(current, dict(marker, snapshot_id=current['snapshot_id'])))
+        ready.update(conversation_required=True, unresolved=0)
+        resolution.update(required=True, unresolved=0, outdated=0)
+        self.publish()
+        current = self.read()
+        accepted = dict(marker, snapshot_id=current['snapshot_id'])
+        self.assertTrue(server.pr_action_matches(current, accepted))
+        resolution.update(unresolved=1)
+        self.publish()
+        fallback = self.read()
+        self.assertEqual(fallback['status'], 'unavailable')
+        self.assertNotIn('merge_readiness', fallback['items'][0])
+        self.assertFalse(server.pr_action_matches(fallback, accepted))
+        # Incomplete pagination cannot supply an exact total, but explicit
+        # policy is still independent evidence. Unknown is not optional.
+        resolution.update(complete=False, required=None)
+        self.publish()
+        partial = self.read()
+        self.assertIsNone(partial['items'][0]['review_resolution']['required'])
+        self.assertTrue(server.pr_action_matches(partial, dict(marker, snapshot_id=partial['snapshot_id'])))
+        resolution.update(required=False)
+        with self.assertRaises(ValueError):
+            connector.validate_snapshot(self.blob, self.blob['repository'])
+        self.assertFalse(server.pr_action_matches(snapshot, marker))
+
+    def test_merge_send_rechecks_resolution_even_with_matching_snapshot_id(self):
+        snapshot, marker, row, ready = self.eligible_merge()
+        ready.update(conversation_required=True)
+        row['merge_readiness'] = ready
+        row['review_resolution'] = {'head_sha':row['head_sha'], 'review_decision':'APPROVED',
+            'complete':True, 'required':True, 'unresolved':1, 'outdated':0, 'can_resolve':False}
+        handler = self.handler()
+        agent = {'id':'a'*64, 'session':'fixture', 'project':'/work/example',
+                 'server':'fixture', 'pane':'p1', 'terminal':'t1', 'cli':'claude'}
+        payload = {'thread':agent['id'], 'request_id':'00000000-0000-4000-8000-000000000003',
+                   'text':'Synthetic merge action', 'pr_action':marker}
+        with (patch.object(server, 'discover', return_value=[agent]),
+              patch.object(connector.ProjectPRs, 'read', return_value=snapshot),
+              patch.object(server.SubmissionJournal, 'send', return_value={'state':'accepted'}) as send):
+            self.assertEqual(self.post(handler, '/api/send', payload)[0], 409)
+            send.assert_not_called()
+            row['review_resolution']['unresolved'] = 0
+            self.assertEqual(self.post(handler, '/api/send', payload)[0], 200)
+            send.assert_called_once()
+
+    def test_merge_action_rechecks_current_readiness_not_ownership(self):
+        snapshot, marker, row, ready = self.eligible_merge()
+        now = datetime.now(timezone.utc)
+        self.assertFalse(server.pr_action_matches(snapshot, marker))
+        self.assertTrue(server.pr_action_matches(snapshot, dict(marker, action='review')))
         row['merge_readiness'] = ready
         for own in (False, True):
             row['viewer_is_author'] = own
