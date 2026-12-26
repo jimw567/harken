@@ -294,8 +294,9 @@ failures, changed heads, ownership changes and terminal PR state also explain
 disabled controls. Temporary snapshot failures retry automatically without
 sending an action. **Show newer result** navigates to a newer retained assessment.
 
-PR action confirmations appear just above the action button when room permits,
-rather than at a browser-controlled screen position. With insufficient space,
+Each PR confirmation opens at the top of its message, even if you scrolled
+through the previous one. Confirmations appear just above the action button
+when room permits. With insufficient space,
 they flip below the button or stay within the visible viewport. The dialog
 repositions with scrolling/keyboard/viewport changes, and scrolls long consent
 text while keeping **Cancel** and **Confirm** reachable, stacking the buttons
@@ -304,6 +305,10 @@ Escape/backdrop dismissal sends nothing. Normal refreshes do not change what was
 confirmed, and changed action, thread, connection, head or snapshot context
 invalidates consent. Confirmation still forwards only the scoped prompt; it does
 not prove the requested external operation completed. Drafts remain unchanged.
+Generated requests that authorize edits or external actions stay in conversation
+history and out of the composer's Up/Down recall list. Use the current PR
+controls for a new request. **Resolve conversations** shows and forwards the
+selected source SHA so the CLI can stop if the head changes.
 
 ![Synthetic phone-width browser conversation](images/mobile-conversation.png)
 

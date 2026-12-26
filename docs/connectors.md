@@ -939,7 +939,12 @@ Every active PR row offers **Merge** last, independent of `viewer_is_author`.
 It requires an OPEN non-draft row, a fresh complete repository snapshot,
 a canonical URL and a current `merge_readiness` report for the exact source
 head with `state: ELIGIBLE` and `executor.state: SUPPORTED`. Missing or expired
-reports, conflicts and mismatched target evidence disable it. Neither cached
+reports, conflicts and mismatched target evidence disable it. When the producer
+also supplies `review_resolution`, its explicit `required` policy must agree with
+`conversation_required` on an eligible report. A complete resolution report must
+also agree on the unresolved count, including outdated threads. Conflicting
+evidence invalidates the export and blocks submission. Omitted resolution
+metadata adds no requirement. Neither cached
 approval/CI labels nor source-write access establish normal merge permission.
 Expiry withdraws pending confirmation. The server rechecks current readiness
 for snapshot-tagged submissions. Other actions retain their ownership rules.
@@ -1274,14 +1279,15 @@ ownership/session guards and exact reviewed-head pin remain unchanged.
   Only a verified required policy is labeled Blocked; unknown stays unknown.
   This does not claim all other merge requirements are satisfied.
 
-  Confirmation explicitly authorizes eligible review-thread state changes only.
+  Confirmation shows the full source SHA and authorizes eligible review-thread
+  state changes only at that head. A head change requires a fresh confirmation.
   The short request delegates detailed verification to the PR skill:
 
   > Use the PR skill resolve-comments workflow for my approved PR <PR URL>.
-  > Verify the feedback is fully addressed, then resolve eligible reviewer
-  > conversations. You have permission for those resolutions without asking again.
+  > Verify fixes. Resolve only eligible, fully addressed threads without asking again.
   > No code changes, commits, pushes, comments, messages, approval, or merge.
-  > Report resolved, skipped, and blocked conversations.
+  > Report resolved, skipped, and blocked.
+  > Selected source head: <SHA>. Stop if the live head changed.
 
   The CLI must use the dedicated skill author-approved resolve-comments flow,
   never the unrelated branch-conflict `resolve` verb or reviewer-own-root helper.

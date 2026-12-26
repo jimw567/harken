@@ -21,6 +21,7 @@ async function scenario(browser,base,width,native=false){
  await page.route('**/api/**',route=>{const r=route.request(),p=new URL(r.url()).pathname;if(r.method()==='GET')return route.fulfill({json:read(r.url())});if(p==='/api/send')return route.fulfill({json:send(r.postDataJSON())});assert.equal(p,'/api/project-prs/action','No direct forge endpoint or unrelated mutation');return route.fulfill({json:ack(r.postDataJSON())});});
  try{
   await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));await page.locator('#prompt').fill('Preserve draft');await page.locator('#project-prs-toggle').click();await page.waitForFunction(()=>!projectPrsRequest);
+  await page.evaluate(()=>rememberPrompt(selected,'Ordinary typed prompt'));
   const merge=page.locator('[data-pr-action=merge]');
   assert.deepEqual(await page.locator('[data-pr-action]').allTextContents(),['Show comments','Address comments','Commit & push','Request re-review','Merge']);assert(await merge.isEnabled());assert.equal(await page.locator('[data-pr-action]').last().getAttribute('data-pr-action'),'merge','Merge is the final workflow action');
   async function reload(){await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);}
@@ -71,6 +72,16 @@ async function scenario(browser,base,width,native=false){
     {merge_status:{state:'CLEAN',base_ref:'main',head_sha:head,base_sha:'9'.repeat(40),can_update:true}}]){
    data=structuredClone(original);Object.assign(data.items[0],patch);await reload();assert(await merge.isDisabled());
   }
+  const resolution={head_sha:head,review_decision:'APPROVED',complete:true,unresolved:1,outdated:0,required:true,can_resolve:true};
+  for(const [required,unresolved] of [[true,0],[false,1]]){
+   data=structuredClone(original);data.items[0].review_resolution=resolution;
+   Object.assign(data.items[0].merge_readiness,{conversation_required:required,unresolved});
+   await reload();assert(await merge.isDisabled(),'Conflicting conversation evidence must block Merge');
+   assert.match(await merge.getAttribute('aria-description'),/conversation/i);
+   await merge.evaluate(b=>submitProjectPrAction(b));assert.equal(sends.length,0);
+  }
+  data.items[0].review_resolution={...resolution,required:false};await reload();
+  assert(await merge.isEnabled(),'Matching optional unresolved conversations are allowed');
   data=structuredClone(original);delete data.items[0].viewer_is_author;await reload();
   assert.deepEqual(await page.locator('[data-pr-action]:enabled').allTextContents(),['Merge'],'Independent permission never enables ownership actions');
   for(const text of [originalMergePrompt,originalMergePrompt.replace('merge PR ','merge my PR ')]){
@@ -102,6 +113,95 @@ async function scenario(browser,base,width,native=false){
   await page.waitForFunction(()=>!sending);assert.equal(sends.length,2);
   assert.equal(sends[1].text,originalMergePrompt.replace('Target branch: "main"','Target branch: '+JSON.stringify(target)));
   assert.equal(await merge.evaluate(n=>n.classList.contains('pr-action-sent')),false);assert.equal(acks.length,1,'Rejected forwarding does not acknowledge');
+  data.items[0].merge_readiness.state='BLOCKED';await reload();assert(await merge.isDisabled());
+  await page.evaluate(()=>closeProjectPrs(true));
+  await page.locator('#prompt').click();
+  await page.locator('#prompt').press('End');
+  const input=page.locator('#prompt');
+  async function checkRecall(){
+   await input.press('ArrowUp');assert.equal(await input.inputValue(),'Ordinary typed prompt','Accepted and rejected merge authorizations must not enter recall');
+   await input.press('ArrowDown');assert.equal(await input.inputValue(),'Preserve draft');
+  }
+  await checkRecall();
+  // Simulate a tab upgraded from a version that saved action text in recall.
+  await page.evaluate(text=>{
+   save('promptHistory',selected,['Ordinary typed prompt',text]);
+   promptHistories.clear();
+  },sends[1].text);
+  await checkRecall();assert.equal(sends.length,2);
+  const migrated=await page.evaluate(()=>saved('promptHistory',selected));
+  // Age the rejected send out of display history without adding any typed prompts.
+  await page.evaluate(text=>{
+   const echoes=sentPromptEntries(selected),old=echoes.find(e=>e.text===text);
+   if(!old?.preserveDraft)throw Error('Missing generated send before pruning');
+   old.startedAt=Date.now()-HISTORY_AGE_MS-1000;
+   for(let i=0;i<HISTORY_MIN_PROMPTS;i++)rememberSentPrompt(selected,{
+    request_id:crypto.randomUUID(),text:'Later action '+i,preserveDraft:true,state:'unknown'});
+   const newer=saved('sentPrompts',selected);
+   if(newer.some(e=>e.text===text))throw Error('Old send not pruned');
+   // A newer send also replaces the last-submission record on a real client.
+   save('submission',selected,{...newer.at(-1),thread:selected,state:'accepted'});
+  },sends[1].text);
+  async function reloadTab(){
+   await page.reload();
+   if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
+   await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);
+   await page.waitForFunction(()=>!busy&&statusReady.has(selected));await input.click();await input.press('End');
+  }
+  submission=null;await reloadTab();await checkRecall();
+  assert.deepEqual(migrated,{version:2,entries:['Ordinary typed prompt']},'Persist removal before display records expire');
+  // First upgrade may already lack the echo. Include the earlier head-only format,
+  // other write actions, a read-only request and similar but user-written prose.
+  const priorMerge=originalMergePrompt.replace(/Require --head .*?mismatched\./,'Pin the selected head; stop if it moved.')
+   .replace(/\. Target branch: .*$/,'. Stop if the live head changed.');
+  const typed='Use the PR skill to merge PR '+url+'. Explain the confirmation without merging.';
+  const review=await page.evaluate(({typed,url,head,priorMerge,text})=>{
+   const read=projectPrActionPrompt('review',url);
+   save('promptHistory',selected,[read,typed,'Ordinary typed prompt',priorMerge,text,
+    projectPrConversationPrompt('approve',url,head),projectPrActionPrompt('commit-push',url),
+    projectPrPinnedPrompt('resolve-comments',url,head),projectPrPinnedPrompt('request-rereview',url,head),
+    projectPrActionPrompt('post',url)]);
+   save('sentPrompts',selected,[]);return read;
+  },{typed,url,head,priorMerge,text:sends[1].text});
+  await reloadTab();await checkRecall();
+  await input.press('ArrowUp');await input.press('ArrowUp');assert.equal(await input.inputValue(),typed);
+  await input.press('ArrowUp');assert.equal(await input.inputValue(),review);
+  // No echo on first load for older author-only and local preparation requests.
+  await page.evaluate(({url,head,priorMerge})=>{
+   const pins={head_sha:head,base_ref:'main',base_sha:'c'.repeat(40)};
+   save('promptHistory',selected,['Ordinary typed prompt',priorMerge.replace('merge PR ','merge my PR '),
+    projectPrConflictPrompt(url,pins),projectPrLegacyConflictPrompt(url,pins),projectPrConflictPublicationPrompt(url,pins),
+    projectPrConversationPrompt('address-comments',url,head),projectPrActionTask('post',url),
+    projectPrActionTask('approve',url),projectPrActionTask('resolve-comments',url)]);
+   save('draft',selected,'Preserve draft');
+  },{url,head,priorMerge});
+  await reloadTab();await checkRecall();
+  // Literal approval emitted by 2770520, not a reconstruction from today's UI.
+  const oldApproval='Use the PR skill to approve '+url+'. First verify all of my actionable feedback is addressed. If any item remains unresolved or unverified, report the blockers without approving or messaging. Only after confirmed successful approval, use the available messaging skill to verify the live PR author and their messaging identity, then send them one short message linking the PR and saying it is approved. Never guess a recipient; if identity cannot be verified, report that approval succeeded but notification was not sent. Report whether approval and notification succeeded. Do not merge or automatically retry uncertain approval or message delivery.';
+  const readOnly='Address reviewer comments on my PR '+url+'. Use the PR skill for read-only collection only. Summarize the feedback without editing anything.';
+  const ask='Use the PR skill to approve '+url+'. First verify all of my actionable feedback is addressed. Report only; do not approve or message.';
+  const typedApproval=oldApproval.replace('/42.','/43.');
+  const noEcho=readOnly.replace('/42.','/44.');
+  const receipt=await page.evaluate(({oldApproval,readOnly,noEcho,ask,typedApproval,url})=>{
+   save('promptHistory',selected,['Ordinary typed prompt',ask,readOnly,noEcho,projectPrActionTask('address-comments',url),typedApproval,oldApproval]);
+   save('sentPrompts',selected,[readOnly,typedApproval].map(text=>({text,request_id:crypto.randomUUID(),startedAt:Date.now(),preserveDraft:false,state:'observed'})));
+   return saved('submission',selected);
+  },{oldApproval,readOnly,noEcho,ask,typedApproval,url});
+  const expectedRecall=[typedApproval,noEcho,readOnly,ask,'Ordinary typed prompt'];
+  for(let pass=0;pass<2;pass++){
+   await reloadTab();
+   const recalled=[];
+   for(let i=0;i<=expectedRecall.length;i++){await input.press('ArrowUp');recalled.push(await input.inputValue());}
+   assert.deepEqual(recalled,[...expectedRecall,expectedRecall.at(-1)],'Skip unverified old approval, preserve typed and read-only prompts');
+   for(let i=0;i<expectedRecall.length;i++)await input.press('ArrowDown');
+   assert.equal(await input.inputValue(),'Preserve draft');
+   assert.deepEqual(await page.evaluate(()=>saved('submission',selected)),receipt,'Recall must leave the last receipt intact');
+  }
+  // Only unmarked legacy entries need classification. Explicitly typed text in
+  // the new format remains recallable even if it matches an old template.
+  await page.evaluate(text=>rememberPrompt(selected,text),priorMerge);
+  await reloadTab();await input.press('ArrowUp');assert.equal(await input.inputValue(),priorMerge);
+  assert.equal(sends.length,2,'Reload and recall must not submit anything');assert.equal(acks.length,1);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(errors,[]);console.log('PASS: author-independent Merge confirmation, pinned head, freshness/identity/race guards, exact receipt and no direct forge/replay ('+(native?'mock-native':width+'px')+')');
  }finally{await context.close();}
 }

@@ -30,7 +30,14 @@ would cut off one of the protected prompts or split a multi-part response.
 
 Retention runs before rendering and periodically trims inactive in-memory thread
 caches. Associated readback entries are removed when exchanges expire. The
-Up/Down composer recall remains a separate last-10-prompts convenience.
+Up/Down composer recall keeps up to ten prompts separately. It excludes PR
+button requests that authorize changes. When an older tab first loads its
+recall list, Harken keeps prompts identified as typed and removes generated
+write requests. If a send record has expired, Harken checks for the fixed
+request and authorization wording together, not just the opening words.
+A typed copy indistinguishable from a generated authorization is excluded
+when its origin is unknown or conflicting.
+This does not remove conversation entries, drafts or submission receipts.
 
 The server applies the same policy to its existing **2 MiB bounded active-branch
 transcript read**, rather than arbitrarily returning only 40 messages. The byte

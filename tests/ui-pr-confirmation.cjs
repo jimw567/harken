@@ -1,6 +1,7 @@
 'use strict';
 // Synthetic DOM/API only. Never sends a real CLI prompt or forge operation.
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const engine=process.env.HARKEN_BROWSER||'chromium';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),os=require('node:os');
 const root=path.resolve(__dirname,'../ui'),id='a'.repeat(64),other='b'.repeat(64),head='c'.repeat(40),url='https://forge.example/team/project/pull/42';
 async function scenario(browser,base,width,native=false){
@@ -23,6 +24,28 @@ async function scenario(browser,base,width,native=false){
   async function geometry(){await page.waitForFunction(()=>{positionPrConfirmation();const d=prConfirmDialog.getBoundingClientRect();return d.y>=15&&d.bottom<=innerHeight-15;});const g=await page.evaluate(()=>{const d=prConfirmDialog.getBoundingClientRect(),a=currentProjectPrButton(pendingPrConfirmation.button).getBoundingClientRect(),b=$('pr-confirm-accept').getBoundingClientRect();return{placement:prConfirmDialog.dataset.placement,d:{x:d.x,y:d.y,right:d.right,bottom:d.bottom,height:d.height},a:{top:a.top,bottom:a.bottom},b:{top:b.top,bottom:b.bottom},w:innerWidth,h:innerHeight};});assert(g.d.x>=15&&g.d.right<=g.w-15);assert(g.d.y>=15&&g.d.bottom<=g.h-15);assert(g.b.bottom<=g.d.bottom&&g.b.top>=g.d.y);if(g.placement==='above-action')assert(Math.abs(g.d.bottom-(g.a.top-12))<=1,'Dialog ends just above the action button');if(g.placement==='below-action')assert(Math.abs(g.d.y-(g.a.bottom+12))<=1,'Insufficient space flips below the same button');return g;}
   await open();await geometry();if(process.env.CONFIRM_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.CONFIRM_SCREENSHOT_DIR,'confirmation-'+(native?'native':width)+'.png')});assert.match(await page.locator('#pr-confirm-message').textContent(),/one real forge merge/);assert.equal(await page.locator('#pr-confirm-message a').count(),0,'Consent is literal text');
   await cancel.click();
+  if(width===320){
+   await page.setViewportSize({width,height:568});
+   await open();
+   const message=page.locator('#pr-confirm-message');
+   assert(await message.evaluate(n=>{n.scrollTop=n.scrollHeight;return n.scrollTop>0;}));
+   await cancel.click();
+   const original=structuredClone(data.items[0]);
+   async function replaceRow(row){
+    data.items[0]=row;await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);
+   }
+   await replaceRow({...original,number:43,url:url.replace('/42','/43'),merge_readiness:{...original.merge_readiness,base_ref:'release'}});
+   await open();
+   assert.match(await message.innerText(),/pull\/43\nTarget branch: release/);
+   assert(await message.evaluate((node,head)=>{
+    const range=document.createRange(),bounds=node.getBoundingClientRect();
+    range.setStart(node.firstChild,node.textContent.indexOf('https://'));
+    range.setEnd(node.firstChild,node.textContent.indexOf(head)+head.length);
+    const identity=range.getBoundingClientRect();
+    return identity.top>=bounds.top && identity.bottom<=bounds.bottom;
+   },head),'New confirmation must show the PR URL, target and head after scrolling the prior consent');
+   await cancel.click();await replaceRow(original);await page.setViewportSize({width,height:900});
+  }
   // Force visible anchor positions without changing the action or its consent.
   for(const [anchorTop,expected] of [[650,'above-action'],[45,'below-action']]){
     await page.evaluate(y=>{const b=document.querySelector('[data-pr-action=merge]');b.style.position='fixed';b.style.top=y+'px';b.style.left='40px';b.style.zIndex='99';},anchorTop);
@@ -74,4 +97,7 @@ async function scenario(browser,base,width,native=false){
   console.log('PASS: action-anchored modal above/below geometry, keyboard/resize, default Cancel, Escape/backdrop/focus, exact consent revalidation, no queued/double sends and drafts ('+(native?'mock-native':width+'px')+')');
  }finally{await context.close();}
 }
-(async()=>{const server=http.createServer((req,res)=>{const f=new URL(req.url,'http://fixture').pathname.slice(1)||'index.html';if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(f))return res.writeHead(404).end();res.setHeader('Content-Type',f.endsWith('.js')?'application/javascript':f.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,f)));});await new Promise(r=>server.listen(0,'127.0.0.1',r));const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-pr-confirm-'));let browser;try{browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',args:['--no-sandbox'],env:{...process.env,HOME:home}});const base='http://127.0.0.1:'+server.address().port;for(const width of [320,390,1280])await scenario(browser,base,width);await scenario(browser,base,1280,true);}finally{if(browser)await browser.close();await new Promise(r=>server.close(r));fs.rmSync(home,{recursive:true,force:true});}})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{const server=http.createServer((req,res)=>{const f=new URL(req.url,'http://fixture').pathname.slice(1)||'index.html';if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js'].includes(f))return res.writeHead(404).end();res.setHeader('Content-Type',f.endsWith('.js')?'application/javascript':f.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(path.join(root,f)));});await new Promise(r=>server.listen(0,'127.0.0.1',r));const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-pr-confirm-'));let browser;try{assert(['chromium','webkit'].includes(engine));
+ if(engine==='webkit'&&process.env.CHROME_BIN)throw Error('Unset CHROME_BIN for WebKit');
+ const executablePath=process.env.CHROME_BIN||(!process.env.HARKEN_BROWSER?'/usr/bin/google-chrome':undefined);
+ browser=await playwright[engine].launch({headless:true,executablePath,env:{...process.env,HOME:home}});const base='http://127.0.0.1:'+server.address().port;for(const width of [320,390,430,1280])await scenario(browser,base,width);await scenario(browser,base,1280,true);}finally{if(browser)await browser.close();await new Promise(r=>server.close(r));fs.rmSync(home,{recursive:true,force:true});}})().catch(error=>{console.error(error);process.exitCode=1;});

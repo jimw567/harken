@@ -151,7 +151,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  await refresh();await settled();assert.equal(await publish.isEnabled(),true,'Ordinary follow-up discussion retains the prepared publication control');
  assert.equal(await row.evaluate(node=>node.parentElement.dataset.messageId),preparedId,'Button stays at the end of the original completion');
  assert.equal(await page.locator('[data-message-id="'+preparedId+'"] .language-harken-pr-fixes').count(),0,'Retained completion metadata stays hidden');
- const workflows=await page.evaluate(({url,sha})=>[projectPrRequestRereviewPrompt(url,sha),projectPrActionPrompt('resolve-comments',url)],{url,sha});
+ const workflows=await page.evaluate(({url,sha})=>[projectPrPinnedPrompt('request-rereview',url,sha),projectPrPinnedPrompt('resolve-comments',url,sha),projectPrActionPrompt('resolve-comments',url)],{url,sha});
  for(const [index,text] of workflows.entries()){
   fixes('ready',{},fixedAddress);await refresh();await settled();assert(await publish.isEnabled());
   const afterId=messages[1].id, boundary={id:'workflow-'+index,role:'user',text};
