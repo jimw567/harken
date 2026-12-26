@@ -43,13 +43,14 @@ async function scenario(browser,base,width,native=false){
   // Normal rerender replaces controls but does not silently change consent.
   await open();await page.evaluate(()=>updateConversationReviewActions());assert.equal(await dialog.isVisible(),true);await cancel.click();
   await open();await page.evaluate(()=>{const b=document.querySelector('[data-pr-action=merge]'),copy=b.cloneNode(true);copy.prContext=b.prContext;copy.prPrompt=b.prPrompt;copy.prLabel=b.prLabel;copy.onclick=()=>{void submitProjectPrAction(copy);};const parent=b.parentNode,next=b.nextSibling;b.remove();updateProjectPrActions();parent.insertBefore(copy,next);updateProjectPrActions();});assert.equal(await dialog.isVisible(),true,'A sibling render must not invalidate consent while its identical control is temporarily absent');await cancel.click();
-  for(const timing of ['poll','click'])for(const field of ['headSha','epoch','viewerIsAuthor','prPrompt','evidence','executor','expiry']){
+  for(const timing of ['poll','click'])for(const field of ['headSha','epoch','viewerIsAuthor','prPrompt','target','evidence','executor','expiry']){
    await open();
    await confirm.evaluate(async (button,{field,timing})=>{
     window.changedConsent=null;
     function change(){
      const b=currentProjectPrButton(pendingPrConfirmation.button);
      if(field==='prPrompt')b.prPrompt+=' changed';
+     else if(field==='target')b.prContext.readiness.base_ref='release/next';
      else if(field==='evidence')b.prContext.readiness.evidence_sha256='7'.repeat(64);
      else if(field==='executor')b.prContext.readiness.executor.state='UNKNOWN';
      else if(field==='expiry')b.prContext.readiness.expires_at=new Date(Date.now()-1).toISOString();

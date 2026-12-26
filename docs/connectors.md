@@ -945,14 +945,23 @@ Expiry withdraws pending confirmation. The server rechecks current readiness
 for snapshot-tagged submissions. Other actions retain their ownership rules.
 
 A separate confirmation names the canonical PR URL, full selected source head,
-and target branch from the report, not the abbreviated base display label. Cancel sends nothing. The context and exact
-pinned prompt are rechecked after confirmation. It forwards only this fixed
-request plus `Selected source head: <SHA>. Stop if the live head changed.`:
+and target branch from the report, not the abbreviated base display label.
+Cancel sends nothing. The context and exact pinned prompt are rechecked after
+confirmation. It forwards this fixed request with the validated branch encoded
+as a JSON string:
 
 > Use the PR skill to merge PR <URL>.
 > - Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.
-> - Limits: Pin the selected head; stop if it moved. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.
+> - Limits: Require --head and --target-ref in both merge phases; stop if either pin is unsupported or mismatched. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.
 > - Result: Actual merge outcome, then Status and Next lines.
+> Selected source head: <SHA>. Target branch: "main". Stop if the live head or target branch changed.
+
+Here `"main"` is an example, never a default. Pass the decoded `base_ref` as
+literal data. The executor must compare it exactly with the live target during
+preparation and submission, even if the source head has not changed. A mismatch
+requires fresh confirmation. The target **branch** is pinned, not its displayed
+tip. The forge's conditional merge protects the head atomically, not the target;
+a narrow race remains between the final check and the merge.
 
 The PR skill must use its dedicated guarded merge workflow with fresh identity,
 source/target, permission, required-review/check and policy verification plus an

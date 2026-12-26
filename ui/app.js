@@ -1216,7 +1216,7 @@ function projectPrActionPrompt(action, url, legacyReview = false) {
   if (action === 'approve') return 'Use the PR skill to approve ' + url + '.\n- Work: Complete any missing current-head review and verify my feedback. Approve only with complete coverage. After confirmed approval, send one short linked note to the verified author through this skill only. Both actions authorized. No separate send or uncertain retry.\n- Limits: I explicitly permit only independently verified non-blocking P3 issues to remain unresolved; blocking or unreviewed work may not. Pin the reviewed SHA; stop if the live head moved.\n- Result: Actual approval, accepted limitations and notification outcomes, then Status and Next lines.';
   if (action === 'post') return 'Use the PR skill to post comments for ' + url + '.\n- Work: Revalidate/deduplicate this conversation\'s verified, unposted review findings. Post inline, or in the review summary where no honest inline location exists. After confirmed posting, message the verified author. These actions are authorized without asking again.\n- Limits: No new review, code changes or unrelated actions.\n- Result: Actual posting/notification outcomes, then Status and Next lines.';
   if (action === 'request-rereview') return 'Use the PR skill request-rereview workflow for my PR ' + url + '.\n- Work: Verify ownership and the current head, then request re-review from eligible human reviewers whose effective review still requests changes. These requests are authorized without asking again.\n- Notify: After a confirmed or verified already-pending request, optionally send one short linked DM using an available configured messaging skill and independently verified recipient. This notification is authorized, but missing messaging support or identity verification must not block the forge request; report it as skipped.\n- Limits: Skip duplicate requests and reviewers who already reviewed this head. No code changes, commits, pushes, comments, review dismissal, conversation resolution, approval, merge, skill installation or unrelated actions.\n- Result: Per-reviewer request and notification outcomes, then Status and Next lines.';
-  if (action === 'merge') return 'Use the PR skill to merge PR ' + url + '.\n- Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.\n- Limits: Pin the selected head; stop if it moved. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.\n- Result: Actual merge outcome, then Status and Next lines.';
+  if (action === 'merge') return 'Use the PR skill to merge PR ' + url + '.\n- Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.\n- Limits: Require --head and --target-ref in both merge phases; stop if either pin is unsupported or mismatched. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.\n- Result: Actual merge outcome, then Status and Next lines.';
   if (action === 'resolve-conflicts') return projectPrActionTask(action,url)
     .replace('These local steps are authorized without asking again.', 'Select an already-authorized, compatible, available runner and stage/test the exact candidate there when needed. These steps are authorized without asking again.')
     .replace('No commit, push, PR merge, or remote write.', 'No commit, push, PR merge, or forge write.');
@@ -1468,9 +1468,11 @@ window.visualViewport?.addEventListener('resize',positionPrConfirmation);
 window.visualViewport?.addEventListener('scroll',positionPrConfirmation);
 window.addEventListener('pagehide',()=>finishPrConfirmation(false));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)finishPrConfirmation(false);});
-function projectPrMergePrompt(url, head) {
-  return typeof head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)
-    ? projectPrActionPrompt('merge', url) + '\nSelected source head: ' + head + '. Stop if the live head changed.' : null;
+function projectPrMergePrompt({url, headSha, readiness}) {
+  const target = readiness?.base_ref;
+  if (typeof headSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha) || !validProjectPrBaseRef(target)) return null;
+  return projectPrActionPrompt('merge', url) + '\nSelected source head: ' + headSha + '. Target branch: '
+    + JSON.stringify(target) + '. Stop if the live head or target branch changed.';
 }
 function projectPrRequestRereviewPrompt(url, head) {
   return typeof head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)
@@ -1491,9 +1493,9 @@ async function submitProjectPrAction(button) {
     $(context.source === 'conversation' ? 'notice' : 'project-prs-status').textContent = blocked || 'Project view changed. Refresh the snapshot.'; return;
   }
   if (button.dataset.prAction === 'merge') {
-    if (prompt !== projectPrMergePrompt(context.url, context.headSha)) return;
-    if (!await confirmProjectPrAction('Merge this PR into its target branch?\n\n' + context.url + '\nTarget branch: ' + context.readiness.base_ref + '\nSelected source head: ' + context.headSha + '\n\nThis authorizes one real forge merge after the PR skill verifies live identity, normal merge permission, required approvals/checks, branch policies and mergeability. Stop if the head changed or any gate is unknown or unmet. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes, notifications or unrelated actions. Your draft stays unchanged.', button)) return;
-    if (!stillCurrent() || prompt !== projectPrMergePrompt(context.url, context.headSha)) return;
+    if (prompt !== projectPrMergePrompt(context)) return;
+    if (!await confirmProjectPrAction('Merge this PR into its target branch?\n\n' + context.url + '\nTarget branch: ' + context.readiness.base_ref + '\nSelected source head: ' + context.headSha + '\n\nThis authorizes one real forge merge after the PR skill verifies live identity, normal merge permission, required approvals/checks, branch policies and mergeability. Stop if the head or target branch changed or any gate is unknown or unmet. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes, notifications or unrelated actions. Your draft stays unchanged.', button)) return;
+    if (!stillCurrent() || prompt !== projectPrMergePrompt(context)) return;
   }
   if (button.dataset.prAction === 'request-rereview') {
     if (prompt !== projectPrRequestRereviewPrompt(context.url,context.headSha)) return;
@@ -2572,7 +2574,7 @@ function renderProjectPrs(data) {
       const button = document.createElement('button'); button.type = 'button'; button.dataset.prAction = action; button.textContent = label;
       button.prLabel = fullLabel;
       button.setAttribute('aria-label', fullLabel + ' for PR #' + (Number.isSafeInteger(item.number) ? item.number : '?'));
-      button.prContext = context; button.prPrompt = url ? (action === 'resolve-conflicts' ? projectPrConflictPrompt(url,mergeStatus) : action === 'merge' ? projectPrMergePrompt(url,context.headSha) : action === 'request-rereview' ? projectPrRequestRereviewPrompt(url,context.headSha) : projectPrActionPrompt(action,url)) : null;
+      button.prContext = context; button.prPrompt = url ? (action === 'resolve-conflicts' ? projectPrConflictPrompt(url,mergeStatus) : action === 'merge' ? projectPrMergePrompt(context) : action === 'request-rereview' ? projectPrRequestRereviewPrompt(url,context.headSha) : projectPrActionPrompt(action,url)) : null;
       button.onclick = () => { void submitProjectPrAction(button); }; controls.append(button);
     }
     const statuses=document.createElement('div');statuses.className='project-pr-statuses';

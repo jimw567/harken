@@ -33,6 +33,7 @@ async function scenario(browser,base,width,native=false){
   assert.match(await page.locator('.project-pr-statuses').innerText(),/readiness/i);
   data=structuredClone(original);await reload();
   const originalMergePrompt=await merge.evaluate(n=>n.prPrompt);
+  assert(originalMergePrompt.endsWith('Selected source head: '+head+'. Target branch: "main". Stop if the live head or target branch changed.'),'Pin the confirmed target alongside the source head');
   const legacyMergePrompt=originalMergePrompt.replace('Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.','No bypass, auto-merge, queue, branch deletion or unrelated actions.');
   await page.evaluate(async legacy=>{const b=document.querySelector('[data-pr-action=merge]'),saved=b.prPrompt;let confirmations=0;const confirm=window.confirmProjectPrAction;window.confirmProjectPrAction=async()=>{confirmations++;return true;};b.prPrompt=legacy;try{await submitProjectPrAction(b);if(confirmations)throw Error('Old pinned consent must not be upgraded');}finally{b.prPrompt=saved;window.confirmProjectPrAction=confirm;}},legacyMergePrompt);
   assert.equal(sends.length,0,'A legacy no-deletion request is not silently rewritten or dispatched as new consent');
@@ -84,9 +85,23 @@ async function scenario(browser,base,width,native=false){
   data.items[0].merge_status={state:'CLEAN',base_ref:'main',head_sha:head,base_sha:ready.base_sha,can_update:false};
   await reload();assert(await merge.isEnabled(),'Source write permission and display labels do not govern Merge');
   clicked=merge.click();dialog=await waitForPrConfirmation(page);assert.match(dialog.message(),/Target branch: main/);assert.doesNotMatch(dialog.message(),/my PR|ownership/);await dialog.accept();await clicked;await page.waitForFunction(()=>!sending);await page.waitForFunction(()=>document.querySelector('[data-pr-action=merge]').classList.contains('pr-action-sent'));
-  assert.equal(sends.length,1);assert.equal(sends[0].text,'Use the PR skill to merge PR '+url+'.\n- Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.\n- Limits: Pin the selected head; stop if it moved. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.\n- Result: Actual merge outcome, then Status and Next lines.\nSelected source head: '+head+'. Stop if the live head changed.');assert(!sends[0].text.includes('UNTRUSTED'));assert.equal(sends[0].pr_action.action,'merge');assert.equal(sends[0].pr_action.snapshot_id,original.snapshot_id);assert.equal(Object.keys(sends[0].pr_action).length,5);assert.equal(await page.locator('#prompt').inputValue(),'Preserve draft');assert.match(await merge.getAttribute('aria-description'),/completion not confirmed/);assert(await merge.isEnabled(),'Forwarding is not completion and does not disable otherwise eligible control');
+  assert.equal(sends.length,1);assert.equal(sends[0].text,'Use the PR skill to merge PR '+url+'.\n- Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.\n- Limits: Require --head and --target-ref in both merge phases; stop if either pin is unsupported or mismatched. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.\n- Result: Actual merge outcome, then Status and Next lines.\nSelected source head: '+head+'. Target branch: "main". Stop if the live head or target branch changed.');assert(!sends[0].text.includes('UNTRUSTED'));assert.equal(sends[0].pr_action.action,'merge');assert.equal(sends[0].pr_action.snapshot_id,original.snapshot_id);assert.equal(Object.keys(sends[0].pr_action).length,5);assert.equal(await page.locator('#prompt').inputValue(),'Preserve draft');assert.match(await merge.getAttribute('aria-description'),/completion not confirmed/);assert(await merge.isEnabled(),'Forwarding is not completion and does not disable otherwise eligible control');
   await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());await page.waitForFunction(()=>!busy);assert.equal(sends.length,1,'No polling replay');assert.equal(acks.length,1);
-  submission=null;state='rejected';data.items[0].viewer_is_author=true;data.snapshot_id='f'.repeat(64);await reload();clicked=merge.click();dialog=await waitForPrConfirmation(page);await dialog.accept();await clicked;await page.waitForFunction(()=>!sending);assert.equal(sends.length,2);assert.equal(await merge.evaluate(n=>n.classList.contains('pr-action-sent')),false);assert.equal(acks.length,1,'Rejected forwarding does not acknowledge');
+  // Same source head, new target. Neither the display label nor the old prompt is authoritative.
+  submission=null;state='rejected';data.items[0].viewer_is_author=true;data.snapshot_id='f'.repeat(64);
+  const target='release/next"rc';data.items[0].base='main';
+  data.items[0].merge_readiness.base_ref=target;data.items[0].merge_status.base_ref=target;
+  await reload();assert(await merge.isEnabled());
+  await merge.evaluate(async (button,oldPrompt)=>{
+   const saved=button.prPrompt;button.prPrompt=oldPrompt;
+   try{await submitProjectPrAction(button);}finally{button.prPrompt=saved;}
+  },originalMergePrompt);
+  assert.equal(sends.length,1,'Do not reuse a prior target with the same source head');
+  clicked=merge.click();dialog=await waitForPrConfirmation(page);
+  assert(dialog.message().includes('Target branch: '+target+'\n'));await dialog.accept();await clicked;
+  await page.waitForFunction(()=>!sending);assert.equal(sends.length,2);
+  assert.equal(sends[1].text,originalMergePrompt.replace('Target branch: "main"','Target branch: '+JSON.stringify(target)));
+  assert.equal(await merge.evaluate(n=>n.classList.contains('pr-action-sent')),false);assert.equal(acks.length,1,'Rejected forwarding does not acknowledge');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(errors,[]);console.log('PASS: author-independent Merge confirmation, pinned head, freshness/identity/race guards, exact receipt and no direct forge/replay ('+(native?'mock-native':width+'px')+')');
  }finally{await context.close();}
 }

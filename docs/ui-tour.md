@@ -417,8 +417,9 @@ Merge appears last regardless of authorship. It requires a fresh, complete
 OPEN snapshot, matching head and target evidence, no known conflict, and a
 current eligible report with supported normal merge authority. Expand the
 merge status to see the producer's reasons when available. Its separate popup
-names the PR URL and selected head and authorizes one real merge only after the
-PR skill verifies live permissions, approvals, required checks and branch policy.
+names the PR URL, source head and target branch. The PR skill must match both
+pins during preparation and submission and verify live permissions, approvals,
+required checks and branch policy before one real merge.
 It does not bypass protections, queue a merge, enable auto-merge, or notify.
 The repository may automatically delete the source branch after a successful
 merge; Harken never requests a separate branch deletion.
