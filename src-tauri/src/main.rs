@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop_ssh;
 mod native_stt;
 mod native_voice;
 
@@ -7,7 +8,7 @@ use base64::Engine;
 use serde_json::Value;
 use std::{
     net::TcpListener,
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -58,33 +59,16 @@ fn validate(target: &str, token: &str) -> Result<(), String> {
         return Err("Use an SSH alias, hostname, or user@hostname (no options).".into());
     }
     if token.is_empty() || token.len() > 1024 || !token.bytes().all(|c| c.is_ascii_graphic()) {
-        return Err("Enter the desktop pairing code (UID:token, no spaces).".into());
+        return Err("Enter a Harken server token without spaces.".into());
     }
     Ok(())
 }
 
-// The UID comes from the server's private pairing output, never from a
-// network response. Do not downgrade to a TCP destination for old clients.
-fn pairing(code: &str) -> Result<(u32, String), String> {
-    let error = "Paste the private desktop pairing code (UID:token) from --show-token.";
-    let (id, token) = code.split_once(':').ok_or(error)?;
-    let uid = id.parse::<u32>().map_err(|_| error)?;
-    if uid == u32::MAX || uid.to_string() != id || token.len() != 43
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Err(error.into());
-    }
-    Ok((uid, token.to_owned()))
-}
-
-fn begin_pairing(state: &mut Option<Connection>, target: &str, code: &str) -> Result<(u32, String), String> {
+fn begin_pairing(state: &mut Option<Connection>, target: &str, code: &str) -> Result<(Option<u32>, String), String> {
     // Drop the old credential and tunnel even if the new input is invalid.
     *state = None;
     validate(target, code)?;
-    pairing(code)
-}
-
-fn forward_spec(port: u16, uid: u32) -> String {
-    format!("127.0.0.1:{port}:/run/user/{uid}/harken-4317.sock")
+    desktop_ssh::pairing(code)
 }
 
 fn start(connection: &mut Connection) -> Result<(), String> {
@@ -97,61 +81,8 @@ fn start(connection: &mut Connection) -> Result<(), String> {
         .map_err(|_| "Cannot read local port.")?
         .port();
     drop(socket);
-    #[cfg(windows)]
-    let executable = {
-        // Do not search the current directory or PATH for ssh.exe.
-        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable.")?;
-        std::path::PathBuf::from(root).join("System32/OpenSSH/ssh.exe")
-    };
-    #[cfg(not(windows))]
-    let executable = std::path::PathBuf::from("/usr/bin/ssh");
-    let mut command = Command::new(executable);
-    command.args([
-        "-N",
-        "-T",
-        "-a",
-        "-x",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-o",
-        "ConnectTimeout=8",
-        "-o",
-        "ConnectionAttempts=1",
-        "-o",
-        "ServerAliveInterval=10",
-        "-o",
-        "ServerAliveCountMax=2",
-        "-o",
-        "ControlMaster=no",
-        "-o",
-        "ControlPath=none",
-        "-o",
-        "PermitLocalCommand=no",
-        "-o",
-        "RemoteCommand=none",
-        "-o",
-        "ForwardAgent=no",
-    ]);
-    // Ignore SSH config to exclude configured commands and additional forwards.
-    // Default known_hosts and default keys/ssh-agent are still used.
-    command.args(["-F", "none", "-L"]);
-    command.arg(forward_spec(connection.port, connection.remote_uid));
-    command
-        .arg(&connection.target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     connection.child = Some(
-        command
+        desktop_ssh::tunnel(&connection.target, connection.port, connection.remote_uid)?
             .spawn()
             .map_err(|_| "Cannot start OpenSSH. Install Windows OpenSSH Client.")?,
     );
@@ -428,7 +359,17 @@ async fn connect(
     state: tauri::State<'_, Backend>,
 ) -> Result<(), String> {
     let mut state = state.0.lock().await;
-    let (remote_uid, token) = begin_pairing(&mut state, &target, &token)?;
+    let (paired_uid, token) = begin_pairing(&mut state, &target, &token)?;
+    // Resolve once per explicit pairing. Tunnel recovery keeps the same UID;
+    // never retarget an existing credential to a newly discovered account.
+    let remote_uid = match paired_uid {
+        Some(uid) => uid,
+        None => {
+            let host = target.clone();
+            tauri::async_runtime::spawn_blocking(move || desktop_ssh::discover_uid(&host))
+                .await.map_err(|_| "SSH account lookup failed.")??
+        }
+    };
     let mut connection = Connection {
         target,
         remote_uid,
@@ -1385,17 +1326,14 @@ mod tests {
         assert_eq!(app_info()["version"], env!("CARGO_PKG_VERSION"));
     }
     #[test]
-    fn private_forward_uses_only_the_paired_uid() {
+    fn pairing_clears_old_connection_before_uid_lookup() {
+        let mut state = Some(music_test_connection());
         let secret = "a".repeat(43);
-        let (uid, token) = pairing(&format!("1234:{secret}")).unwrap();
+        let (uid, token) = begin_pairing(&mut state, "fixture", &secret).unwrap();
+        assert!(state.is_none());
+        assert!(uid.is_none());
         assert_eq!(token, secret);
-        assert_eq!(forward_spec(55555, uid), "127.0.0.1:55555:/run/user/1234/harken-4317.sock");
-        for bad in ["", "+1", "01", "-2", "../1", "1:2", "1/", "4294967295", "4294967296"] {
-            assert!(pairing(&format!("{bad}:{secret}")).is_err());
-        }
-        assert!(pairing(&secret).is_err());
-        assert!(pairing("1:short").is_err());
-        assert!(pairing(&format!("1:{}!", &secret[1..])).is_err());
+        assert!(begin_pairing(&mut state, "-bad", &secret).is_err());
     }
     #[test]
     fn invalid_repairing_drops_previous_connection() {

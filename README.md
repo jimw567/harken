@@ -173,9 +173,11 @@ The Linux server listens only on an owner-only Unix socket under
 `/run/user/<uid>/`. The printed URL is for the **client** after forwarding;
 there is no server TCP port. Upgrade the desktop app and replace old SSH or
 proxy forwards before reconnecting. See [migration](SECURITY.md#transport-migration).
-For initial pairing, explicitly add `--show-token` to print the private desktop
-`UID:token` code (default port) and browser `/#token=...` URL; `--qr` and `--qr-file` are
-also explicit credential-bearing pairing outputs. See the
+Windows and macOS accept the same server token as the browser. Enter the SSH
+host and the token alone, not the URL. The app looks up the account UID over SSH.
+For initial pairing, `--show-token` prints the private browser `/#token=...` URL
+and a `UID:token` desktop code (default port) that also works if SSH commands
+are restricted. `--qr` and `--qr-file` also disclose credentials. See the
 [remote browser guide](docs/mobile-browser.md) for QR setup. Protect the token,
 pairing URL, QR, and saved QR file like a password: they grant access to allowed
 conversations and enabled actions.

@@ -41,7 +41,9 @@ Replace `SESSION_UUID` with the exact session identifier from `herdr --session m
 Default startup prints the private socket path and client URL without a credential.
 Use the updated desktop client or set up one of the transports below **before**
 opening the browser URL. Add `--show-token` privately at startup for the browser
-`/#token=...` URL and desktop `UID:token` code. See [migration](../SECURITY.md#transport-migration). `--qr` and `--qr-file` are also
+`/#token=...` URL and desktop `UID:token` code. On Windows and macOS, enter
+just the token after `#token=` or use the full desktop code. See
+[migration](../SECURITY.md#transport-migration). `--qr` and `--qr-file` are also
 explicit credential-bearing pairing outputs; see [QR setup](mobile-browser.md).
 Anyone holding the token can access allowed conversations and enabled actions.
 Do not share it, log it, or include it in screenshots.

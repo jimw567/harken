@@ -77,10 +77,14 @@ if necessary. Do not change directory permissions or put durable state there.
    browser tab to retain a tab-only grant. Do not clear site data. Rotation is
    not required by the transport change. If exposure is suspected, revoke the
    token as described above. Use `--show-token` privately only if needed.
-3. Use the printed `UID:token` code only in the desktop app over SSH to that
-   same account. The SSH forward uses the numeric UID, never the token, in its
-   destination. The client and SSH server must support stream-local forwarding.
-   Desktop requires the default `--port 4317`.
+3. On Windows or macOS, enter the same server token as in the browser, not
+   the URL. Use the SSH account running Harken. The app first runs the fixed
+   `/usr/bin/id -u` command over host-key-verified SSH without forwarding or
+   sending the token. Failed or ambiguous output stops pairing. The printed
+   `UID:token` desktop code still works without command access. Both paths
+   pin the UID for tunnel recovery. Only the UID appears in the socket path;
+   neither SSH command includes the token. Desktop requires stream-local
+   forwarding and the default `--port 4317`.
 4. For browsers, [forward to the printed socket](docs/mobile-browser.md) or
    change the same-account HTTPS proxy upstream to that socket. The client
    URL is valid only through that transport. `--port` selects the browser

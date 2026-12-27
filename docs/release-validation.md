@@ -31,6 +31,17 @@ challenged. Extend this table when a new workflow ships.
 | Adjust settings, audio and panels | Preferences, keyboard focus and layout persist; music yields to voice | `ui-settings.cjs`, `ui-panel-persistence.cjs`, `ui-mobile-focus.cjs`, `ui-server-music.cjs`, `ui-music-handsfree.cjs` | Device audio routing, orientation and power management |
 | Use native desktop | Pairing, version compatibility, native voice events and stop races respect the same boundaries | `ui-versions.cjs`, `ui-native-voice.cjs`, `ui-native-stop-race.cjs` | Install and exercise each shipping build on its actual platform |
 
+### Desktop Pairing on Windows and macOS
+
+1. On a verified SSH host running the matching server, enter the server account
+   and the bare browser token. Connect, check Settings > About and confirm the
+   expected threads. Check that the password field cleared. Disconnect.
+2. Repeat with the printed `UID:token` code. Both inputs must reach the same
+   server. Never capture tokens in test evidence.
+3. On a disposable forwarding-only account that denies remote commands, check
+   that bare-token pairing fails visibly without restoring the old connection.
+   The explicit desktop code must still work when forwarding is allowed.
+
 ## Cross-Engine Check
 
 Use the pinned Playwright installation from [release checks](../.github/workflows/release-checks.yml)
