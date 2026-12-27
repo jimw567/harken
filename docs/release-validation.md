@@ -31,6 +31,31 @@ challenged. Extend this table when a new workflow ships.
 | Adjust settings, audio and panels | Preferences, keyboard focus and layout persist; music yields to voice | `ui-settings.cjs`, `ui-panel-persistence.cjs`, `ui-mobile-focus.cjs`, `ui-server-music.cjs`, `ui-music-handsfree.cjs` | Device audio routing, orientation and power management |
 | Use native desktop | Pairing, version compatibility, native voice events and stop races respect the same boundaries | `ui-versions.cjs`, `ui-native-voice.cjs`, `ui-native-stop-race.cjs` | Install and exercise each shipping build on its actual platform |
 
+### Desktop Pairing on Windows and macOS
+
+Run `cargo test --locked --manifest-path src-tauri/Cargo.toml pairing_lifecycle`
+with the desktop build prerequisites. These tests simulate SSH and serve synthetic
+HTTP responses on loopback. They do not replace the following checks on each
+installed Windows and macOS build. Use disposable accounts and synthetic threads;
+never capture tokens in test evidence.
+
+1. On a verified SSH host running the matching server, enter the server account
+   and the bare browser token. Connect, check Settings > About and confirm the
+   expected threads. Check that the password field cleared.
+2. Interrupt only the test client's tunnel during a read. Restore connectivity
+   and allow the retry interval to pass. Verify the original account's threads
+   return without entering credentials again. Check the test SSH log for one
+   UID lookup across the initial connection and recovery, not a second lookup.
+3. Disconnect. Repeat with the printed `UID:token` code. Both inputs must reach
+   the same server. The explicit code must not run a UID lookup.
+4. On the command-enabled account, try a well-formed but incorrect synthetic
+   token. Verify that lookup succeeds but the app reports token rejection,
+   clears the field and cannot read threads until successfully paired again.
+5. On a forwarding-only account that denies remote commands, check that bare-token
+   pairing fails visibly without restoring the old connection. The explicit
+   desktop code must still work when forwarding is allowed. Disconnect and pair
+   with a different account; verify only that account's threads are available.
+
 ## Cross-Engine Check
 
 Use the pinned Playwright installation from [release checks](../.github/workflows/release-checks.yml)
@@ -47,6 +72,7 @@ HARKEN_BROWSER=chromium node tests/ui-recording-limit.cjs
 HARKEN_BROWSER=webkit node tests/ui-recording-limit.cjs
 HARKEN_BROWSER=chromium node tests/ui-pr-confirmation.cjs
 HARKEN_BROWSER=webkit node tests/ui-pr-confirmation.cjs
+node tests/ui-iphone-send.cjs  # runs both engines
 ```
 
 Require a PASS for each suite at all three widths (320, 390 and 430 CSS pixels)
@@ -59,6 +85,14 @@ visible after each phrase, even with a draft in the composer. The application
 polls on its normal interval; the transport, clip-limit clock, microphone and
 speech responses are controlled fixtures. The suite samples frames during polls,
 not just the final scroll position. Playwright WebKit is not iPhone Safari.
+
+On a physical iPhone in Safari, use a disposable test thread. Type `Go ahead`
+and wait for a gray inline prediction such as `and` (not a keyboard bar
+suggestion). Tap Send without accepting it. Verify that only the typed words
+were sent, the field looks empty immediately and the keyboard stays open.
+Without refocusing, check that inline predictions appear on the next draft.
+Repeat using Return with the Enter shortcut enabled. An absent prediction
+before submission does not count as a successful clear.
 
 ## Local Whisper and Restart Check
 

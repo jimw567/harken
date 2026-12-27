@@ -42,6 +42,37 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
       assert.equal(requests.filter(p=>p==='/api/health').length,1);
       await page.close();
     }
+    // Exercise the actual desktop form with a simulated native bridge. No SSH.
+    const pairing = await browser.newPage();
+    await pairing.addInitScript(() => {
+      const secret = 'z'.repeat(43);
+      window.pairingAttempts = [];
+      window.__TAURI__ = {core:{invoke: async (command, args) => {
+        if (command === 'app_info') return {version:'0.4.0', protocol_version:1};
+        if (command === 'connect') {
+          const expected = [secret, '1000:' + secret][window.pairingAttempts.length];
+          window.pairingAttempts.push(args.target === 'user@host.example' && args.token === expected);
+          throw new Error('Synthetic connection failure');
+        }
+        throw new Error('unavailable');
+      }}};
+    });
+    await pairing.goto(`http://127.0.0.1:${server.address().port}/`);
+    const field = pairing.locator('#server-token');
+    assert(await field.isVisible());
+    assert.equal(await field.evaluate(el => el.labels[0].innerText.trim()), 'Harken server token');
+    assert.equal(await field.getAttribute('type'), 'password');
+    await pairing.locator('#ssh-target').fill('user@host.example');
+    for (const prefix of ['', '1000:']) {
+      await field.fill(prefix + 'z'.repeat(43));
+      await pairing.locator('#connect-button').click();
+      await pairing.waitForFunction(() => !document.getElementById('connect-button').disabled);
+      assert.equal(await field.inputValue(), '');
+      assert(await pairing.evaluate(() => ![document.body.innerText, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some(s => s.includes('z'.repeat(43)))));
+    }
+    assert.deepEqual(await pairing.evaluate(() => window.pairingAttempts), [true, true]);
+    await pairing.close();
+    console.log('PASS: masked desktop token entry, bare and legacy credentials forwarded once and cleared after failure.');
     // Exercise the independent bundled-UI/native-client gate without connecting.
     for (const [version, protocol, compatible] of [
       ['0.4.0', 1, true], ['0.4.2', 1, true], ['0.4.2-rc.1+build.4', 1, true],
