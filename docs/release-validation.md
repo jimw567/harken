@@ -72,6 +72,7 @@ HARKEN_BROWSER=chromium node tests/ui-recording-limit.cjs
 HARKEN_BROWSER=webkit node tests/ui-recording-limit.cjs
 HARKEN_BROWSER=chromium node tests/ui-pr-confirmation.cjs
 HARKEN_BROWSER=webkit node tests/ui-pr-confirmation.cjs
+node tests/ui-iphone-send.cjs  # runs both engines
 ```
 
 Require a PASS for each suite at all three widths (320, 390 and 430 CSS pixels)
@@ -84,6 +85,14 @@ visible after each phrase, even with a draft in the composer. The application
 polls on its normal interval; the transport, clip-limit clock, microphone and
 speech responses are controlled fixtures. The suite samples frames during polls,
 not just the final scroll position. Playwright WebKit is not iPhone Safari.
+
+On a physical iPhone in Safari, use a disposable test thread. Type `Go ahead`
+and wait for a gray inline prediction such as `and` (not a keyboard bar
+suggestion). Tap Send without accepting it. Verify that only the typed words
+were sent, the field looks empty immediately and the keyboard stays open.
+Without refocusing, check that inline predictions appear on the next draft.
+Repeat using Return with the Enter shortcut enabled. An absent prediction
+before submission does not count as a successful clear.
 
 ## Local Whisper and Restart Check
 

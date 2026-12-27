@@ -3517,7 +3517,15 @@ async function submitPrompt(options = null) {
   const intent = {state:'unknown', text, preserveDraft:action, startedAt:Date.now(), request_id:request.request_id, detail:'Sending; outcome not yet known. Do not resend.'};
   submissions.set(id, intent); save('submission', id, intent);
   rememberSentPrompt(id, intent);
-  if (!action) { drafts.set(id, ''); save('draft', id, ''); $('prompt').value = ''; }
+  if (!action) {
+    drafts.set(id, ''); save('draft', id, '');
+    const input = $('prompt');
+    // Clear the submitted range on iPhone without moving the caret first
+    // or changing the keyboard's prediction settings.
+    if (!desktop && /iPhone/.test(navigator.userAgent) && originalText) {
+      input.setRangeText('', 0, originalText.length, 'end');
+    } else input.value = '';
+  }
   followConversation = true;
   noteThreadVisit(id); void saveThreadActivity(id);
   sending = true; composer();
