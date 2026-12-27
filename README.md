@@ -1,41 +1,52 @@
 # Harken
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-A super lightweight, voice-first orchestrator for AI coding agents.
+A super lightweight, hands-free coding buddy for existing Claude Code and Codex
+sessions. Keep your threads in sync across the terminal, a mobile-friendly web
+UI, and native desktop apps.
 
 - **Voice-first interaction:** dictate prompts, hear responses read aloud, or use
   opt-in hands-free mode.
 - **Copy and paste screenshots:** copy a screenshot to your clipboard and paste
   it directly into the composer, preview it, and send it with your prompt. Image
   file selection is also available.
-- **Your existing terminal sessions:** work with the same live coding-agent
-  sessions, with no replacement agent or copied conversation.
+- **Your existing terminal sessions:** pick up the same live Herdr-hosted threads
+  on your phone, in a desktop browser, or in a native desktop app. No replacement
+  agent or copied conversation.
 - **Fast thread navigation:** switch between numbered, searchable, reorderable
-  threads with keyboard shortcuts. Order and numbering stay synchronized across
-  clients connected to the same server. A private `thread-map.json` in the state
-  directory provides token-free local lookup, not permission to send.
+  threads with keyboard shortcuts. Browser and desktop clients connected to the
+  same server share thread order and numbering. A private `thread-map.json` in
+  the state directory provides token-free local lookup, not permission to send.
 - **Direct CLI input:** send ordinary prompts while the agent is busy; the native
   CLI owns when to process them, not a Harken scheduler.
-- **Build wherever you are:** use a browser or Windows/macOS desktop app, with a
-  compact, phone-friendly web interface for building on the go.
+- **Response status:** a small, plain-text line below completed Claude answers
+  shows optional frozen context and native session-cost
+  snapshots, with no private skill dependency. See [setup and limits](docs/response-status.md).
+- **Read-only files and code:** browse bounded text files within the selected
+  project, expand response snippets, or open producer-supplied commit-pinned
+  sources, with syntax highlighting and line navigation. Working-tree files are
+  labeled separately from commits. See [setup and limits](docs/code-viewer.md).
+- **Build wherever you are:** use the mobile-friendly web UI on your phone or
+  computer, or a native desktop app on Windows or macOS.
 
 ## See Harken
 
-Desktop browser view with numbered threads, formatted responses, and a compact
-composer:
+Desktop browser view with numbered threads, a synthetic conversation, and the
+Project PRs panel open alongside it:
 
-![Harken desktop browser with synthetic coding sessions](docs/images/desktop-conversation.png)
+![Harken desktop browser with numbered threads, a conversation, and the Project PRs panel](docs/images/project-prs.png)
 
 **Copy, paste, preview, and send screenshots with your prompt:**
 
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
-All examples use synthetic data, not real sessions. The screenshots were
-regenerated from the 0.4.0 Beta candidate browser UI on December 23, 2026. See the
-[illustrated guide](docs/ui-tour.md) for phone layouts, thread switching,
-connection settings, voice controls, waiting music, and project PR panels.
-They are not proof of real-device iPhone or native Windows/macOS behavior.
+Both screenshots use synthetic data, not real sessions. The Project PRs image
+shows the development 0.4.0 web UI. The screenshot-paste image is from the
+0.4.0 Beta candidate. See the [illustrated guide](docs/ui-tour.md) for phone
+layouts, thread switching, connection settings, voice controls, waiting music,
+and project PR panels. These browser captures do not establish behavior on
+physical devices or in native apps.
 
 ## Development 0.4.0 and Published Beta
 
@@ -49,13 +60,13 @@ Read the [draft release notes and 0.2.3 migration](docs/releases/0.4.0.md) and
 [release preparation gates](docs/releasing.md). Final-main tests and native CI
 packaging remain pending; the published 0.2.3 downloads below are unchanged.
 
-Harken presents existing Herdr-hosted coding sessions in a browser or Windows/macOS
-client. It does not start a replacement agent. Claude Code supports structured
-conversation reads and coordinated control. Codex sessions with a trusted Herdr
-conversation binding and `--no-daemon` support structured history/search, receipts,
-readback, hands-free, rename, clear, compaction and best-effort Stop. Other Codex sessions use labeled
-**live terminal previews** with idle-only Send, screenshot references, PR prompts
-and dictation. Verified Codex busy Send follows native steering/buffering; model
+Harken connects mobile and desktop browsers and native Windows and macOS apps to
+existing Herdr-hosted coding sessions. It does not start a replacement agent.
+Claude Code supports structured conversation reads and coordinated control.
+Codex sessions with a trusted Herdr conversation binding and `--no-daemon`
+support structured history/search, receipts, readback, hands-free, rename, clear,
+compaction, and best-effort Stop. Other Codex sessions use labeled **live terminal
+previews** with idle-only Send, screenshot references, PR prompts, and dictation. Verified Codex busy Send follows native steering/buffering; model
 switching requires an explicit native catalog and saved settings confirmation.
 Phone use requires
 a working local SSH forward or a separately configured trusted HTTPS endpoint.
@@ -66,9 +77,12 @@ Start with [Quick Start](docs/quick-start.md) and read
 
 ## Install the Harken server
 
+Upgrading from TCP? Follow [transport migration](SECURITY.md#transport-migration)
+**before stopping the old server**. Disable old forwards and proxy upstreams first.
+
 The server requires Linux, Python 3.10+, compatible Herdr metadata, and an
 existing session. For development 0.4.0 use this source checkout and matching
-rebuilt clients; Herdr 0.8.0 supports its working/running prompt path. Install
+rebuilt clients. Use Herdr 0.9.5 or a compatible [private prompt socket](docs/integration-findings.md). Install
 into your preferred Python environment, then start it explicitly:
 
 ```sh
@@ -155,9 +169,12 @@ IDs, screenshots, and the persistent bearer credential in `auth-token`, owned by
 your account with mode `0600`. Losing the journal loses durable duplicate
 protection. Private file modes are not encryption.
 
-The server binds only to 127.0.0.1:4317. Default startup prints only the base URL,
-without a credential. For initial pairing, explicitly add `--show-token` to the
-startup command to print a private `/#token=...` URL; `--qr` and `--qr-file` are
+The Linux server listens only on an owner-only Unix socket under
+`/run/user/<uid>/`. The printed URL is for the **client** after forwarding;
+there is no server TCP port. Upgrade the desktop app and replace old SSH or
+proxy forwards before reconnecting. See [migration](SECURITY.md#transport-migration).
+For initial pairing, explicitly add `--show-token` to print the private desktop
+`UID:token` code (default port) and browser `/#token=...` URL; `--qr` and `--qr-file` are
 also explicit credential-bearing pairing outputs. See the
 [remote browser guide](docs/mobile-browser.md) for QR setup. Protect the token,
 pairing URL, QR, and saved QR file like a password: they grant access to allowed
@@ -165,8 +182,8 @@ conversations and enabled actions.
 
 The server creates a high-entropy random 43-character base64url token with
 `secrets.token_urlsafe(32)` when `auth-token` is absent, and normally reuses it.
-The first startup of this implementation creates a persistent token; it does
-not retain the previous ephemeral token, so pair clients once after upgrading.
+Older ephemeral tokens are not imported. For a transport-only migration, keep the
+same private state directory and HTTPS origin to retain browser grants.
 Routine restarts with the same state directory do not require a new token;
 running clients retain their credential and can reconnect. To revoke that
 credential, explicitly start with `--rotate-token`; all clients need the new
@@ -274,11 +291,12 @@ the secondary action on all clients without discarding the draft.
   views that do not change retention or trigger read-back.
 - [Keyboard shortcuts and thread ordering](docs/keybindings.md).
 
-Audio, drafts, images, and transcripts can be sensitive. Local inference means
-processing on the server host, not necessarily on the microphone device. Cloud
-transcription sends selected audio/vocabulary to that provider. Read-back never
-silently falls back to a cloud voice. Screenshot files and journal records are
-retained privately; no automatic attachment cleanup is implemented.
+Mac on-device transcription stays on the Mac. Server-local transcription sends
+audio to the Harken host. Cloud transcription sends audio and any enabled
+vocabulary hints to the selected provider. It requires a separate opt-in from
+gateway readback, which sends text. Both permissions expire on reconnect or
+server restart. Screenshot files and journal records are retained privately;
+no automatic attachment cleanup is implemented. See the [privacy guide](PRIVACY.md).
 
 The conversation view keeps the **latest 20 prompts and their responses at any
 age**, plus older exchanges active within **24 hours**. This is display/cache
@@ -287,19 +305,35 @@ retention, not transcript or journal deletion. See
 
 ## Validation and security
 
+See [Contributing](CONTRIBUTING.md) for setup, the [shared development and
+review rules](AGENTS.md) for expected behavior, and the [release checklist](docs/release-validation.md)
+for device and integration checks.
+
 ```sh
 python3 -B -I test_server.py
 python3 -B -I -m unittest discover -s tests -p 'test_*.py'
 node --check ui/app.js
 ```
 
-Browser suites under `tests/ui-*.cjs` require Playwright and Chrome; set
-PLAYWRIGHT_MODULE and CHROME_BIN when needed. Tests mock agents, microphones,
-providers and native IPC. They do not establish real-device reliability.
+Browser suites under `tests/ui-*.cjs` use Playwright and Chromium. The mobile
+voice flow also runs in WebKit. These suites mock agents, microphones, providers
+and native IPC. They do not establish real-device reliability.
+The **Action continuity** workflow gates server wheel/release preparation on
+receipt-origin, immutable bundle and browser/phone/mock-native control tests.
+Run its suites locally before activation; green CI is not a guarantee against
+all future failures. Repository branch-protection enforcement is configured
+separately and is not changed by this workflow.
+
+The server captures its allowlisted UI assets into one immutable bundle at
+startup. Editing the checkout does not hot-reload the running UI. To activate
+source changes, restart the backend explicitly, then reload clients. A bundle
+mismatch disables writes and asks for reload; it never resends an operation.
+Use a fixed tested revision for a running instance and a separate authorized
+development checkout for further work. No server is restarted by editing files.
 
 Markdown is sanitized with vendored marked and DOMPurify. Third-party licenses
-and T3 UI adaptation notices are included under `ui/`. Review
-[security scope](SECURITY.md) before exposing an endpoint or sharing a token.
+and T3 UI adaptation notices are included under `ui/`. Review the
+[security scope](SECURITY.md) before setting up remote access.
 
 ## License
 

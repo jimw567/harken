@@ -17,6 +17,9 @@ function snapshot(overrides = {}) {
 async function scenario(browser, base, {native = false, width = 1280, timezoneId = 'America/Denver'}) {
   const context = await browser.newContext({viewport:{width, height:900}, locale:'en-US', timezoneId});
   const page = await context.newPage(), errors = [], violations = [], opened = [], requests = [];
+  // Drive refreshCore explicitly. Automatic thread polling races the exact
+  // no-network assertions on disclosures in this longer interaction suite.
+  await page.addInitScript(()=>{const original=setInterval;window.setInterval=(fn,...args)=>fn.name==='refresh'?0:original(fn,...args);});
   let projectSpecific=false,custom=620;
   let enabled = true, response = snapshot(), failSnapshot = false, failThreads = false, held = null, release = null;
   page.on('pageerror', error => errors.push(error.message));
@@ -35,6 +38,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
       if(projectSpecific&&id===second)return snapshot({repository:'forge.example/team/other',items:[{...snapshot().items[0],url:'https://forge.example/team/other/pull/42',title:'Other project tracked PR'}]});
       return response;
     }
+    if (endpoint.startsWith('/api/reconciliation?')) return {evidence:{text:'Synthetic receipt',candidates:[{uuid:'fixture-receipt',text:'Unchanged original evidence',timestamp:'2026-12-24T01:01:00Z'}]}};
     if (endpoint.startsWith('/api/submission?')) return {submission:null};
     if (endpoint === '/api/dictation/providers') return {providers:[]};
     if (endpoint.startsWith('/api/models?')) return {options:[]};
@@ -107,8 +111,8 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     assert.deepEqual((await cells.allTextContents()).slice(0, 10), ['#' + item.number + (item.p0 ? 'P0' : ''), item.title, item.author, item.base, item.state, item.review, item.my_review || '-', item.ci, item.created || '-', item.updated || '-']);
     const actions = page.locator('#project-prs-items .project-pr-action-row').first().locator('td'), buttons = actions.locator('button[data-pr-action]');
     assert.equal(await actions.getAttribute('colspan'), '10', 'Action row spans every data column');
-    assert.deepEqual(await buttons.allTextContents(), ['Review', 'Re-review', 'Approve', 'Post comments']);
-    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.dataset.prAction)), ['review', 'rereview', 'approve', 'post']);
+    assert.deepEqual(await buttons.allTextContents(), ['Review', 'Re-review', 'Post comments', 'Approve', 'Merge']);
+    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.dataset.prAction)), ['review', 'rereview', 'post', 'approve', 'merge']);
     assert.equal(await actions.locator('details,summary,.project-pr-expand').count(), 0, 'All actions are direct buttons');
     assert.equal(await cells.nth(0).locator('a').textContent(), '#' + item.number, 'Only the PR key is linked');
     assert.equal(await cells.nth(1).getAttribute('class'), 'project-pr-title');
@@ -118,8 +122,8 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
   async function actionAvailability(disabled, message) {
     const rows = await page.locator('#project-prs-items tr.project-pr-data-row').count();
     const buttons = page.locator('#project-prs-items button[data-pr-action]');
-    assert.equal(await buttons.count(), rows * 4, 'Other-authored PRs have four reviewer action buttons');
-    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(rows * 4).fill(disabled), message);
+    assert.equal(await buttons.count(), rows * 5, 'Other-authored PRs have four reviewer actions and Merge');
+    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.disabled)), Array.from({length:rows},()=>[disabled,disabled,disabled,disabled,true]).flat(), message);
   }
   async function actionPresentation() {
     const actions = page.locator('#project-prs-items .project-pr-action-row').first().locator('td');
@@ -129,7 +133,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     for (const cell of await cells.all()) assert.equal(await cell.isVisible(), true, 'All ten data fields are visible');
     assert.equal(await actions.evaluate(cell=>{const action=cell.getBoundingClientRect(),data=cell.parentElement.previousElementSibling.getBoundingClientRect();return action.top>=data.bottom-1;}),true,'Actions occupy their own row below the PR data');
     assert.deepEqual(await page.locator('#project-prs-items').evaluate(node=>[...node.children].map(row=>row.className)),Array.from({length:await page.locator('#project-prs-items .project-pr-data-row').count()},()=>['project-pr-data-row','project-pr-action-row']).flat(),'Every PR keeps its own paired data/action rows');
-    assert.equal(await actions.locator(':scope > .project-pr-action-buttons button').count(), 4);
+    assert.equal(await actions.locator(':scope > .project-pr-action-buttons button').count(), 5);
     for (const button of await buttons.all()) {
       assert.equal(await button.isVisible(), true);
       assert.equal(await button.evaluate(node=>node.scrollWidth<=node.clientWidth+1&&node.scrollHeight<=node.clientHeight+1),true,'Full action label is not clipped');
@@ -317,7 +321,177 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     response = snapshot({items:[{...snapshot().items[0], review_tooltip:snapshot().items[0].review}]});
     await refreshSnapshot();
     assert.equal(await reviewCell.getAttribute('title'), null, 'Identical-value tooltip is omitted');
+    const myReviewCell=page.locator('#project-prs-items tr.project-pr-data-row').first().locator('td').nth(6);
+    const mySummary=myReviewCell.locator('.project-my-review-toggle');
+    const myDetails=page.locator('#project-prs-items .project-my-review-explanation').first();
+    const reviewActions=()=>page.locator('#project-prs-items [data-pr-action]').evaluateAll(nodes=>nodes.map(n=>[n.dataset.prAction,n.disabled,n.prPrompt]));
+    const gatesBefore=await reviewActions();
+    async function checkHelp(label, expectedStatus, expectedNext) {
+      const reads=requests.filter(p=>p.startsWith('/api/project-prs?')).length;
+      assert.equal(await myReviewCell.textContent(),label);
+      const hover=await mySummary.getAttribute('title');
+      assert.match(hover,/^Status\n(?:- [^\n]+\n)+\nNext\n[^\n]+$/);
+      assert.match(hover,expectedStatus);assert.match(hover.split('\nNext\n')[1],expectedNext);
+      assert.equal(await mySummary.getAttribute('aria-controls'),await myDetails.getAttribute('id'));
+      assert(await myDetails.isHidden());await mySummary.click();assert(await myDetails.isVisible());
+      const bullets=await myDetails.locator('li').allTextContents();
+      assert.deepEqual(await myDetails.locator(':scope > div').allTextContents(),['Status','Next']);
+      assert.equal(hover,['Status',...bullets.map(s=>'- '+s),'','Next',await myDetails.locator(':scope > span').textContent()].join('\n'));
+      assert(await myDetails.evaluate(n=>n.scrollWidth<=n.clientWidth+1&&n.clientWidth>n.closest('td').clientWidth*.8));
+      await mySummary.focus();await page.keyboard.press('Enter');assert(await myDetails.isHidden());
+      assert.equal(requests.filter(p=>p.startsWith('/api/project-prs?')).length,reads,'No extra reads');
+      return hover;
+    }
+    for(const [label,status,next,tip] of [
+      ['REQUESTED',/first review/,/Review the PR/],
+      ['RE-REVIEW R3',/round 3 requested/,/Re-review/, 'Round 3 requested; 2 completed review rounds. Direct review request pending. 1/2 of your threads resolved.'],
+      ['RE-REVIEW R2',/round 2 requested/,/Re-review/,'RE-REVIEW R2'],
+      ['REPLIED 1/2 R2',/1\/2 of your open threads/,/replies/,'2 completed review rounds. 3/5 of your threads resolved. 1/2 of your open threads have an author reply awaiting your follow-up.'],
+      ['WAITING 0/3',/0\/3 of your threads resolved/,/Wait for the author/],
+      ['RESOLVED 3/3',/Resolution does not verify a fix/,/Verify the changes/],
+      ['REVIEWED R2',/2 completed review rounds/,/No action needed/],
+      ['APPROVED',/last verdict was approval/,/latest changes/,'1 completed review round. Latest commit timestamp is newer than your approval.'],
+      ['-',/No personal review status/,/expected a request/],
+      ['?',/unavailable or incomplete/,/review history/]
+    ]) {
+      response=snapshot({items:[{...snapshot().items[0],my_review:label,my_review_tooltip:tip}]});await refreshSnapshot();
+      const help=await checkHelp(label,status,next);
+      if(label==='RE-REVIEW R3')assert.match(help,/2 completed review rounds/);
+      if(label.startsWith('REPLIED'))assert.match(help,/3\/5 of your threads resolved/);
+      if(label==='APPROVED')assert.match(help,/newer than your approval/);
+      assert.deepEqual(await reviewActions(),gatesBefore,'Personal review details cannot change actions');
+    }
+    response=snapshot({items:[{...snapshot().items[0],viewer_is_author:true,my_review:'-'}]});await refreshSnapshot();
+    await checkHelp('-',/This is your PR/,/overall Review/);
+    response=snapshot({status:'stale',stale:true});await refreshSnapshot();
+    await checkHelp('REQUESTED',/out of date/,/current status/);
+    response=snapshot({items:[{...snapshot().items[0],my_review:'APPROVED',my_review_tooltip:'Literal <img src=x onerror="window.tooltipInjected=true">'}]});await refreshSnapshot();
+    await checkHelp('APPROVED',/Literal <img/,/latest commit/);
+    assert.equal(await myDetails.locator('img').count(),0);assert.equal(await page.evaluate(()=>Boolean(window.tooltipInjected)),false);
+    const head='a'.repeat(40);
+    const approvalItem={...snapshot().items[0],head_sha:head,review_tooltip:'One current-head approval.'};
+    const approvalButtons=()=>page.locator('#project-prs-items button[data-pr-action]').evaluateAll(nodes=>nodes.map(n=>({action:n.dataset.prAction,disabled:n.disabled,prompt:n.dataset.prPrompt||null})));
+    response=snapshot({items:[approvalItem]});await refreshSnapshot();const originalGates=await approvalButtons();
+    for(const state of ['clean','followups']){
+      const summaryText=state==='clean'?'Verified approval has no follow-up work.':'Optional: improve alias handling. <img src=x onerror="window.tooltipInjected=true">';
+      response=snapshot({items:[{...approvalItem,updated_fields:['review'],approval_presentation:{head_sha:head,review_decision:'APPROVED',state,summary:summaryText}}]});await refreshSnapshot();
+      assert.equal(await reviewCell.getAttribute('data-approval-presentation'),state);
+      const approvalSummary=reviewCell.locator('summary'),approvalDetails=reviewCell.locator('details');
+      assert.equal(await reviewCell.locator('.project-approval-status').textContent(),'Approved','Formal label remains unchanged');
+      assert.equal(await approvalSummary.textContent(),'Approved | '+(state==='clean'?'No follow-ups':'Follow-ups'),'No parenthetical qualifier or duplicate explanatory prose');
+      assert.notEqual(await reviewCell.locator('.project-approval-qualifier').evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)','Assessment wording never inherits independent update-yellow');
+      assert.equal(await reviewCell.locator('.project-approval-status').evaluate(n=>getComputedStyle(n).color),state==='clean'?'rgb(61, 255, 112)':'rgb(255, 230, 0)');
+      assert.match(await approvalSummary.getAttribute('aria-label'),state==='clean'?/No follow-ups/:/Follow-ups/);
+      assert((await approvalSummary.getAttribute('title')).includes(summaryText));
+      const reads=requests.length;await approvalSummary.click();assert.equal(await approvalDetails.evaluate(n=>n.open),true);
+      assert((await reviewCell.locator('.project-approval-explanation').textContent()).includes(summaryText));
+      await approvalSummary.focus();await page.keyboard.press('Enter');assert.equal(await approvalDetails.evaluate(n=>n.open),false);
+      assert.equal(requests.length,reads,'Disclosure causes no reads or writes');assert.equal(await reviewCell.locator('img').count(),0);
+      assert.deepEqual(await approvalButtons(),originalGates,'Approval presentation never alters action gates or prompts');
+      assert.equal(await reviewCell.locator('.project-field-updated').evaluate(n=>getComputedStyle(n).borderLeftWidth),'2px','Independent update cue survives status ink');
+      await noOverflow();
+    }
+    const checked=new Date().toISOString();
+    const classification={state:'unknown',head_sha:head,review_decision:'APPROVED',summary:'Original assessment unavailable. Literal <img src=x>.',checked_at:checked,review_ids:[9],evidence_sha256:null};
+    const readiness={state:'ELIGIBLE',head_sha:head,base_sha:'b'.repeat(40),base_ref:'main',checked_at:checked,expires_at:new Date(Date.parse(checked)+900000).toISOString(),reasons:['Normal requirements satisfied. Literal <img src=x>.'],policy_sha256:'c'.repeat(64),evidence_sha256:'d'.repeat(64),executor:{state:'UNSUPPORTED',reasons:['Submission cannot handle this policy.']},required_approvals:1,qualifying_approvals:1,conversation_required:false,unresolved:0};
+    response=snapshot({items:[{...approvalItem,updated_fields:['review'],approval_classification:classification,merge_readiness:readiness}]});await refreshSnapshot();
+    assert.equal(await reviewCell.getAttribute('data-approval-classification'),'unknown');
+    const unknownSummary=reviewCell.locator('summary');
+    assert.equal(await unknownSummary.textContent(),'Approved | Classification: unknown','Unrecoverable classification stays explicit, separate from formal approval');
+    assert.notEqual(await unknownSummary.evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)','Unknown is not nonblocking yellow');
+    assert.equal(await reviewCell.locator('.project-field-updated').evaluate(n=>getComputedStyle(n).borderLeftWidth),'2px','Update remains a separate border');
+    const readyNote=page.locator('.project-pr-readiness');
+    assert.equal(await readyNote.getAttribute('data-state'),'ELIGIBLE');
+    assert.equal(await readyNote.locator('summary').textContent(),'Merge: eligible | Executor: unsupported','Normal eligibility never implies executor support');
+    assert.equal(await readyNote.evaluate(n=>n.open),false);
+    assert.deepEqual(await readyNote.locator('li').allTextContents(),[...readiness.reasons,...readiness.executor.reasons],'Only supplied reasons, not invented footnotes');
+    const compactActions=page.locator('.project-pr-actions');
+    assert.equal(await compactActions.locator('p').count(),0,'No status paragraphs or footnotes');
+    assert.doesNotMatch(await compactActions.innerText(),/Snapshot only|SHA256|Checked |Expires |separately confirmed/);
+    assert.doesNotMatch(await compactActions.innerText(),/Normal requirements satisfied|Submission cannot handle/,'Reasons stay on tap, not duplicated in the closed strip');
+    const detailReads=requests.length;await readyNote.locator('summary').click();
+    assert.equal(await readyNote.evaluate(n=>n.open),true);assert.equal(requests.length,detailReads);
+    assert.equal(await readyNote.locator('img').count(),0);
+    await readyNote.locator('summary').focus();await page.keyboard.press('Enter');
+    assert.equal(await readyNote.evaluate(n=>n.open),false,'Keyboard can close readiness reasons');
+    if(width<=650)assert((await readyNote.locator('summary').boundingBox()).height>=44);
+    assert.deepEqual(await approvalButtons(),originalGates,'Unsupported executor keeps Merge disabled and all other actions unchanged');
+    response.items[0].merge_status={state:'CLEAN',head_sha:head,base_sha:readiness.base_sha,base_ref:'main',can_update:false};
+    response.items[0].review_resolution={head_sha:head,review_decision:'APPROVED',complete:true,unresolved:0,outdated:0,can_resolve:false,required:false};
+    await refreshSnapshot();
+    assert.deepEqual(await page.locator('.project-pr-statuses').evaluate(node=>[...node.children].map(child=>child.querySelector('summary')?.textContent||child.textContent)),['Merge: eligible | Executor: unsupported','Conflicts: none','0 unresolved | Resolution: optional'],'Distinct statuses share one wrapping strip without paragraphs');
+    assert.equal(await reviewCell.locator('.project-approval-status').count(),0,'Formal approval plus eligibility never manufactures a clean assessment');
+    await noOverflow();
+    if(process.env.HARKEN_UI_EVIDENCE_DIR)await page.screenshot({path:path.join(process.env.HARKEN_UI_EVIDENCE_DIR,'readiness-'+width+'-'+(native?'native':'browser')+'.png')});
+    const overlong={...readiness,expires_at:new Date(Date.parse(checked)+900001).toISOString()};
+    response=snapshot({items:[{...approvalItem,merge_readiness:overlong}]});await refreshSnapshot();
+    assert.equal(await readyNote.count(),0,'A report valid for even 1 ms over 15 minutes is refused');
+    for(const state of ['BLOCKED','UNKNOWN','UNSUPPORTED']){
+      response=snapshot({items:[{...approvalItem,merge_readiness:{...readiness,state}}]});await refreshSnapshot();
+      assert.equal(await readyNote.getAttribute('data-state'),state);assert.deepEqual(await approvalButtons(),originalGates);
+    }
+    for(const state of ['clean','followups']){
+      response=snapshot({items:[{...approvalItem,approval_classification:{...classification,state,summary:'Original assessment.',evidence_sha256:'e'.repeat(64)},approval_presentation:{head_sha:head,review_decision:'APPROVED',state,summary:'Original assessment.'}}]});await refreshSnapshot();
+      assert.equal(await reviewCell.getAttribute('data-approval-presentation'),state);
+      assert.deepEqual(await approvalButtons(),originalGates);
+      delete response.items[0].approval_presentation;await refreshSnapshot();
+      assert.equal(await reviewCell.getAttribute('data-approval-presentation'),state,'Classification is independently renderable without legacy presentation');
+      await page.evaluate(()=>{for(const node of document.querySelectorAll('[data-pr-report-expires]'))node.dataset.prReportExpires=String(Date.now()-1);expireProjectPrReports();});
+      assert.equal(await reviewCell.locator('summary').getAttribute('aria-label'),null);
+      assert.equal(await reviewCell.locator('summary').getAttribute('title'),null);
+      assert.equal(await reviewCell.locator('summary').textContent(),'Approved | Classification: expired');
+      assert.equal(await reviewCell.locator('.project-approval-status,.project-approval-explanation').count(),0,'Expired evidence leaves no stale color or reasons');
+      assert.equal(await reviewCell.getAttribute('data-approval-presentation'),null);
+    }
+    response=snapshot({items:[{...approvalItem,approval_classification:classification,merge_readiness:readiness}]});await refreshSnapshot();
+    await page.evaluate(()=>{for(const node of document.querySelectorAll('[data-pr-report-expires]'))node.dataset.prReportExpires=String(Date.now()-1);expireProjectPrReports();});
+    assert.equal(await readyNote.locator('summary').textContent(),'Merge: expired | Executor: unknown');
+    assert.equal(await readyNote.locator('li').count(),0,'Expiry removes the former eligible reasons');
+    assert.equal(await reviewCell.locator('summary').textContent(),'Approved | Classification: expired');
+    for(const changes of [{head_sha:'f'.repeat(40)},{status:'unavailable'},{stale:true,status:'stale'},{truncated:true}]){
+      const item={...approvalItem,merge_readiness:readiness,approval_classification:classification,...(changes.head_sha?changes:{})};
+      response=snapshot({...(!changes.head_sha?changes:{}),items:[item]});await refreshSnapshot();
+      assert.equal(await readyNote.count(),0,'Uncertain snapshots never retain a readiness report');
+      assert.equal(await reviewCell.locator('.project-approval-unknown').count(),0);
+    }
+    const approval={head_sha:head,review_decision:'APPROVED',state:'clean',summary:'No follow-ups.'};
+    for(const changes of [{approval_presentation:undefined},{approval_presentation:{...approval,head_sha:'b'.repeat(40)}},{approval_presentation:{...approval,review_decision:'CHANGES_REQUESTED'}},{approval_presentation:{...approval,state:'unknown'}},{approval_presentation:{...approval,summary:'x'.repeat(1001)}},{approval_presentation:{...approval,summary:' '}},{approval_presentation:{...approval,extra:true}},{state:'DRAFT',approval_presentation:approval}]){
+      response=snapshot({items:[{...approvalItem,...changes}]});await refreshSnapshot();assert.equal(await reviewCell.locator('.project-approval-status').count(),0,'Missing/malformed/unbound evidence never means clean');
+    }
+    for(const changes of [{status:'stale',stale:true},{status:'unavailable'},{truncated:true}]){
+      response=snapshot({...changes,items:[{...approvalItem,approval_presentation:approval}]});await refreshSnapshot();assert.equal(await reviewCell.locator('.project-approval-status').count(),0,'Uncertain snapshots do not color approvals');
+    }
+    response=snapshot({items:[{...approvalItem,approval_presentation:approval,review_followup:{state:'AWAITING_REREVIEW',head_sha:head,requested_at:'2026-12-18T01:00:00Z',reviewers:['reviewer-one']}}]});await refreshSnapshot();
+    assert.equal(await reviewCell.locator('.project-approval-status').count(),0,'Awaiting re-review takes precedence over prior approval presentation');assert.match(await reviewCell.textContent(),/Re-review/);
     response = snapshot();await refreshSnapshot();
+    const localReviewStamp=timezoneId==='America/Denver'?'Dec 23, 2026, 6:01:00 PM MST':'Dec 24, 2026, 10:01:00 AM GMT+9';
+    const localSummer=timezoneId==='America/Denver'?'Jul 1, 2026, 6:00:00 AM MDT':'Jul 1, 2026, 9:00:00 PM GMT+9';
+    const reviewInstant='2026-12-24T01:01:00Z';
+    const mixedTooltip='1 completed review round. Last reviewed 2026-12-24 01:01 UTC. Commit '+reviewInstant+'. Summer 2026-07-01T12:00:00+00:00. Literal <img src=x>.';
+    const localizedTooltip='1 completed review round. Last reviewed '+localReviewStamp+'. Commit '+localReviewStamp+'. Summer '+localSummer+'. Literal <img src=x>.';
+    response=snapshot({items:[{...approvalItem,created:reviewInstant,updated:'2026-12-24T03:01:00+02:00',my_review_tooltip:mixedTooltip,review_tooltip:mixedTooltip}]});
+    const originalTimes=JSON.stringify(response);await refreshSnapshot();
+    assert.equal(JSON.stringify(response),originalTimes,'Source timestamps and semantic evidence are not modified');
+    assert.equal(await reviewCell.getAttribute('title'),localizedTooltip,'Review hover uses device-local instants');
+    const localizedHelp=await checkHelp('REQUESTED',/Last reviewed/,/Review the PR/);
+    assert(localizedHelp.includes('Last reviewed '+localReviewStamp+'.') && localizedHelp.includes('Summer '+localSummer+'.'));
+    assert.equal(await myDetails.locator('img').count(),0,'Localized explanations remain literal text');
+    const dateCells=page.locator('#project-prs-items tr.project-pr-data-row').first().locator('td');
+    for(const index of [8,9]){assert.equal(await dateCells.nth(index).textContent(),localReviewStamp);assert.equal(await dateCells.nth(index).getAttribute('title'),localReviewStamp);}
+    response=snapshot({items:[{...approvalItem,approval_presentation:{...approval,summary:mixedTooltip}}]});await refreshSnapshot();
+    assert((await reviewCell.locator('summary').getAttribute('title')).includes(localizedTooltip),'Approval explanation uses same local display');
+    for(const invalid of ['2026-02-30T01:01:00Z','2025-02-29 01:01 UTC','2026-12-24T24:01:00Z','2026-12-24T01:01:00+24:00','2026-12-24T01:01:00','2026-12-24','12-24','2026-12-24 01:01 PST']){
+      assert.equal(await page.evaluate(s=>projectPrLocalTimestamp(s),invalid),invalid,'Unknown/invalid or incomplete instants are not guessed');
+    }
+    const embedded='URL https://fixture.example/2026-12-24T01:01:00Z?q=2026-12-24T01:01:00Z; SHA abc2026-12-24T01:01:00Zdef; artifact build.2026-12-24T01:01:00Z.zip; artifact 2026-12-24T01:01:00Z.zip; naive 2026-12-24 01:01; date 12-24.';
+    assert.equal(await page.evaluate(s=>localizeDisplayTimestamps(s),embedded),embedded,'URLs identifiers naive times and partial dates are untouched');
+    assert.equal(await page.evaluate(()=>projectPrLocalTimestamp('2024-02-29T01:01:00Z'))=== '2024-02-29T01:01:00Z',false,'Valid leap-day instant is accepted');
+    await noOverflow();
+    await page.evaluate(async()=>{receiptDialog.showModal();await reviewReceipt();});
+    assert.equal(await page.locator('#receipt-choice option').nth(1).textContent(),'fixture-receipt - '+localReviewStamp,'Receipt candidate time uses the same device zone');
+    assert.equal(await page.evaluate(()=>receiptEvidence.candidates[0].timestamp),reviewInstant,'Receipt matching retains original timestamp');
+    await page.locator('#receipt-cancel').click();
+    response=snapshot();await refreshSnapshot();
     const localTimestamp = timezoneId === 'America/Denver' ? 'Dec 17, 2026, 6:02:03 PM MST' : 'Dec 18, 2026, 10:02:03 AM GMT+9';
     assert((await page.locator('#project-prs-summary').textContent()).includes('Updated: ' + localTimestamp));
     assert.equal(await page.locator('#project-prs-freshness').getAttribute('title'), null, 'Local timestamp has no confusing alternate-time tooltip');
@@ -387,9 +561,9 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     response=snapshot({items:[{...snapshot().items[0],viewer_is_author:true},{...snapshot().items[0],number:43,url:safeUrl.replace('/42','/43'),viewer_is_author:false},{...snapshot().items[0],number:44,url:safeUrl.replace('/42','/44'),viewer_is_author:undefined,author:'same-display-name',my_review:'-'}]});
     await refreshSnapshot();
     const groups=page.locator('#project-prs-items .project-pr-action-row');
-    assert.deepEqual(await groups.nth(0).locator('[data-pr-action]').allTextContents(),['Show comments','Address comments','Commit & push']);
-    assert.deepEqual(await groups.nth(1).locator('[data-pr-action]').allTextContents(),['Review','Re-review','Approve','Post comments']);
-    assert.equal(await groups.nth(2).locator('[data-pr-action]:disabled').count(),7,'Unknown ownership never inferred from author or My Review');
+    assert.deepEqual(await groups.nth(0).locator('[data-pr-action]').allTextContents(),['Show comments','Address comments','Commit & push','Request re-review','Merge']);
+    assert.deepEqual(await groups.nth(1).locator('[data-pr-action]').allTextContents(),['Review','Re-review','Post comments','Approve','Merge']);
+    assert.equal(await groups.nth(2).locator('[data-pr-action]:disabled').count(),8,'Unknown ownership never inferred from author or My Review');
     assert.equal(await groups.nth(2).locator('[data-pr-action=post]').isEnabled(),false);
     await actionPresentationForMixed();
     async function actionPresentationForMixed(){
@@ -488,16 +662,16 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
       await page.evaluate(() => document.getElementById('disconnect-button').click());
       await page.waitForFunction(() => !desktopConnected);
       assert.equal(await page.locator(width>900?'#project-prs-panel':'#project-prs-dialog').isVisible(), false);
-      await connect('other-fixture.example'); await choose(first); await open(); release();
+      await connect('other-fixture.example'); await choose(first); if(width>900)await page.waitForFunction(()=>projectPrsSideOpen);else await open(); release();
       await refreshCore(); assert.doesNotMatch(await page.locator('#project-prs-items').textContent(), /LATE/); await close();
       // A same-endpoint reconnect must still advance the connection generation.
       await startHeld(); await page.evaluate(() => document.getElementById('disconnect-button').click());
-      await page.waitForFunction(() => !desktopConnected); await connect('other-fixture.example'); await choose(first); await open(); release();
+      await page.waitForFunction(() => !desktopConnected); await connect('other-fixture.example'); await choose(first); if(width>900)await page.waitForFunction(()=>projectPrsSideOpen);else await open(); release();
       await refreshCore(); assert.doesNotMatch(await page.locator('#project-prs-items').textContent(), /LATE/); await close();
     } else {
       await startHeld(); failThreads = true; await refreshCore();
       assert.equal(await page.locator(width>900?'#project-prs-panel':'#project-prs-dialog').isVisible(), false);
-      failThreads = false; await refreshCore(); await open(); release(); await refreshCore();
+      failThreads = false; await refreshCore(); if(width>900)await page.waitForFunction(()=>projectPrsSideOpen);else await open(); release(); await refreshCore();
       assert.doesNotMatch(await page.locator('#project-prs-items').textContent(), /LATE/); await close(); await draftUnchanged(draft);
     }
     response = snapshot({repository:'forge.example/' + 'long-owner'.repeat(16) + '/project', updated_at:'raw timestamp (timezone unknown)'.repeat(4), items:[{...snapshot().items[0], title:'Very long title '.repeat(100), ci:'Very long status '.repeat(100)}]});
@@ -531,7 +705,19 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
       assert.equal(await page.locator('#project-prs-resize').isVisible(), false);
       assert.equal(await storedWidth(), String(custom));
       assert.equal(requests.filter(value => value.startsWith('/api/project-prs?')).length, beforeReload, 'Reload does not fetch a hidden dock');
-      await open(); await expectWidth(custom); await noOverflow(); await close();
+      await open(); await expectWidth(custom); await noOverflow();
+      assert.equal(await page.evaluate(()=>localStorage.getItem('harken.projectPrsOpen')),'true','Open preference is UI-wide, with no project/thread key');
+      const openReads=requests.filter(value=>value.startsWith('/api/project-prs?')).length;
+      await page.reload();if(native)await connect();await choose(first);
+      await page.waitForFunction(()=>projectPrsSideOpen&&!projectPrsRequest);
+      assert.equal(await page.locator('#project-prs-panel').isVisible(),true,'Reload restores an explicitly open desktop dock');
+      assert(requests.filter(value=>value.startsWith('/api/project-prs?')).length>openReads,'Restoration obtains fresh data rather than persisted content');
+      await choose(second);await page.waitForFunction(()=>!projectPrsRequest);assert.equal(await page.locator('#project-prs-panel').isVisible(),true);assert.equal(await page.locator('.project-pr-title').textContent(),'Other project tracked PR','UI-wide state does not retain previous-project data');
+      await close();assert.equal(await page.evaluate(()=>localStorage.getItem('harken.projectPrsOpen')),'false');
+      await page.reload();if(native)await connect();await choose(first);assert.equal(await page.locator('#project-prs-panel').isVisible(),false,'Explicit close persists across refresh');
+      await page.evaluate(()=>{window.fixtureStorageWrite=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='harken.projectPrsOpen')throw new DOMException('Fixture denied','SecurityError');return window.fixtureStorageWrite.call(this,key,value);};});
+      await open();await close();assert.equal(await page.locator('#project-prs-panel').isVisible(),false,'Denied persistence never prevents normal open/close');
+      await page.evaluate(()=>{Storage.prototype.setItem=window.fixtureStorageWrite;delete window.fixtureStorageWrite;});
     }
     assert.deepEqual(errors, []); assert.deepEqual(violations, []);
     console.log('PASS: Project PRs safe text/URLs, read-only requests, states, modal/draft/lifecycle guards (' + (native ? 'native' : 'browser') + ', ' + width + 'px)');

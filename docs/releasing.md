@@ -10,10 +10,11 @@ download URLs are available, and readiness has not been established. See the
 [draft release notes](releases/0.4.0.md) for the user-facing 0.2.3 migration.
 The published 0.2.3 packages are unchanged.
 
-The candidate is main-only. Review the exact proposed main commit and its source
-snapshot; do not incorporate another checkout's unmerged features or screenshots
-as release evidence. Release-preparation changes can be developed on a release
-branch, but tagging must wait until the intended reviewed content is on main.
+Consolidate the proposed changes on one development branch. Test a fixed source
+snapshot, including new files intended for distribution. Check the committed tree
+against that snapshot before review. Do not use unmerged changes, screenshots or
+results from a different checkout as evidence for the final release. Validate
+and tag only the exact reviewed revision on main.
 No version bump is needed: the current packaged version is already `0.4.0`.
 
 | Gate | Current documentation status |
@@ -21,9 +22,9 @@ No version bump is needed: the current packaged version is already `0.4.0`.
 | Final main revision and scoped release diff | Must be confirmed after preparation changes land |
 | Full Python, JavaScript and all synthetic browser suites on that revision | Required release-checks CI; prior local main-based subset below is not final validation |
 | Clean installed-wheel and source snapshot checks | Local wheel/import/HTTP checks passed; final source snapshot and native artifacts pending |
-| Native Rust checks and Windows installer build | Required CI; unavailable in local documentation preparation |
+| Native Rust checks and Windows installer build | Required CI; a local cross-compile does not verify installation or native behavior |
 | Native Apple Silicon and Intel macOS app ZIPs | Both matrix jobs required; native CI and device smoke checks pending |
-| Release screenshots and UI tour | Ten synthetic 0.4.0 captures refreshed and inspected locally; not device validation |
+| Release screenshots and UI tour | Recheck synthetic captures against the reviewed UI; not device validation |
 | Draft assets, checksums, notes and human publication review | Pending; no draft or published release is claimed |
 
 Do not turn a previous branch's tests, a source inspection, a screenshot, or an
@@ -117,7 +118,10 @@ maintainers must verify those before tagging.
 ## Validation Before Tagging
 
 Run validation against the final reviewed source, in a disposable build area
-with cache/build output outside HOME. These are instructions, not results:
+with cache/build output outside HOME. Use a neutral temporary path (as in the
+workflow): names such as `coverage`, `build` and `private` trigger the real
+project-file safety policy even on synthetic fixtures. These are instructions,
+not results:
 
 ```sh
 python3 -B -I test_server.py
@@ -127,10 +131,11 @@ node --check ui/app.js
 
 Use a suitable Python environment; the full test suite uses `tomllib` and needs
 Python 3.11+, while the installed server declares Python 3.10+. Browser suites
-under `tests/ui-*.cjs` require Playwright and Chromium. Run **every** matching
-suite for the final candidate, recording `PLAYWRIGHT_MODULE` and `CHROME_BIN`
-where needed; release-checks pins Playwright to `1.58.2`. Screenshot generation is a separate documentation
-step, not a substitute for regression tests.
+under `tests/ui-*.cjs` require Playwright `1.58.2` and Chromium. Run **every**
+matching suite for the final candidate and run the mobile voice and recording
+limit suites in WebKit as well. Follow the [coverage matrix and candidate checklist](release-validation.md)
+for the engine commands, local speech check and physical phone test. Screenshot
+generation is a separate documentation step, not a substitute for tests.
 
 In addition to version, authentication, private-state, attachment and command
 coverage, check the breaking migration paths: absent/invalid state directory,
@@ -158,7 +163,8 @@ matrix jobs. These are configured gates, not completed validation results.
 ### Release Candidate Checks
 
 [`.github/workflows/release-checks.yml`](../.github/workflows/release-checks.yml)
-runs for PRs to main that change it and is also manual/callable. The independent
+runs for every PR to main and is also manual/callable. A trigger is not a
+branch protection rule; verify required checks separately. The independent
 [`workflow-lint.yml`](../.github/workflows/workflow-lint.yml) check uses pinned
 `actionlint` to check syntax and expression scopes on workflow changes, even if
 a release job cannot start. Run `actionlint -shellcheck= -pyflakes=` from the
@@ -166,12 +172,16 @@ repository root for the same check locally.
 
 On Ubuntu 24.04 with Node 22, release-checks installs the project, QR support
 and `websockets` in an isolated environment, runs `test_server.py` and full
-Python test discovery, and installs pinned Playwright `1.58.2` with Chromium.
+Python test discovery, and installs Playwright `1.58.2` with Chromium and WebKit.
 The runner is pinned because that Playwright version does not support Ubuntu
 26.04. Test fixtures use a private directory under `/tmp`: the hosted runner's
 `RUNNER_TEMP` is under `HOME`, where Harken rejects state directories. It syntax-checks
-`ui/app.js` and every `tests/ui-*.cjs` file, then runs **all** those UI suites.
-Synthetic browser results do not establish live-agent or physical-device behavior.
+`ui/app.js` and every `tests/ui-*.cjs` file. The mobile voice flow and recording
+limit tests each run explicitly in Chromium and WebKit at 320, 390 and 430 CSS
+pixels. Other UI suites run in Chromium, including the default recording limit
+cases. A missing browser, missing width result or failed assertion fails the job.
+These tests do not exercise a real model,
+microphone, native audio path, live agent or physical device.
 
 ### Server Wheel
 
@@ -293,7 +303,7 @@ publisher identity or notarization. Use Apple's standard
 [Privacy & Security guidance](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
 for a verified download, never disabling Gatekeeper or removing quarantine.
 Native CI and actual dictation, readback, permissions and SSH smoke checks remain
-pending; this Linux documentation preparation had neither Rust tooling nor a Mac.
+pending. A Windows cross-compile on Linux cannot validate either Mac package.
 
 ## Human Ship Review
 

@@ -223,16 +223,18 @@ class ThreadRegistry:
             except FileNotFoundError:
                 pass
 
-    def lookup(self, discover_authorized, *, reorder=None):
+    def lookup(self, discover_authorized, *, reorder=None, fresh=False):
         """Coalesce overlapping read-only listings; never cache later reads.
 
         One server owns this registry/authorization callback. Clients already
         waiting on the same discovery share its result instead of each repeating
         slow Herdr subprocesses behind the export lock. CAS writes never coalesce.
+        fresh=True also bypasses and invalidates flights for a caller performing
+        a display-metadata save inside the serialized discovery callback.
         Order saves remain serialized by the existing cross-process registry
         lock and perform their own fresh discovery and revision check.
         """
-        if reorder is not None:
+        if reorder is not None or fresh:
             try:
                 return self._lookup(discover_authorized, reorder=reorder)
             finally:
@@ -316,7 +318,7 @@ class ThreadRegistry:
                 if conflict:
                     raise OrderConflict('Thread order changed; reload current threads before reordering')
                 by_agent = {a['id']: a for a in agents}
-                return {'order_revision': revision,
+                return {'order_revision': revision, 'discovery_complete': complete,
                         'threads': [dict(by_agent[row['id']], number=row['number']) for row in ordered_rows]}
         except (OSError, ValueError, sqlite3.Error):
             raise RegistryError('Private thread registry lookup or export unavailable') from None

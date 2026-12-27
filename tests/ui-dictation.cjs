@@ -14,7 +14,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try{
     const page=await browser.newPage(), calls=[], errors=[];
-    let delayResponse=false, releaseResponse, transcriptOverride=null;
+    let delayResponse=false, releaseResponse, transcriptOverride=null, failLocal=false;
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
       window.micStops=0;
@@ -33,10 +33,11 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       const req=route.request(), url=new URL(req.url());let data;
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
+        if(failLocal && p.provider==='local') return route.fulfill({status:503,json:{error:'Local failure'}});
         if(delayResponse) await new Promise(resolve=>releaseResponse=resolve);
         data={provider:p.provider,model:'fixture',context:p.context,text:transcriptOverride ?? (p.context?'Hints transcript':'Raw transcript')};
-      } else if(url.pathname==='/api/dictation/providers') data={providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
-      else if(url.pathname==='/api/threads') data={threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+      } else if(url.pathname==='/api/dictation/providers') data={voice_instance:'b'.repeat(32),providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
+      else if(url.pathname==='/api/threads') data={voice_instance:'b'.repeat(32),threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       else if(url.pathname==='/api/submission') data={submission:null};
       else data={messages:[],notice:'Synthetic'};
       await route.fulfill({json:data});
@@ -51,12 +52,13 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         if (command === 'connect' || command === 'disconnect') return null;
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
+          if (failLocal && args.payload.provider==='local') throw Error('Local failure');
           if (delayResponse) await new Promise(resolve=>releaseResponse=resolve);
           return {provider:args.payload.provider, model:'fixture', text:transcriptOverride ?? (args.payload.context?'Hints transcript':'Raw transcript')};
         }
         assert.equal(command, 'get_json');
-        if (args.path === '/api/dictation/providers') return {providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'deepgram',model:'fixture',configured:true}]};
-        if (args.path === '/api/threads') return {threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
+        if (args.path === '/api/dictation/providers') return {voice_instance:'b'.repeat(32),providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'deepgram',model:'fixture',configured:true}]};
+        if (args.path === '/api/threads') return {voice_instance:'b'.repeat(32),threads:[{id:'a'.repeat(64),title:'Dictation fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
         if (args.path.startsWith('/api/submission')) return {submission:null};
         return {messages:[],notice:'Synthetic',items:[]};
       });
@@ -76,16 +78,40 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.locator('button.thread').filter({hasText:'Dictation fixture'}).click();
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
     await page.locator('#settings-tab-voice').click();
+    await page.waitForFunction(()=>dictProvider()?.id==='local');
+    const notice = page.locator('#settings-panel-voice #voice-provider');
+    assert.equal(await notice.innerText(),'Dictation: Local on server | Readback: On device');
+    assert.match(await page.locator('#settings-panel-voice #dict-privacy').innerText(),/Audio travels to the Harken server host/);
     await page.locator('#settings-close').click();
+    assert.equal(await notice.isVisible(),false);
+    assert.equal(await page.locator('.composer-wrap #voice-provider, [aria-describedby~="voice-provider"]').count(),0);
     await page.locator('#dict-record').click();
+    await page.locator('#recording-progress').waitFor();
+    assert.equal(await page.locator('#dict-record').getAttribute('aria-label'),'Stop recording and transcribe');
     assert.equal(calls.length,0);
-    assert.equal(await page.locator('#dict-consent').count(),0);
+    assert.equal(await page.locator('#dict-opt-in').evaluate(e=>e.hidden),true);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(50);
     assert.equal(calls.length,0);
+    const progress=page.locator('.composer #transcription-progress');
+    const viewport=page.viewportSize();
+    await page.setViewportSize({width:320,height:700});
+    delayResponse=true;
     await page.keyboard.press('Control+Shift+D');
     await page.getByRole('button',{name:'Stop recording and transcribe',exact:true}).click();
+    while(!releaseResponse) await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(await progress.isVisible(),true,'Pending transcription must be visible with settings closed');
+    assert.equal(await progress.innerText(),'Transcribing...');
+    assert.equal(await page.locator('#settings-dialog').isVisible(),false);
+    assert.equal(await page.getByRole('button',{name:'Cancel transcription'}).isEnabled(),true);
+    const bounds=await progress.boundingBox();
+    assert(bounds.x>=0 && bounds.x+bounds.width<=320 && bounds.y+bounds.height<=700);
+    await page.evaluate(async()=>{await refresh();await refresh();});
+    assert.deepEqual(await progress.boundingBox(),bounds);
+    delayResponse=false;releaseResponse();releaseResponse=null;
     await page.waitForFunction(()=>document.getElementById('dict-status').textContent.includes('Transcript added'));
+    assert.equal(await progress.isVisible(),false);
+    await page.setViewportSize(viewport);
     assert.equal(calls.length,1);
     assert.equal(await page.locator('#prompt').inputValue(),'Raw transcript');
     await page.locator('#prompt').fill('');
@@ -105,17 +131,58 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.locator('#dict-results button').first().click();
     assert.equal(await page.locator('#prompt').inputValue(),'Raw transcript');assert.equal(calls.length,2);
     assert.equal(calls[0].provider,'local');
+    await page.locator('#dict-context').check();
     await page.locator('#dict-provider').selectOption('deepgram');
-    assert(!(await page.locator('#dict-transcribe').isDisabled()));
+    assert.equal(await page.locator('#dict-vocab').inputValue(),'');
+    assert.equal(await page.locator('#dict-context').isChecked(),false);
+    assert.equal(await page.locator('#dict-results section').count(),0);
+    assert.equal(await page.locator('#capture-review audio').getAttribute('src'),null);
+    assert(await page.locator('#dict-transcribe').isDisabled());
+    assert(await page.locator('#dict-compare').isDisabled());
+    assert.match(await page.locator('#dict-consent-text').textContent(),/paid transcription by deepgram.*audio.*vocabulary.*billed/i);
+    assert.equal(await page.locator('#dict-consent').isChecked(),false);
+    await page.locator('#settings-close').click();
+    await page.keyboard.press('Control+Shift+D');
+    await page.locator('#dict-consent').waitFor();
+    assert.equal(await page.evaluate(()=>Boolean(dictRecorder || dictStarting)),false);
+    await page.locator('#dict-consent').check();
+    assert(await page.locator('#dict-transcribe').isDisabled(),'Local clip cannot follow provider change');
+    assert.equal(calls.length,2);
+    assert.equal(await notice.innerText(),'Dictation: deepgram / paid cloud | Readback: On device');
+    await page.locator('#settings-close').click();
+    assert.equal(await notice.isVisible(),false);
+    assert.doesNotMatch(await page.locator('.composer-wrap').innerText(),/deepgram|paid cloud/i);
+    await page.keyboard.press('Control+Shift+D');
+    await page.getByRole('button',{name:'Stop recording and transcribe',exact:true}).click();
+    await page.waitForFunction(()=>!dictPending&&document.querySelectorAll('#dict-results section').length===1);
+    assert.equal(calls[2].provider,'deepgram');assert.equal(calls[2].vocabulary,'');
+    await page.locator('#prompt').fill('Raw transcript');
+    await page.locator('#settings-trigger').click();
+    await page.locator('#settings-tab-voice').click();
     assert((await page.locator('#dict-transcribe').textContent()).includes('paid call'));
-    await page.locator('#dict-transcribe').click();
-    await page.waitForFunction(()=>document.querySelectorAll('#dict-results section').length===3);
-    assert.equal(calls[2].audio_base64,calls[0].audio_base64);assert.equal(calls[2].provider,'deepgram');
+    assert(!(await page.locator('#dict-transcribe').isDisabled()));
+    // Revocation between comparison passes cannot send the second, hints-on request.
+    await page.locator('#dict-vocab').fill('private hint');
+    delayResponse=true;
+    await page.locator('#dict-compare').click();
+    while(!releaseResponse) await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(calls[3].provider,'deepgram');assert.equal(calls[3].vocabulary,'');
+    await page.locator('#dict-consent').uncheck();
+    delayResponse=false;releaseResponse();releaseResponse=null;
+    await page.waitForFunction(()=>!dictPending);
+    await page.evaluate(async()=>{await dictTranscribe(false);await dictTranscribe(true);});
+    assert.equal(calls.length,4);
+    assert(await page.locator('#dict-transcribe').isDisabled());
+    assert.equal(await page.locator('#dict-vocab').inputValue(),'');
+    await page.locator('#dict-consent').check();
+    await page.locator('#dict-provider').selectOption('local');
+    await page.locator('#dict-provider').selectOption('deepgram');
+    assert.equal(await page.locator('#dict-consent').isChecked(),false,'Returning to the same provider requires fresh consent');
     await page.locator('#dict-delete').click();assert.equal(await page.locator('#dict-results section').count(),0);
     assert.equal(await page.evaluate(()=>voiceCuePending),false,'Deleting audio cancels any in-flight ready cue');
     assert(await page.locator('#dict-transcribe').isDisabled());assert(await page.evaluate(()=>window.micStops>0));
     await page.locator('#dict-provider').selectOption('local');
-    assert.equal(calls.length,3); // Selecting a provider alone makes no requests.
+    assert.equal(calls.length,4); // Selecting a provider alone makes no requests.
     await page.locator('#settings-close').click();
     await page.evaluate(()=>window.deferMic=true);
     await page.keyboard.press('Control+Shift+D');
@@ -123,14 +190,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.keyboard.press('Escape');
     await page.evaluate(()=>{window.deferMic=false;window.resolveMic();});
     await page.waitForTimeout(50);
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,4);
     assert.equal(await page.locator('#dict-record').getAttribute('aria-label'),'Start dictation');
     await page.keyboard.press('Control+Shift+D');
     await page.evaluate(()=>{ selected='b'.repeat(64); });
     await page.keyboard.press('Control+Shift+D');
     await page.waitForFunction(()=>document.querySelectorAll('#dict-results section').length===1);
     assert.equal(await page.locator('#prompt').inputValue(),'Raw transcript');
-    assert.equal(calls.length,4);
+    assert.equal(calls.length,5);
     await page.evaluate(()=>{ selected='a'.repeat(64); });
     if (!(await page.locator('#settings-dialog').isVisible())) await page.locator('#settings-trigger').click();
     await page.locator('#settings-tab-voice').click();
@@ -165,6 +232,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.waitForFunction(()=>!dictPending&&document.getElementById('prompt').value==='Manual draft\nover and out');
     assert.equal(await page.evaluate(()=>handsfree),false);
     assert.match(await page.locator('#voice-feedback').textContent(),/ordinary dictation mode: NOT sent/);
+    // Local failure must not retry the retained clip with any paid service.
+    failLocal=true; calls.length=0;
+    await page.evaluate(()=>openVoiceSettings());
+    await page.locator('#dict-transcribe').click();
+    await page.waitForFunction(()=>!dictPending && document.getElementById('dict-status').textContent.includes('Local failure'));
+    assert.equal(await page.locator('#dict-provider').inputValue(),'local');
+    assert.deepEqual(calls.map(p=>p.provider),['local']);
+    assert.equal(await progress.isVisible(),false,'Failed transcription must clear progress');
     assert.deepEqual(errors,[]);
     console.log('Mocked dictation ' + (native ? 'native IPC/readback' : 'browser') + ' tests passed');
   }finally{await browser.close();server.close();fs.rmSync(home,{recursive:true,force:true});}

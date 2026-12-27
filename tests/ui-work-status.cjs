@@ -86,9 +86,11 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  fail=true;await refresh(30000);assert.equal((await texts()).length,stoppedCount+1,'Failed poll never says still working');assert.equal(await page.evaluate(()=>handsfree),false);
  fail=false;await refresh();
  if(!native){
-  await arm();await page.evaluate(()=>window.failStatusSpeech=true);await refresh(30000);
+  await arm();await page.evaluate(()=>window.failStatusSpeech=true);
+  const feedback=await page.locator('#voice-feedback').textContent();await refresh(30000);
+  assert.equal(await page.locator('#voice-readiness').innerText(),working);
   const count=(await texts()).length;await refresh();await refresh(1000);assert.equal((await texts()).length,count,'Failed audio not retried each poll');
-  assert.match(await page.locator('#voice-feedback').textContent(),/Spoken CLI status unavailable/);
+  assert.equal(await page.locator('#voice-feedback').textContent(),feedback,'No warning for optional status speech');
   await page.evaluate(()=>{window.failStatusSpeech=false;stopHandsfree();});
  }
  assert.equal(posts.length,0,'Status announcements never mutate the CLI');

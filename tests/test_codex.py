@@ -130,6 +130,158 @@ class CodexAdapterTests(unittest.TestCase):
             self.assertEqual(journal.interrupt({'thread':self.agent['id'],'request_id':str(uuid.uuid4())},[self.agent])['interrupt']['state'],'rejected')
 
 
+class CodexResponseIndexTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = codex_agent()
+        self.agent.update(conversation='11111111-1111-4111-8111-111111111111', codex_home='/fixture/codex',
+                          capabilities={**adapter.CAPABILITIES, 'structured_messages': True})
+        self.path = MagicMock(spec=Path)
+        self.path.__str__.return_value = '/fixture/codex/rollout.jsonl'
+        self.info = dict(st_dev=1, st_ino=2, st_size=100, st_mtime_ns=3, st_ctime_ns=4)
+        self.path.stat.return_value = SimpleNamespace(**self.info)
+        self.data = {'messages': [{'id': 'codex-answer', 'role': 'assistant', 'text': 'Fixture answer',
+                                   'timestamp': '2026-12-20T20:00:01Z'}]}
+        self.clock = self.mock(server.time, 'monotonic', return_value=100)
+        self.transcript = self.mock(server, 'transcript', return_value=self.path)
+        self.recent = self.mock(adapter, 'recent', return_value=self.data)
+        self.claude_recent = self.mock(server, 'recent', return_value=self.data)
+        self.index = server.ResponseIndex()
+        self.expected = {self.agent['id']: server.response_fingerprint(self.data)}
+
+    def mock(self, target, name, **kwargs):
+        mocker = patch.object(target, name, **kwargs)
+        self.addCleanup(mocker.stop)
+        return mocker.start()
+
+    def test_three_second_polls_reuse_verification_until_fixed_fifteen_second_expiry(self):
+        expected = (self.expected, {self.agent['id']: server.response_timestamp(self.data)})
+        self.assertEqual(self.index.scan([self.agent], include_times=True), expected)
+        for elapsed in (3, 6, 9, 12):
+            self.clock.return_value = 100 + elapsed
+            self.assertEqual(self.index.scan([self.agent], include_times=True), expected)
+            self.assertEqual(self.transcript.call_count, 1)
+            self.assertEqual(self.index.codex_paths[self.agent['id']][1], 100, 'Hits never renew verification')
+        self.clock.return_value = 115
+        self.assertEqual(self.index.scan([self.agent], include_times=True), expected)
+        self.assertEqual(self.transcript.call_count, 2)
+        self.assertEqual(self.index.codex_paths[self.agent['id']][1], 115)
+        self.recent.assert_called_once()  # The verified file itself is unchanged.
+        self.clock.return_value = 129
+        self.index.scan([self.agent])
+        self.assertEqual(self.transcript.call_count, 2)
+        self.clock.return_value = 130
+        self.index.scan([self.agent])
+        self.assertEqual(self.transcript.call_count, 3)
+
+    def test_each_full_binding_field_invalidates_even_with_identical_file_stat(self):
+        for field in ('id', 'cli', 'server', 'pane', 'terminal', 'session', 'project', 'conversation', 'codex_home'):
+            with self.subTest(field=field):
+                index = server.ResponseIndex()
+                self.transcript.reset_mock()
+                self.recent.reset_mock()
+                self.claude_recent.reset_mock()
+                self.assertEqual(index.scan([self.agent]), self.expected)
+                changed = dict(self.agent, **{field: 'claude' if field == 'cli' else self.agent[field] + '-changed'})
+                self.assertEqual(index.scan([changed]), {changed['id']: self.expected[self.agent['id']]})
+                self.assertEqual(self.transcript.call_count, 2)
+                self.assertEqual(self.recent.call_count + self.claude_recent.call_count, 2)
+                self.assertEqual(index.scan([self.agent]), self.expected)
+                self.assertEqual(self.transcript.call_count, 3)
+
+    def test_each_rollout_stat_field_invalidates_before_expiry(self):
+        for field in self.info:
+            with self.subTest(field=field):
+                index = server.ResponseIndex()
+                self.path.stat.return_value = SimpleNamespace(**self.info)
+                self.transcript.reset_mock()
+                self.recent.reset_mock()
+                self.assertEqual(index.scan([self.agent]), self.expected)
+                self.path.stat.return_value = SimpleNamespace(**{**self.info, field: self.info[field] + 1})
+                self.assertEqual(index.scan([self.agent]), self.expected)
+                self.assertEqual(self.transcript.call_count, 2)
+                self.assertEqual(self.recent.call_count, 2)
+
+    def test_reverified_path_change_invalidates_summary_with_identical_stat(self):
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        replacement = MagicMock(spec=Path)
+        replacement.__str__.return_value = '/fixture/codex/moved-rollout.jsonl'
+        replacement.stat.return_value = SimpleNamespace(**self.info)
+        self.transcript.return_value = replacement
+        self.clock.return_value = 115
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        self.assertEqual(self.transcript.call_count, 2)
+        self.assertEqual(self.recent.call_count, 2)
+        self.assertIs(self.recent.call_args.args[0], replacement)
+
+    def test_removal_and_structured_capability_loss_drop_cached_evidence(self):
+        for remaining in ([], [dict(self.agent, capabilities=dict(adapter.CAPABILITIES))]):
+            with self.subTest(remaining=remaining):
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                before = self.transcript.call_count
+                self.assertEqual(self.index.scan(remaining), {})
+                self.assertEqual(self.index.cache, {})
+                self.assertEqual(self.index.codex_paths, {})
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                self.assertEqual(self.transcript.call_count, before + 1)
+
+    def test_clock_rollback_requires_new_verification(self):
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        self.clock.return_value = 103
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        self.clock.return_value = 99
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        self.assertEqual(self.transcript.call_count, 2)
+        self.assertEqual(self.index.codex_paths[self.agent['id']][1], 99)
+
+    def test_verification_errors_drop_both_caches_and_require_retry(self):
+        errors = (OSError('unavailable'), ValueError('changed'), KeyError('binding'), RuntimeError('failed'),
+                  subprocess.TimeoutExpired('fixture', 1))
+        for error in errors:
+            with self.subTest(error=error):
+                self.index = server.ResponseIndex()
+                self.clock.return_value = 100
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                self.clock.return_value = 115
+                self.transcript.side_effect = error
+                self.assertEqual(self.index.scan([self.agent]), {})
+                self.assertEqual(self.index.cache, {})
+                self.assertEqual(self.index.codex_paths, {})
+                before = self.transcript.call_count
+                self.transcript.side_effect = None
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                self.assertEqual(self.transcript.call_count, before + 1)
+
+    def test_cached_path_stat_and_recent_read_errors_drop_evidence(self):
+        for stage in ('stat', 'recent'):
+            with self.subTest(stage=stage):
+                self.index = server.ResponseIndex()
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                if stage == 'stat':
+                    self.path.stat.side_effect = FileNotFoundError('removed')
+                else:
+                    self.path.stat.return_value = SimpleNamespace(**{**self.info, 'st_size': 101})
+                    self.recent.side_effect = ValueError('unreadable history')
+                self.assertEqual(self.index.scan([self.agent]), {})
+                self.assertEqual(self.index.cache, {})
+                self.assertEqual(self.index.codex_paths, {})
+                self.path.stat.side_effect = None
+                self.path.stat.return_value = SimpleNamespace(**self.info)
+                self.recent.side_effect = None
+                before = self.transcript.call_count
+                self.assertEqual(self.index.scan([self.agent]), self.expected)
+                self.assertEqual(self.transcript.call_count, before + 1)
+
+    def test_stat_change_during_read_is_not_retained(self):
+        self.path.stat.side_effect = [SimpleNamespace(**self.info),
+                                     SimpleNamespace(**{**self.info, 'st_size': 101})]
+        self.assertEqual(self.index.scan([self.agent]), {})
+        self.assertEqual(self.index.cache, {})
+        self.assertEqual(self.index.codex_paths, {})
+        self.path.stat.side_effect = None
+        self.assertEqual(self.index.scan([self.agent]), self.expected)
+        self.assertEqual(self.transcript.call_count, 2)
+
+
 class CodexSendTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
@@ -539,6 +691,23 @@ class CodexStructuredTests(unittest.TestCase):
         with patch.object(server.codex_adapter,'verified',return_value=self.current),patch.object(server,'run',side_effect=AssertionError('No key on finished turn')):
             self.assertEqual(journal.interrupt(dict(payload,request_id=str(uuid.uuid4())),[self.agent])['interrupt']['state'],'rejected')
 
+    def test_direct_transcript_verification_bypasses_warm_response_index(self):
+        self.append(self.answer('a', 'Fixture answer'))
+        index = server.ResponseIndex()
+        with patch.object(server.time, 'monotonic', return_value=100), \
+             patch.object(adapter, 'verified', return_value=self.current) as verified:
+            fingerprint = index.scan([self.agent])
+            self.assertIn(self.agent['id'], fingerprint)
+            self.assertEqual(verified.call_count, 1)
+            self.assertEqual(server.transcript(self.agent), self.path)
+            self.assertEqual(verified.call_count, 2)
+            verified.side_effect = ValueError('live binding changed')
+            self.assertEqual(index.scan([self.agent]), fingerprint)
+            self.assertEqual(verified.call_count, 2, 'Display cache is still warm')
+            with self.assertRaisesRegex(ValueError, 'live binding changed'):
+                server.transcript(self.agent)
+            self.assertEqual(verified.call_count, 3)
+
     def test_structured_search_and_exchange_exclude_context_and_revalidate_source(self):
         self.append(self.user('u','Search needle'),self.answer('a','Answer needle'))
         search=server.ConversationSearch(b'fixture-secret')
@@ -552,6 +721,44 @@ class CodexStructuredTests(unittest.TestCase):
 
 
 class CodexHTTPTests(unittest.TestCase):
+    def test_messages_and_send_reverify_even_with_warm_display_cache(self):
+        from test_thread_registry import running_server
+        registry_server = __import__('test_thread_registry').server
+        sid = '11111111-1111-4111-8111-111111111111'
+        agent = codex_agent()
+        agent.update(conversation=sid, codex_home='/fixture/codex', codex_send=True, read_only=False,
+                     capabilities={**adapter.CAPABILITIES, 'structured_messages': True})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'rollout.jsonl'
+            path.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': sid}}) + '\n')
+            info = path.stat()
+            current = {'_codex_rollout_identity': (info.st_dev, info.st_ino)}
+            index = registry_server.ResponseIndex()
+            with patch.object(registry_server, 'ResponseIndex', return_value=index), \
+                 patch.object(registry_server.codex_adapter, 'verified', return_value=current) as verified, \
+                 patch.object(registry_server.codex_adapter, 'ready', return_value=current), \
+                 patch.object(registry_server.codex_adapter, 'transcript', return_value=path) as rollout, \
+                 patch.object(registry_server, 'run') as dispatch:
+                with running_server(str(Path(directory) / 'state'), [agent], discover_all=True) as request:
+                    self.assertEqual(request()[0], 200)
+                    self.assertIn(agent['id'], index.codex_paths)
+                    verified.reset_mock()
+                    rollout.reset_mock()
+                    self.assertEqual(request('/api/messages?thread=' + agent['id'])[0], 200)
+                    self.assertEqual(rollout.call_count, 1, 'Messages resolve the exact rollout again')
+                    self.assertEqual(verified.call_count, 2, 'Messages verify before and after reading')
+                    verified.side_effect = ValueError('live binding changed')
+                    self.assertEqual(index.scan([agent]), {agent['id']: None}, 'Display cache remains warm')
+                    before = verified.call_count
+                    self.assertEqual(request('/api/messages?thread=' + agent['id'])[0], 503)
+                    self.assertEqual(verified.call_count, before + 1)
+                    payload = dict(thread=agent['id'], request_id=str(uuid.uuid4()), text='Do not dispatch')
+                    code, body = request('/api/send', method='POST', payload=payload)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(body['submission']['state'], 'rejected')
+                    self.assertEqual(verified.call_count, before + 2, 'Send performs uncached transcript verification')
+                    dispatch.assert_not_called()
+
     def test_structured_http_messages_search_receipt_and_identity_revalidation(self):
         from test_thread_registry import running_server
         registry_server=__import__('test_thread_registry').server

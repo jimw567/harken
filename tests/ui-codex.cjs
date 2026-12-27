@@ -40,7 +40,7 @@ async function scenario(browser,base,width){
  await page.locator('#prompt').press('Enter');assert.deepEqual(writes,[]);
  await page.evaluate(()=>document.getElementById('handsfree').click());assert.equal(await page.evaluate(()=>handsfree),false);
  await page.locator('#project-prs-toggle').click();await page.waitForFunction(()=>!projectPrsRequest);
- assert.equal(await page.locator('[data-pr-action]:disabled').count(),4);
+ assert.equal(await page.locator('[data-pr-action]:disabled').count(),5);
  await page.locator('#project-prs-close').click();
  await page.locator('#model-trigger').click();assert.equal(await page.locator('.model-choice').count(),0);assert.match(await page.locator('#model-results').textContent(),/unavailable/);await page.keyboard.press('Escape');
  enabled=true;await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());

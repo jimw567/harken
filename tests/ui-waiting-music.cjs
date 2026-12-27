@@ -9,7 +9,8 @@ async function scenario(browser,base,{mobile=false,native=false}={}){
  await page.addInitScript(()=>{
   window.musicPlayers=[];window.musicRevoked=[];window.musicNow=1000;window.holdMusic=false;window.rejectMusic=false;
   Object.defineProperty(performance,'now',{value:()=>window.musicNow});
-  const paused=new WeakMap(),sources=new WeakMap();
+  const paused=new WeakMap(),sources=new WeakMap(),positions=new WeakMap();
+  Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{get(){return positions.get(this)||0;},set(value){positions.set(this,value);}});
   Object.defineProperty(HTMLMediaElement.prototype,'paused',{get(){return paused.get(this)!==false;}});
   Object.defineProperty(HTMLMediaElement.prototype,'src',{get(){return sources.get(this)||'';},set(value){sources.set(this,value);}});
   HTMLMediaElement.prototype.play=function(){
@@ -24,9 +25,10 @@ async function scenario(browser,base,{mobile=false,native=false}={}){
   const revoke=URL.revokeObjectURL.bind(URL);URL.revokeObjectURL=url=>{window.musicRevoked.push(url);revoke(url);};
   window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,name:'Fixture',lang:'en-US',voiceURI:'fixture'}],addEventListener(){},resume(){},cancel(){},speak(u){window.fixtureSpeech=u;u.onstart?.();}}});
-  Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
+  window.MediaRecorder=class{constructor(){throw Error('Fixture denies access before recording');}};
+  Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
    window.musicPausedAtMic=window.musicPlayers.every(p=>p.paused);throw Error('Fixture denied microphone');
-  }});
+  }}});
  });
  page.on('pageerror',e=>errors.push(e.message));
  function read(url){const p=new URL(url,base).pathname;
@@ -51,7 +53,10 @@ async function scenario(browser,base,{mobile=false,native=false}={}){
  });
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected)&&dictProviders.length);
- async function refresh(ms=0){await page.waitForFunction(()=>!busy);await page.evaluate(ms=>{window.musicNow+=ms;return refresh();},ms);}
+ async function refresh(ms=0){await page.evaluate(async ms=>{
+  while(busy)await new Promise(requestAnimationFrame);
+  window.musicNow+=ms;await refresh();
+ },ms);}
  async function playing(){return page.evaluate(()=>window.musicPlayers.some(p=>!p.paused));}
  async function play(){await page.evaluate(()=>document.getElementById('waiting-music-play').click());await refresh();await page.waitForFunction(()=>window.musicPlayers.some(p=>!p.paused));}
  async function choose(name='My song.mp3'){await page.locator('#waiting-music-file').setInputFiles({name,mimeType:'audio/mpeg',buffer:Buffer.from('synthetic media')});}
@@ -89,8 +94,43 @@ async function scenario(browser,base,{mobile=false,native=false}={}){
  await refresh();assert(await playing());
  // Stop is sticky even if polls continue.
  await page.evaluate(()=>document.getElementById('waiting-music-stop').click());await refresh();assert.equal(await playing(),false);await play();
- await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});document.dispatchEvent(new Event('visibilitychange'));});assert.equal(await playing(),false);
- await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'});document.dispatchEvent(new Event('visibilitychange'));});assert.equal(await playing(),false,'Visibility alone cannot resume from stale status');await refresh();assert(await playing());
+ // Hold a real working reply at the API boundary. The next read must see idle.
+ await page.evaluate(async()=>{
+  while(busy)await new Promise(requestAnimationFrame);
+  const read=api;
+  const held=new Promise(resolve=>{window.releaseMusicRead=resolve;});
+  api=async(path,...args)=>{
+   const reply=await read(path,...args);
+   if(path==='/api/threads'){
+    api=read;window.heldStatus=reply.threads.find(t=>t.id===selected).status;await held;
+   }
+   return reply;
+  };
+  window.musicRefresh=refresh();
+ });
+ await page.waitForFunction(()=>window.heldStatus==='working');
+ async function visibility(hidden,waitForIdle=false){await page.evaluate(async ({hidden,waitForIdle})=>{
+  // In the no-outstanding-read case, a hidden-tab poll can start between
+  // the two visibility events. Finish it before dispatching the return.
+  if(waitForIdle)while(busy)await new Promise(requestAnimationFrame);
+  Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:hidden?'hidden':'visible'});
+  document.dispatchEvent(new Event('visibilitychange'));
+ },{hidden,waitForIdle});}
+ await visibility(true);assert.equal(await playing(),false);
+ const plays=()=>page.evaluate(()=>window.musicPlayers.reduce((n,p)=>n+p.fixturePlays,0));
+ const previousPlays=await plays();status='idle';await visibility(false);
+ assert.equal(await playing(),false,'Visibility alone cannot resume from stale status');
+ await page.evaluate(()=>{window.releaseMusicRead();return window.musicRefresh;});
+ assert.equal(await plays(),previousPlays,'Pre-hide working reply must not start music after return');
+ await refresh();assert.equal(await playing(),false,'Fresh idle keeps music paused');
+ assert.equal(await plays(),previousPlays,'No transient playback between old and fresh reads');
+ status='working';await refresh();assert(await playing(),'Fresh working status retains the opt-in');
+ // With no outstanding read, the visibility listener itself starts the first
+ // fresh poll. It must be sufficient, without waiting for another interval.
+ await visibility(true,true);assert.equal(await playing(),false);
+ await visibility(false,true);await page.waitForFunction(()=>!busy);
+ assert(await playing(),'The first automatic working read after return resumes music');
  // A late play completion cannot revive a stopped player.
  await page.evaluate(()=>{document.getElementById('waiting-music-stop').click();window.holdMusic=true;document.getElementById('waiting-music-play').click();});await refresh();
  await page.waitForFunction(()=>typeof window.musicPlayers.at(-1).fixtureRelease==='function');

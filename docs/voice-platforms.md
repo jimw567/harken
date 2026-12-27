@@ -1,6 +1,6 @@
 # Voice Platforms
 
-**Hands-free. Automate. Relax. Keep Execution Nimble.**
+**Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Voice input targets the Harken composer draft, not arbitrary operating-system
 text fields. Browser and Windows desktop use the same capture, local hands-free

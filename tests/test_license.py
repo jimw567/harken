@@ -30,6 +30,8 @@ class LicenseTests(unittest.TestCase):
         self.assertIn('Copyright (c) 2026 T3 Tools Inc.', (ROOT / 'ui/THIRD_PARTY_NOTICES').read_text())
         self.assertTrue((ROOT / 'ui/vendor/marked-LICENSE.md').is_file())
         self.assertTrue((ROOT / 'ui/vendor/dompurify-LICENSE').is_file())
+        self.assertTrue((ROOT / 'ui/vendor/highlight-LICENSE').is_file())
+        self.assertIn('Version: 11.11.1', (ROOT / 'ui/THIRD_PARTY_NOTICES').read_text())
 
 
 if __name__ == '__main__':

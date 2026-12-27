@@ -122,9 +122,27 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  await page.evaluate(()=>{window.holdMic=false;window.releaseMic();});await page.waitForFunction(()=>!dictStarting);assert.equal(await page.evaluate(()=>window.activeTracks),0);
  assert.equal(await page.evaluate(()=>window.grantedTracks),1,'Busy late permission grant stays muted');
  await page.locator('#handsfree').click();assert.equal(await page.evaluate(()=>window.grantedTracks),0);status='idle';await refresh();
- // A blocked cue is visible, never a reason to silently strand ready capture.
- await page.locator('#handsfree').click();await recording();await finishClip('Draft with blocked cue');await page.evaluate(()=>window.failCue=true);await resolveClip();await recording();
- assert.match(await page.locator('#voice-feedback').textContent(),/Spoken readiness unavailable or blocked/);await page.locator('#handsfree').click();
+ // Compare the same listening state after each short phrase, not the intentional
+ // change from recording to transcription. Let the normal startup hint expire.
+ await page.locator('#handsfree').click();await recording();
+ await page.locator('#voice-feedback').waitFor({state:'hidden',timeout:8000});
+ async function readyLayout(){
+  assert.equal(await page.locator('#settings-dialog').isVisible(),false);
+  assert.equal(await page.locator('#voice-feedback').isVisible(),false,'Optional cues must not add feedback');
+  const ready=page.locator('#voice-readiness');
+  assert.equal(await ready.isVisible(),true);assert.match(await ready.innerText(),/Draft ready.*over and out/);
+  return page.evaluate(()=>[$('messages').clientHeight,voiceReadiness.getBoundingClientRect().top,$('dict-record').getBoundingClientRect().top]);
+ }
+ await finishClip('One');await resolveClip();await recording();await refresh();const baseline=await readyLayout();
+ for(const available of [false,true,false,true]){
+  // Each transcription appends a newline; avoid measuring textarea growth.
+  await page.locator('#prompt').fill('');
+  await finishClip('Two');
+  await page.evaluate(available=>{window.voiceAvailable=available;window.failCue=available;},available);
+  await resolveClip();await recording();await refresh();
+  assert.deepEqual(await readyLayout(),baseline,'Unavailable or blocked speech must not shift the conversation');
+ }
+ await page.locator('#handsfree').click();
  // Manual dictation is unavailable during CLI work, but cancellation stays usable
  // until the preceding recorder stop callback and cleanup have finished.
  status='working';await refresh();
@@ -157,14 +175,15 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  await page.evaluate(()=>{window.holdCue=false;window.cue.onend();});await recording();
  await finishClip('Draft after stalled cue');await page.evaluate(()=>window.holdCue=true);await resolveClip();
  await page.waitForFunction(()=>!voiceCuePending&&dictRecorder?.state==='recording',null,{timeout:7000});
- assert.match(await page.locator('#voice-feedback').textContent(),/Spoken readiness unavailable or blocked/);
+ await readyLayout();
  await page.evaluate(()=>{window.holdCue=false;window.cue.onstart?.();window.cue.onend?.();});
  await page.locator('#handsfree').click();assert.equal(await page.evaluate(()=>window.grantedTracks),0);
  // Missing local speech voices get a visible fallback, never a cloud voice or tone.
  await page.locator('#handsfree').click();await recording();await finishClip('Draft without local speech');
  const cueCount=await page.evaluate(()=>window.cues.length);await page.evaluate(()=>window.voiceAvailable=false);await resolveClip();await recording();
  assert.equal(await page.evaluate(()=>window.cues.length),cueCount);
- assert.match(await page.locator('#voice-feedback').textContent(),/Spoken readiness unavailable.*local speech voices/);
+ assert.match(await page.locator('#voice-readiness').innerText(),/Draft ready/);
+ assert.match(await page.locator('#voice-feedback').innerText(),/^Hands-free ON\.[^.]*\.$/,'Existing feedback is not replaced or extended');
  await page.evaluate(()=>window.voiceAvailable=true);await page.locator('#handsfree').click();
  // Stop during cue playback resolves/cancels it, and stale events cannot reopen.
  await page.locator('#handsfree').click();await recording();await finishClip('Draft before cancel');await page.evaluate(()=>window.holdCue=true);await resolveClip();
@@ -264,7 +283,8 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   voiceDelivery(selected,{thread:selected,request_id:'blocked-delivery',state:'accepted'});
  });
  await page.waitForFunction(()=>!voiceCuePending);
- assert.match(await page.locator('#voice-feedback').textContent(),/Sent to CLI.*spoken confirmation.*blocked.*Do not resend/);
+ assert.equal(await page.locator('#voice-feedback').isVisible(),false,'Blocked confirmation does not add a warning');
+ assert.equal(await page.locator('#voice-readiness').isVisible(),true);
  assert.equal(await page.evaluate(()=>window.cues.length),beforeBlockedDelivery);
  assert.equal(await page.evaluate(()=>voiceSendTracking),null,'Blocked playback does not retry or re-arm the acknowledgment');
  await page.evaluate(()=>window.failCue=false);

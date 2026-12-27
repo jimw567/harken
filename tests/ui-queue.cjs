@@ -113,11 +113,13 @@ async function scenario(browser, base, native, mobile) {
     assert.equal(await input.inputValue(),text); assert.equal(sends.length,2);
   }
   assert.equal(await page.locator('.composer #model-trigger').isVisible(),true,'Model picker stays directly reachable on every client');
-  await page.locator('.composer #model-trigger').click(); await page.locator('.model-choice').click();
-  assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
+  await page.locator('.composer #model-trigger').click(); await page.locator('.model-choice').waitFor();
+  assert.equal(await page.locator('.model-choice').isDisabled(),true,'Busy sessions cannot stage or confirm a model change');
+  assert.match(await page.locator('.model-choice').getAttribute('title'),/Model changes require an idle session/);
+  assert.equal(await page.locator('#picker-confirmation').isVisible(),false);
   await page.keyboard.press('Escape');
   if (mobile && await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
-  await refreshView(); assert.match(await page.locator('.send-rejection').last().textContent(),/Model changes require an idle session/);
+  await refreshView(); assert.equal(sends.length,2,'Busy picker never sends a model command');
   // Busy image+text uses upload then direct send with the same attachment ID.
   await input.fill('Inspect this busy image'); await page.locator('input[type=file][accept="image/png,image/jpeg"]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:png});
   await input.press('Enter'); await page.waitForFunction(() => !sending && !uploadingScreenshot && !screenshotDrafts.has(selected));

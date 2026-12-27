@@ -19,10 +19,20 @@ const threads=[
 threads.forEach((thread,index)=>{thread.number=index+1;});
 threads[1].unread_response=true;threads[1].unread_response_recent=true;
 threads[3].quiet=true;threads[3].unread_response=true;threads[3].unread_response_recent=false;
-const prs={repository:'forge.example/demo/atlas',status:'ok',stale:false,truncated:false,updated_at:'2026-12-23T12:00:00Z',snapshot_id:'e'.repeat(64),items:[
- {number:42,url:'https://forge.example/demo/atlas/pull/42',title:'Improve keyboard navigation',author:'demo-reviewer',base:'main',state:'OPEN',viewer_is_author:false,head_sha:'f'.repeat(40),review:'approved 1/2',my_review:'REQUESTED',ci:'PASS',created:'12-20',updated:'12-23',updated_fields:['review','ci']},
- {number:41,url:'https://forge.example/demo/atlas/pull/41',title:'Keep reconnect drafts intact',author:'demo-author',base:'main',state:'OPEN',viewer_is_author:true,head_sha:'d'.repeat(40),review:'changes 1/1',my_review:'-',ci:'PASS',created:'12-19',updated:'12-23',updated_fields:['review']}
+// Keep the example report fresh without changing the displayed date on every run.
+const checked=Date.parse('2026-12-23T12:00:00Z');
+function readiness(head,eligible){
+ return {head_sha:head,base_ref:'main',base_sha:'b'.repeat(40),state:eligible?'ELIGIBLE':'BLOCKED',
+  checked_at:new Date(checked).toISOString(),expires_at:new Date(checked+600000).toISOString(),
+  policy_sha256:'a'.repeat(64),evidence_sha256:head[0].repeat(64),executor:{state:'SUPPORTED',reasons:[]},
+  required_approvals:2,qualifying_approvals:eligible?2:1,conversation_required:true,unresolved:0,
+  reasons:[eligible?'All required checks and approvals passed.':'One more approval is required.']};
+}
+const prs={repository:'forge.example/demo/atlas',status:'ok',stale:false,truncated:false,updated_at:new Date(checked).toISOString(),snapshot_id:'e'.repeat(64),items:[
+ {number:42,url:'https://forge.example/demo/atlas/pull/42',title:'Improve keyboard navigation',author:'demo-reviewer',base:'main',state:'OPEN',viewer_is_author:false,head_sha:'f'.repeat(40),review:'approved 2/2',my_review:'APPROVED',ci:'PASS',created:'12-20',updated:'12-23',updated_fields:['review','ci']},
+ {number:41,url:'https://forge.example/demo/atlas/pull/41',title:'Keep reconnect drafts intact',author:'demo-author',base:'main',state:'OPEN',viewer_is_author:true,head_sha:'d'.repeat(40),review:'approved 1/2',my_review:'-',ci:'PASS',created:'12-19',updated:'12-23',updated_fields:['review']}
 ]};
+for(const item of prs.items)item.merge_readiness=readiness(item.head_sha,item.number===42);
 const song='11111111-1111-4111-8111-111111111111';
 const silence=Buffer.alloc(16044);silence.write('RIFF',0);silence.writeUInt32LE(silence.length-8,4);silence.write('WAVEfmt ',8);silence.writeUInt32LE(16,16);silence.writeUInt16LE(1,20);silence.writeUInt16LE(1,22);silence.writeUInt32LE(8000,24);silence.writeUInt32LE(16000,28);silence.writeUInt16LE(2,32);silence.writeUInt16LE(16,34);silence.write('data',36);silence.writeUInt32LE(16000,40);
 const library={revision:1,tracks:[{id:song,name:'Synthetic silence.wav',mime:'audio/wav',size:16044}],playlist:[song],selected:song,volume:0.25,enabled:false,saved_playlists:[{id:'22222222-2222-4222-8222-222222222222',name:'Focus demo',tracks:[song]}]};
@@ -35,7 +45,7 @@ const messages=[
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'harken-docs-browser-'));
  const server=http.createServer((req,res)=>{
   const name=new URL(req.url,'http://localhost').pathname.slice(1)||'index.html';
-  if(!['index.html','app.js','style.css','vendor/marked.js','vendor/purify.js','favicon.svg','favicon.png'].includes(name))return res.writeHead(404).end();
+  if(!['index.html','app.js','code-viewer.js','style.css','vendor/marked.js','vendor/purify.js','vendor/highlight.min.js','favicon.svg','favicon.png'].includes(name))return res.writeHead(404).end();
   res.setHeader('Content-Type',name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.png')?'image/png':'text/html');
   res.end(fs.readFileSync(path.join(root,name)));
  });
@@ -73,6 +83,11 @@ const messages=[
    return route.fulfill({json:data});
   });
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+  // Missing scripts can leave a usable but incomplete UI without a page error.
+  page.on('response',response=>{
+   if(!response.ok() && ['script','stylesheet'].includes(response.request().resourceType()))
+    errors.push('Missing documentation asset: '+new URL(response.url()).pathname);
+  });
   await page.goto(base+'/#token=synthetic-docs-only');
   await page.locator('button.thread').first().click();
   await page.waitForFunction(()=>statusReady.has(selected)&&document.querySelector('article.assistant')&&!busy);
@@ -84,7 +99,10 @@ const messages=[
    assert.equal(await page.locator('#web-token').inputValue(),'');
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Page must not overflow');
    const text=await page.locator('body').innerText();
-   assert(!/gitenterprise|\.amd\.com|\.xilinx\.com|\/(?:scratch|home|proj|wrk)\/|synthetic-docs-only/.test(text),'Private or credential text must not be visible');
+   assert(!/\/(?:scratch|home|proj|wrk)\/|synthetic-docs-only/i.test(text),'Private or credential text must not be visible');
+   const expectedNames=new Set(['forge.example','medium.en','silence.wav','v'+version]);
+   for(const [name] of text.matchAll(/\b(?:[\w-]+\.)+[\w-]+\b/g))
+    assert(expectedNames.has(name),'Unexpected host or dotted name in documentation capture');
    const destination=path.join(output,name+'.png');
    assert(!fs.existsSync(destination),'Use a new output directory instead of overwriting uninspected images');
    const settings=page.locator('#settings-dialog');
@@ -94,6 +112,33 @@ const messages=[
    evidence.push({file:name+'.png',width:png.readUInt32BE(16),height:png.readUInt32BE(20),bytes:png.length,fixture:'synthetic-only',visibleText:text});
   }
   await page.locator('#prompt').fill('Keep the welcome screen compact. Add a short keyboard hint.');
+  async function openProjectPrs(){
+   await page.locator('#project-prs-toggle').click();
+   await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+   const list=page.locator('#project-prs-items');
+   const divider=page.locator('#project-prs-resize');
+   const desktop=await divider.isVisible();
+   // Use the existing divider so the last action fits in the desktop capture.
+   if(desktop){
+    for(let i=0;i<10;i++)await divider.press('ArrowLeft');
+    await divider.blur();
+   }
+   for(const [number,state] of [[42,'eligible'],[41,'blocked']]){
+    const button=list.locator(`[data-pr-action="merge"][aria-label$="for PR #${number}"]`);
+    assert(await button.isVisible());
+    assert.equal(await button.isEnabled(),state==='eligible');
+    const summary=list.getByText(`Merge: ${state} | Executor: supported`,{exact:true});
+    assert(await summary.isVisible());
+    // The phone shows the first card; the second is below the fold.
+    if(desktop||number===42)for(const control of [summary,button]){
+     assert(await control.evaluate(node=>{
+      const box=node.getBoundingClientRect();
+      return box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&
+       node.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
+     }),`Merge ${state} must be in the capture`);
+    }
+   }
+  }
   await capture('desktop-conversation');
   // Generate a mock application screenshot in memory, not a real captured screen.
   const png=await page.evaluate(()=>{
@@ -128,8 +173,8 @@ const messages=[
   await page.waitForFunction(()=>document.getElementById('waiting-music-server-status').textContent.startsWith('Server library:'));
   await capture('waiting-music',page.locator('#settings-dialog'));
   await page.locator('#settings-close').click();
-  await page.locator('#project-prs-toggle').click();
-  await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+  await page.clock.setFixedTime(new Date(checked));
+  await openProjectPrs();
   await capture('project-prs');
   await page.locator('#project-prs-close').click();
   await page.setViewportSize({width:390,height:844});
@@ -138,8 +183,7 @@ const messages=[
   await page.locator('#sidebar-toggle').click();
   await capture('mobile-threads');
   await page.locator('#sidebar-close').click();
-  await page.locator('#project-prs-toggle').click();
-  await page.waitForFunction(()=>projectPrsIsOpen()&&!projectPrsRequest);
+  await openProjectPrs();
   await capture('mobile-project-prs');
   await page.locator('#project-prs-close').click();
   assert.deepEqual(errors,[]);assert.deepEqual(mutations,[]);assert.deepEqual(external,[]);

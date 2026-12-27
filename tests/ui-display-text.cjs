@@ -43,7 +43,7 @@ async function scenario(browser,base,native,mobile){
  assert.equal(controls.test(await markdown.textContent()),false);
  assert.match(await markdown.textContent(),/Compacted/);
  assert.equal((await markdown.textContent()).includes('[22m'),false);
- await page.locator('#messages .code-bar button').click();
+ await page.locator('#messages .code-bar button').filter({hasText:/^Copy$/}).click();
  const copied=await page.evaluate(()=>window.copied.at(-1));
  assert.equal(copied,'printf "hello"\n\tvalue = 2\n');
  assert.equal(await page.evaluate(text=>promptRejection(text),copied),null,'Code Copy passes existing control guard');

@@ -45,11 +45,22 @@ const fixtures = [
     });
     const base = `http://127.0.0.1:${server.address().port}`;
     await page.goto(base+'/#token=fixture-token');
+    const tagline = 'Hands-free. Adapt. Relax. Kindle. Execute. Next.';
+    assert.equal(await page.title(),'Harken - ' + tagline);
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({width,height:1000});
+      assert.equal(await page.locator('#title').textContent(),'Select a thread');
+      assert.equal(await page.locator('#messages .empty h2').textContent(),tagline);
+      assert.equal(await page.locator('#messages .empty h2').isVisible(),true);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true,'Welcome tagline must wrap without horizontal page overflow');
+      assert.equal(await page.locator('#messages .empty h2').evaluate(el=>el.scrollWidth <= el.clientWidth),true,'Welcome heading must fit at phone and desktop widths');
+      assert.equal(await page.locator('article').count(),0);
+    }
     await page.locator('button.thread').filter({hasText:'Refine session'}).click();
     await page.waitForSelector('article');
     assert.equal(await page.locator('article.assistant .role .read-aloud').count() > 0,true);
     await page.locator('#prompt').focus();
-    await page.keyboard.press('Control+2');
+    await page.keyboard.press('Alt+2');
     await page.waitForFunction(()=>document.getElementById('title').textContent==='Check connection handling');
     await page.keyboard.press('Alt+1');
     await page.waitForFunction(()=>document.getElementById('title').textContent==='Refine session navigation');
@@ -92,7 +103,7 @@ const fixtures = [
     await page.keyboard.press('Control+Shift+ArrowDown');
     assert.equal(await page.locator('[data-provider="codex"]').getAttribute('aria-pressed'),'true');
     await page.keyboard.press('Control+Shift+ArrowUp');
-    assert.equal(await page.locator('#picker-status').textContent(),'Configured CLI model choices. Select a model while the session is idle.');
+    assert.equal(await page.locator('#picker-status').textContent(),'Configured CLI model choices. Select a model, then confirm with Change model while the session is idle.');
     assert.match(await page.locator('#model-results').textContent(),/verified-session-model/);
     await page.locator('#model-search').fill('codex'); assert.match(await page.locator('#model-results').textContent(),/Model changes are unavailable/);
     await page.locator('#model-search').fill('not-a-real-model'); assert.match(await page.locator('#model-results').textContent(),/No matching/);
@@ -215,6 +226,10 @@ const fixtures = [
       }}};
     },{fixtures});
     await desktopPage.goto(base);
+    assert.equal(await desktopPage.title(),'Harken - ' + tagline);
+    assert.equal(await desktopPage.locator('#messages .empty h2').textContent(),tagline);
+    assert.equal(await desktopPage.locator('#messages .empty h2').isVisible(),true);
+    assert.equal(await desktopPage.locator('article').count(),0);
     assert.equal(await desktopPage.locator('#desktop-connect').isVisible(),true);
     await desktopPage.locator('#ssh-target').fill('fixture-host'); await desktopPage.locator('#server-token').fill('fixture-secret');
     await desktopPage.locator('#connect-button').click(); await desktopPage.locator('button.thread').filter({hasText:'Refine session'}).click(); await desktopPage.waitForSelector('article');

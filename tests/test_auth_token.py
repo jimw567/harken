@@ -21,6 +21,9 @@ class TokenTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.path = self.root / 'auth-token'
+        integration = patch.object(server, 'claude_integration_installed', return_value=True)
+        integration.start()
+        self.addCleanup(integration.stop)
 
     def test_create_reuse_rotate_and_private_modes(self):
         first = Store(self.root)
@@ -85,13 +88,13 @@ class TokenTests(unittest.TestCase):
 
     def test_bind_failure_cannot_create_or_rotate_token(self):
         old = Store(self.root); token = old.token; old.close()
-        with patch.object(server, 'ThreadingHTTPServer', side_effect=OSError('port occupied')):
+        with patch.object(server, 'PrivateHTTPServer', side_effect=OSError('port occupied')):
             with self.assertRaises(OSError): server.serve(4317, set(), state_dir=self.root, rotate_token=True)
         self.assertEqual(self.path.read_text(), token + '\n')
 
     def test_startup_output_and_explicit_pairing_and_lock_release(self):
         fake, captured = self.fake_server()
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()) as output:
+        with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()) as output:
             server.serve(4317, set(), state_dir=self.root)
         token = self.path.read_text().strip()
         self.assertIn('http://127.0.0.1:4317/', output.getvalue())
@@ -101,7 +104,7 @@ class TokenTests(unittest.TestCase):
         self.assertIn('no read-only mode', output.getvalue())
         self.assertIn('Restart does not revoke it', output.getvalue())
         self.assertIn('--rotate-token', output.getvalue())
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()) as output:
+        with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()) as output:
             server.serve(4317, set(), state_dir=self.root, show_token=True)
         self.assertIn('/#token=' + token, output.getvalue())
         self.assertTrue(captured['closed'])
@@ -111,7 +114,7 @@ class TokenTests(unittest.TestCase):
         fake, captured = self.fake_server()
         owner = Store(self.root); before = owner.token
         try:
-            with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()):
+            with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()):
                 with self.assertRaises(ValueError):
                     server.serve(4318, set(), state_dir=self.root, rotate_token=True)
             self.assertTrue(captured['closed'])
@@ -132,7 +135,7 @@ class TokenTests(unittest.TestCase):
         lock_inode = (self.root / 'auth-token.lock').stat().st_ino
         try:
             for name in ('auth-token', 'auth-token.lock', 'config.json', 'submissions.sqlite3', 'thread-registry.sqlite3', 'thread-map.json'):
-                with self.subTest(name=name), patch.object(server, 'ThreadingHTTPServer') as listener:
+                with self.subTest(name=name), patch.object(server, 'PrivateHTTPServer') as listener:
                     with self.assertRaisesRegex(ValueError, 'not a credential'):
                         server.serve(4318, set(), state_dir=self.root, rotate_token=True, qr_file=self.root / name)
                     listener.assert_not_called()
@@ -158,7 +161,7 @@ class TokenTests(unittest.TestCase):
 
     def test_startup_output_failure_releases_listener_and_credential_lock(self):
         fake, captured = self.fake_server()
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch.object(server, 'print', side_effect=BrokenPipeError('fixture')):
+        with patch.object(server, 'PrivateHTTPServer', fake), patch.object(server, 'print', side_effect=BrokenPipeError('fixture')):
             with self.assertRaises(BrokenPipeError): server.serve(4317, set(), state_dir=self.root)
         self.assertTrue(captured['closed'])
         owner = Store(self.root); owner.close()
@@ -173,10 +176,10 @@ class TokenTests(unittest.TestCase):
     def test_rotation_authenticates_only_new_token_and_restart_keeps_it(self):
         from email.message import Message
         fake, captured = self.fake_server()
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()):
+        with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()):
             server.serve(4317, set(), state_dir=self.root)
         old = self.path.read_text().strip()
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()):
+        with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()):
             server.serve(4317, set(), state_dir=self.root, rotate_token=True)
         new = self.path.read_text().strip()
         self.assertNotEqual(old, new)
@@ -189,7 +192,7 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(health(old), 401)
         self.assertEqual(health(None), 401)
         self.assertEqual(health(new), 200)
-        with patch.object(server, 'ThreadingHTTPServer', fake), patch('sys.stdout', io.StringIO()):
+        with patch.object(server, 'PrivateHTTPServer', fake), patch('sys.stdout', io.StringIO()):
             server.serve(4317, set(), state_dir=self.root)
         self.assertEqual(health(new), 200)
 
