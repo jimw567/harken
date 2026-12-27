@@ -83,11 +83,11 @@ async function scenario(browser, base, native) {
   status = 'idle';
   await page.waitForFunction(() => threads[0].status === 'idle');
   await input.fill(command); await input.press('Enter');
-  await page.waitForFunction(() => document.getElementById('prompt').value === '');
+  await page.waitForFunction(() => !sending && document.getElementById('prompt').value === '' && submissions.get(selected)?.state === 'observed');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].text, command);
   await input.fill('/plugin:review file.py && literal'); await input.press('Enter');
-  await page.waitForFunction(() => document.getElementById('prompt').value === '');
+  await page.waitForFunction(() => !sending && document.getElementById('prompt').value === '' && submissions.get(selected)?.state === 'observed');
   assert.equal(sent.length, 2);
   assert.equal(sent[1].text, '/plugin:review file.py && literal');
 
