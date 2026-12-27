@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_ssh;
+#[cfg(test)]
+mod pairing_lifecycle;
 mod native_stt;
 mod native_voice;
 
@@ -15,33 +17,57 @@ use std::{
 use tauri::Manager;
 use tokio::sync::Mutex;
 
-struct Connection {
+// Keep the two SSH operations separate from pairing, HTTP authentication and
+// recovery so the whole lifecycle can run against a synthetic tunnel in tests.
+trait Ssh {
+    type Process: Tunnel;
+    async fn discover_uid(&self, target: &str) -> Result<u32, String>;
+    fn forward(&self, target: &str, uid: u32) -> Result<(u16, Self::Process), String>;
+}
+
+trait Tunnel {
+    fn exited(&mut self) -> Result<bool, String>;
+    fn stop(self);
+}
+
+impl Tunnel for Child {
+    fn exited(&mut self) -> Result<bool, String> {
+        self.try_wait().map(|status| status.is_some()).map_err(|_| "Cannot check SSH.".into())
+    }
+    fn stop(mut self) {
+        let _ = self.kill();
+        let _ = self.wait();
+    }
+}
+
+struct Connection<T: Tunnel = Child> {
     target: String,
     remote_uid: u32,
     token: String,
-    child: Option<Child>,
+    child: Option<T>,
     port: u16,
     retry_after: Instant,
     tunnel_identity: Arc<()>,
 }
-impl Connection {
+impl<T: Tunnel> Connection<T> {
     fn stop(&mut self) {
-        // start() always stops first, so even failed restarts invalidate snapshots.
+        // Each restart stops first, so even failed restarts invalidate snapshots.
         // A retained Arc prevents identity reuse while a music request is in flight.
         self.tunnel_identity = Arc::new(());
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.child.take() {
+            child.stop();
         }
     }
 }
-impl Drop for Connection {
+impl<T: Tunnel> Drop for Connection<T> {
     fn drop(&mut self) {
         self.stop();
     }
 }
+type Session<T> = Mutex<Option<Connection<T>>>;
+
 #[derive(Default)]
-struct Backend(Mutex<Option<Connection>>);
+struct Backend(Session<Child>);
 
 fn validate(target: &str, token: &str) -> Result<(), String> {
     // Only an SSH alias/hostname or user@hostname. No options, spaces or shell syntax.
@@ -64,29 +90,35 @@ fn validate(target: &str, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn begin_pairing(state: &mut Option<Connection>, target: &str, code: &str) -> Result<(Option<u32>, String), String> {
+fn begin_pairing<T: Tunnel>(state: &mut Option<Connection<T>>, target: &str, code: &str) -> Result<(Option<u32>, String), String> {
     // Drop the old credential and tunnel even if the new input is invalid.
     *state = None;
     validate(target, code)?;
     desktop_ssh::pairing(code)
 }
 
-fn start(connection: &mut Connection) -> Result<(), String> {
-    connection.stop();
-    // SSH cannot inherit a bound socket. ExitOnForwardFailure closes the small
-    // release/bind race rather than silently connecting through an occupied port.
-    let socket = TcpListener::bind("127.0.0.1:0").map_err(|_| "Cannot reserve a local port.")?;
-    connection.port = socket
-        .local_addr()
-        .map_err(|_| "Cannot read local port.")?
-        .port();
-    drop(socket);
-    connection.child = Some(
-        desktop_ssh::tunnel(&connection.target, connection.port, connection.remote_uid)?
+struct OpenSsh;
+
+impl Ssh for OpenSsh {
+    type Process = Child;
+
+    async fn discover_uid(&self, target: &str) -> Result<u32, String> {
+        let host = target.to_owned();
+        tauri::async_runtime::spawn_blocking(move || desktop_ssh::discover_uid(&host))
+            .await.map_err(|_| "SSH account lookup failed.")?
+    }
+
+    fn forward(&self, target: &str, uid: u32) -> Result<(u16, Child), String> {
+        // SSH cannot inherit a bound socket. ExitOnForwardFailure closes the small
+        // release/bind race rather than silently connecting through an occupied port.
+        let socket = TcpListener::bind("127.0.0.1:0").map_err(|_| "Cannot reserve a local port.")?;
+        let port = socket.local_addr().map_err(|_| "Cannot read local port.")?.port();
+        drop(socket);
+        let child = desktop_ssh::tunnel(target, port, uid)?
             .spawn()
-            .map_err(|_| "Cannot start OpenSSH. Install Windows OpenSSH Client.")?,
-    );
-    Ok(())
+            .map_err(|_| "Cannot start OpenSSH. Install Windows OpenSSH Client.")?;
+        Ok((port, child))
+    }
 }
 
 fn valid_search_route(path: &str) -> bool {
@@ -232,7 +264,7 @@ fn read_http_error(code: u16, path: &str, body: Option<&[u8]>) -> String {
         code => format!("Harken server returned HTTP {} while requesting {}.", code, path.split('?').next().unwrap_or(path)),
     }
 }
-async fn request(connection: &Connection, path: &str) -> Result<Value, String> {
+async fn request<T: Tunnel>(connection: &Connection<T>, path: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -302,8 +334,8 @@ fn validate_health(value: &Value) -> Result<(), String> {
     }
     Ok(())
 }
-async fn ready(connection: &mut Connection) -> Result<(), String> {
-    match tokio::time::timeout(Duration::from_secs(15), wait_ready(connection)).await {
+async fn ready<S: Ssh>(connection: &mut Connection<S::Process>, ssh: &S) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(15), wait_ready(connection, ssh)).await {
         Ok(result) => result,
         Err(_) => {
             connection.stop();
@@ -311,17 +343,13 @@ async fn ready(connection: &mut Connection) -> Result<(), String> {
         }
     }
 }
-async fn wait_ready(connection: &mut Connection) -> Result<(), String> {
-    start(connection)?;
+async fn wait_ready<S: Ssh>(connection: &mut Connection<S::Process>, ssh: &S) -> Result<(), String> {
+    connection.stop();
+    let (port, child) = ssh.forward(&connection.target, connection.remote_uid)?;
+    connection.port = port;
+    connection.child = Some(child);
     for _ in 0..24 {
-        if connection
-            .child
-            .as_mut()
-            .ok_or("SSH stopped.")?
-            .try_wait()
-            .map_err(|_| "Cannot check SSH.")?
-            .is_some()
-        {
+        if connection.child.as_mut().ok_or("SSH stopped.")?.exited()? {
             connection.stop();
             return Err("SSH exited. Verify hostname, key authentication and existing known_hosts using Windows OpenSSH first.".into());
         }
@@ -358,17 +386,19 @@ async fn connect(
     token: String,
     state: tauri::State<'_, Backend>,
 ) -> Result<(), String> {
-    let mut state = state.0.lock().await;
-    let (paired_uid, token) = begin_pairing(&mut state, &target, &token)?;
+    pair(&state.0, &OpenSsh, target, token).await
+}
+
+async fn pair<S: Ssh>(
+    session: &Session<S::Process>, ssh: &S, target: String, code: String,
+) -> Result<(), String> {
+    let mut state = session.lock().await;
+    let (paired_uid, token) = begin_pairing(&mut state, &target, &code)?;
     // Resolve once per explicit pairing. Tunnel recovery keeps the same UID;
     // never retarget an existing credential to a newly discovered account.
     let remote_uid = match paired_uid {
         Some(uid) => uid,
-        None => {
-            let host = target.clone();
-            tauri::async_runtime::spawn_blocking(move || desktop_ssh::discover_uid(&host))
-                .await.map_err(|_| "SSH account lookup failed.")??
-        }
+        None => ssh.discover_uid(&target).await?,
     };
     let mut connection = Connection {
         target,
@@ -379,13 +409,18 @@ async fn connect(
         retry_after: Instant::now(),
         tunnel_identity: Arc::new(()),
     };
-    ready(&mut connection).await?;
+    ready(&mut connection, ssh).await?;
     *state = Some(connection);
     Ok(())
 }
+
+async fn unpair<T: Tunnel>(session: &Session<T>) {
+    *session.lock().await = None;
+}
+
 #[tauri::command]
 async fn disconnect(state: tauri::State<'_, Backend>) -> Result<(), String> {
-    *state.0.lock().await = None;
+    unpair(&state.0).await;
     Ok(())
 }
 fn optional_read_error(path: &str, error: &str) -> bool {
@@ -394,8 +429,14 @@ fn optional_read_error(path: &str, error: &str) -> bool {
 }
 #[tauri::command]
 async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Value, String> {
+    read_session(&state.0, &OpenSsh, path).await
+}
+
+async fn read_session<S: Ssh>(
+    session: &Session<S::Process>, ssh: &S, path: String,
+) -> Result<Value, String> {
     route(&path)?;
-    let mut state = state.0.lock().await;
+    let mut state = session.lock().await;
     let connection = state
         .as_mut()
         .ok_or("Connect to an existing Harken server first.")?;
@@ -403,7 +444,7 @@ async fn get_json(path: String, state: tauri::State<'_, Backend>) -> Result<Valu
         if Instant::now() < connection.retry_after {
             return Err("Disconnected. Waiting to retry.".into());
         }
-        if let Err(error) = ready(connection).await {
+        if let Err(error) = ready(connection, ssh).await {
             connection.retry_after = Instant::now() + Duration::from_secs(10);
             if error == "Harken server rejected the token." || error.starts_with("SSH exited.") {
                 *state = None;
@@ -1140,7 +1181,7 @@ mod tests {
     }
     #[test]
     fn music_snapshot_is_invalidated_on_stop_before_any_restart() {
-        // No child or socket is created: stop() is also start()'s first step.
+        // No child or socket is created: wait_ready() stops the previous tunnel first.
         let mut connection = music_test_connection();
         let original = MusicConnection::snapshot(&connection);
         connection.stop();

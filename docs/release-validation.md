@@ -33,14 +33,28 @@ challenged. Extend this table when a new workflow ships.
 
 ### Desktop Pairing on Windows and macOS
 
+Run `cargo test --locked --manifest-path src-tauri/Cargo.toml pairing_lifecycle`
+with the desktop build prerequisites. These tests simulate SSH and serve synthetic
+HTTP responses on loopback. They do not replace the following checks on each
+installed Windows and macOS build. Use disposable accounts and synthetic threads;
+never capture tokens in test evidence.
+
 1. On a verified SSH host running the matching server, enter the server account
    and the bare browser token. Connect, check Settings > About and confirm the
-   expected threads. Check that the password field cleared. Disconnect.
-2. Repeat with the printed `UID:token` code. Both inputs must reach the same
-   server. Never capture tokens in test evidence.
-3. On a disposable forwarding-only account that denies remote commands, check
-   that bare-token pairing fails visibly without restoring the old connection.
-   The explicit desktop code must still work when forwarding is allowed.
+   expected threads. Check that the password field cleared.
+2. Interrupt only the test client's tunnel during a read. Restore connectivity
+   and allow the retry interval to pass. Verify the original account's threads
+   return without entering credentials again. Check the test SSH log for one
+   UID lookup across the initial connection and recovery, not a second lookup.
+3. Disconnect. Repeat with the printed `UID:token` code. Both inputs must reach
+   the same server. The explicit code must not run a UID lookup.
+4. On the command-enabled account, try a well-formed but incorrect synthetic
+   token. Verify that lookup succeeds but the app reports token rejection,
+   clears the field and cannot read threads until successfully paired again.
+5. On a forwarding-only account that denies remote commands, check that bare-token
+   pairing fails visibly without restoring the old connection. The explicit
+   desktop code must still work when forwarding is allowed. Disconnect and pair
+   with a different account; verify only that account's threads are available.
 
 ## Cross-Engine Check
 
