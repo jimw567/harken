@@ -280,7 +280,7 @@ const cases = {
   async 'pause listening until the next reply'(h) {
     const PAUSED = 'Paused until the next reply', state = h.page.locator('#voice-readiness');
     await h.set({shells:1}); await h.draft.fill('Keep this'); await h.start(); await h.polls();
-    await h.phrase('Pause listening.'); await h.says(PAUSED); await h.polls(3); await h.paused();
+    await h.phrase('Pause the listening.'); await h.says(PAUSED); await h.polls(3); await h.paused();
     assert.deepEqual(await h.spoken(), [PAUSED], 'Unchanged polls stay silent');
     assert.equal(await state.innerText(), 'Listening paused until the next reply.');
     assert.equal(await h.hf.getAttribute('aria-label'), 'Resume listening');

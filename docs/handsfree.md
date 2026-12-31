@@ -82,7 +82,8 @@ any required authorization. No prompt is sent merely because a suggestion appear
 Exactly `discard` clears the draft and says **"Discarded"** before listening
 resumes. Exactly `stop listening` turns hands-free off, releases the microphone
 and screen wake lock, and says **"Stopped listening"** without restarting capture.
-The draft is preserved when stopping. Exactly `pause listening` keeps hands-free
+The draft is preserved when stopping. Exactly `pause listening` or
+`pause the listening` keeps hands-free
 on, mutes the microphone and says **"Paused until the next reply"**. Use it when
 there is nothing to do but wait. When a new reply arrives and the CLI is idle,
 Harken reads it, announces readiness and listens again. Tap the hands-free button
@@ -102,9 +103,9 @@ The retired `submit message`, its known misrecognition `summit message`, and
 explicit near-misses `over n out`, `over & out`, and `over and doubt` are ignored
 as standalone utterances with a visible NOT SENT notice. They neither send nor
 enter the draft. With a draft waiting, Harken also says **"Not sent. Say over and
-out again."** Three fixed mishearings of the send command that are not real
-phrases, `oberand out`, `o-brand out` and `o brand out`, do send when spoken on
-their own. There are no other send aliases; other ordinary speech still
+out again."** Four fixed mishearings of the send command that nobody
+would dictate alone, `oberand out`, `o-brand out`, `o brand out` and
+`over and now`, do send when spoken on their own. There are no other send aliases; other ordinary speech still
 appends verbatim. A longer prompt mentioning both `discard` and `stop listening`
 stays ordinary draft text and does not open Voice settings. Control-only sequences
 such as `over and out. over and out.` still pause hands-free with the draft

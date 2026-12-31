@@ -64,7 +64,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  await page.evaluate(()=>voiceTranscript('discard',voiceEpoch,selected));
  // Embedded commands and ordinary partial phrases never trigger sends.
  // Exact punctuation/spacing normalization is narrow.
- for (const text of ['hey harken over and out', 'hey harken discard', 'hey harken stop listening', 'okay buddy over and out', 'okay buddy discard', 'okay buddy stop listening', 'OK buddy over and out', 'please discard this', 'please stop listening now', 'send it', 'submit', 'over and outs', 'please over and out now', 'the oberand out', 'o-brand out now', 'open brand out', 'over. and out', 'over\nand out', 'over and\nout', 'stop\nlistening']) {
+ for (const text of ['hey harken over and out', 'hey harken discard', 'hey harken stop listening', 'okay buddy over and out', 'okay buddy discard', 'okay buddy stop listening', 'OK buddy over and out', 'please discard this', 'please stop listening now', 'send it', 'submit', 'over and outs', 'please over and out now', 'the oberand out', 'o-brand out now', 'open brand out', 'it is over and now we start', 'over. and out', 'over\nand out', 'over and\nout', 'stop\nlistening']) {
    await page.evaluate(text => {voiceTranscript('discard',voiceEpoch,selected);voiceTranscript(text,voiceEpoch,selected);},text);
    assert.equal(sends.length,0,text); assert.equal(await page.locator('#prompt').inputValue(),text);
    assert.equal(await page.evaluate(()=>handsfree),true,text);
@@ -111,7 +111,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  status='working'; await page.waitForFunction(()=>!busy); await page.evaluate(()=>refresh());
  await page.evaluate(()=>voiceTranscript('over and out',voiceEpoch,selected));assert.equal(sends.length,0,'Voice never queues work while CLI is busy');
  status='idle';await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
- const sendPhrases = ['over and out', 'OVER AND OUT!', '  over   and   out.  ', 'OBERAND out.', 'O-Brand out.', 'o brand out'];
+ const sendPhrases = ['over and out', 'OVER AND OUT!', '  over   and   out.  ', 'OBERAND out.', 'O-Brand out.', 'o brand out', 'Over and now.'];
  for (const phrase of sendPhrases) {
    await page.evaluate(phrase=>{
      submissions.delete(selected);save('submission',selected,null);
