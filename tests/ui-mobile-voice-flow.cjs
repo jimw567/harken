@@ -279,7 +279,11 @@ async function checkRotation(page, width) {
   await draft.blur();
 }
 
+const PROCEED_HINT = 'You can say proceed.';
+
 async function proceedScenario(page) {
+  const lastCue = () => page.evaluate(() => fixture.speech.at(-1));
+  const hints = () => page.evaluate(hint => fixture.speech.filter(t => t.includes(hint)).length, PROCEED_HINT);
   const draft = page.locator('#prompt'), mic = page.locator('#dict-record');
   const proceed = page.getByRole('button', {name:'Proceed', exact:true});
   const recording = () => page.locator('#dict-record.recording').waitFor();
@@ -311,6 +315,7 @@ async function proceedScenario(page) {
     await page.locator('#handsfree').tap();
     await page.waitForFunction(() => !handsfree && !dictPending && !voiceCuePending);
   }
+  assert.equal(await hints(), 0, 'Only Proceed may be announced');
   await page.evaluate(id => {
     fixture.proceedId = id;
     fixture.step = {id:'first',role:'assistant',text:'Next: Inspect the sample.'};
@@ -320,9 +325,14 @@ async function proceedScenario(page) {
   await page.waitForFunction(() => Boolean(fixture.reply));
   await page.evaluate(() => fixture.reply('Proceed'));
   await page.waitForFunction(() => document.querySelector('#prompt').value === 'Proceed' && !dictPending && !voiceCuePending);
+  assert.equal(await hints(), 0, 'Hands-free is off');
   await page.locator('#handsfree').tap();
+  await recording();
+  assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
   for (const text of ['Please proceed', 'How should we proceed?', 'Next']) await phrase(text);
   await recording();
+  assert.equal(await lastCue(), 'Draft ready');
+  assert.equal(await hints(), 1, 'One suggestion is announced once');
   const expected = 'Proceed\nPlease proceed\nHow should we proceed?\nNext';
   assert.equal(await draft.inputValue(),expected);
   assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
@@ -334,6 +344,8 @@ async function proceedScenario(page) {
   await page.locator('article[data-message-id="second"] .proceed-action').waitFor();
   await page.evaluate(() => fixture.reply('Proceed.'));
   await recording();
+  assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`, 'A new suggestion is announced');
+  assert.equal(await hints(), 2);
   assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
   assert.equal(await draft.inputValue(),expected);
   await page.evaluate(() => { fixture.hold = true; });
@@ -359,7 +371,7 @@ async function proceedScenario(page) {
   assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Next: Compare the results.');
   await page.evaluate(() => fixture.finishReading()); await recording();
   assert.equal(await draft.inputValue(),expected);
-  assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Draft ready');
+  assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
   assert.equal(await page.evaluate(() => fixture.speech.filter(t => t === 'Over and out').length), 1);
   assert.equal(await page.evaluate(() => fixture.sends.length),1);
   // The next request ends entirely between idle polls. No new assistant
@@ -376,6 +388,39 @@ async function proceedScenario(page) {
   assert.equal(await proceed.count(),0);
   assert.equal(await page.evaluate(() => fixture.sends.length),2);
   assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Draft ready');
+  // A suggestion that becomes available while listening is announced too, and
+  // the capture that follows can use it.
+  await page.evaluate(() => { fixture.step.push({id:'late',role:'assistant',text:'Next: Check the late result.'}); });
+  await page.locator('article[data-message-id="late"]').waitFor();
+  await page.waitForFunction(() => dictRecorder && !speaking && !voiceCuePending && !dictStarting);
+  let before = await hints();
+  await page.evaluate(id => { fixture.proceedId = id; }, first.slice(0,-1)+'4');
+  await proceed.waitFor();
+  await page.waitForFunction(([hint, count]) => fixture.speech.filter(t => t.includes(hint)).length === count,
+    [PROCEED_HINT, before + 1]);
+  await recording();
+  assert.equal(await draft.inputValue(),expected);
+  assert.equal(await page.evaluate(() => fixture.sends.length),2);
+  // Never cut into speech: keep that clip, then announce at the next cue.
+  before = await hints();
+  await page.evaluate(() => { fixture.talking = true; });
+  await page.waitForFunction(() => vadVoice > 0);
+  await page.evaluate(id => { window.speechClip = dictRecorder; fixture.proceedId = id; }, first.slice(0,-1)+'5');
+  await page.waitForFunction(id => document.querySelector('.proceed-action button:enabled')?.dataset.followUpId === id,
+    first.slice(0,-1)+'5');
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(() => dictRecorder === speechClip && speechClip.state === 'recording'));
+  assert.equal(await hints(), before);
+  await page.evaluate(() => { fixture.talking = false; dictStop(); });
+  await page.waitForFunction(() => Boolean(fixture.reply));
+  await page.evaluate(() => fixture.reply('Kept words'));
+  await recording();
+  assert.equal(await draft.inputValue(),expected+'\nKept words');
+  assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
+  assert.equal(await hints(), before + 1);
+  await phrase('Proceed');
+  await page.waitForFunction(() => fixture.sends.length === 3);
+  assert.equal(await page.evaluate(() => fixture.sends[2].request_id), first.slice(0,-1)+'5');
   await mic.tap();
 }
 

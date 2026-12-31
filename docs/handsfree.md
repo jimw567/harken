@@ -127,6 +127,10 @@ an unchanged persistent composer status line:
   `over and out` as a separate utterance to send it.
 - **"Ready for prompt"** after CLI work and readback finish, when there is no
   unsent draft. Speak the next prompt.
+- **"You can say proceed."** right after either phrase, when the latest answer
+  offers **Proceed**. It is spoken once per suggestion, or again after you
+  restart hands-free. If the button appears later, Harken adds the hint as soon
+  as you are not speaking.
 - **"Over and out"** after the send command receives a matching
   `accepted`/`observed` transport acknowledgment. It means the draft was forwarded,
   not that the CLI started or finished processing it. Rejected, uncertain, or

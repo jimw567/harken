@@ -6456,6 +6456,12 @@ function voiceReadyLabel(kind = voiceReadyKind()) {
   return kind === 'draft' ? 'Draft ready - add more or say "over and out"' : 'Ready for prompt';
 }
 function showVoiceReady() { voiceState(voiceReadyLabel()); }
+// Eyes-free users cannot see that Proceed is available. Say so once per suggestion.
+let voiceProceedAnnounced = null;
+function voiceProceedHint() {
+  const id = handsfree && $('messages').querySelector('.proceed-action button:enabled')?.dataset.followUpId;
+  return id && id !== voiceProceedAnnounced ? id : null;
+}
 function voiceCaptureBlock() {
   const thread = threads.find(item => item.id === selected);
   if (thread?.pending_input) return 'Waiting for input. Use the on-screen controls.';
@@ -6645,6 +6651,8 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
   const blocked = voiceCaptureBlock();
   if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
+  // A suggestion can become available after listening started. Never cut into speech.
+  if (allowResume && handsfree && !blocked && dictRecorder && !dictStarting && !dictStopping && !vadVoice && voiceProceedHint()) pauseVoiceCapture();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
 let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0, vadFrames = 0, vadHot = 0;
@@ -7706,12 +7714,14 @@ function resumeHandsfree(epoch) {
   const blocked = voiceCaptureBlock();
   if (blocked) { voiceNeedsReady=true; voiceState(blocked); return; }
   const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0; void startDictation(); };
-  if (voiceNeedsReady) {
+  const hint = voiceProceedHint();
+  if (voiceNeedsReady || hint) {
     voiceNeedsReady=false; voiceCuePending=true;
     const generation=++voiceCueGeneration, target=selected, kind=voiceReadyKind();voiceCueKind=kind;
     const valid=()=>handsfree&&voiceEpoch===epoch&&selected===target&&voiceThread===target&&generation===voiceCueGeneration&&!speaking&&!dictPending&&!voiceCaptureBlock();
-    voiceState(voiceCueWords(kind)+' / microphone muted');
-    void playVoiceReadyCue(valid,kind).then(()=>{if(generation!==voiceCueGeneration)return;voiceCuePending=false;voiceCueKind=null;if(valid())listen();else if(handsfree&&voiceEpoch===epoch){voiceNeedsReady=true;setTimeout(()=>syncVoiceCapture(true),0);}});
+    const words=voiceCueWords(kind)+(hint?'. You can say proceed.':'');
+    voiceState(words+' / microphone muted');
+    void playVoiceReadyCue(valid,kind,words).then(()=>{if(generation!==voiceCueGeneration)return;voiceCuePending=false;voiceCueKind=null;if(valid()){if(hint)voiceProceedAnnounced=hint;listen();}else if(handsfree&&voiceEpoch===epoch){voiceNeedsReady=true;setTimeout(()=>syncVoiceCapture(true),0);}});
   } else listen();
 }
 $('handsfree').onclick = () => {
@@ -7726,7 +7736,7 @@ $('handsfree').onclick = () => {
     voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   cancelVoiceCue(); // A new opt-in cancels any finishing "Stopped listening" acknowledgment.
-  handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false;
+  handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false; voiceProceedAnnounced=null;
   void requestHandsfreeWakeLock();
   // Include playback only for this hands-free session; never persist the grant.
   autoReadBeforeHandsfree = autoReadEnabled;

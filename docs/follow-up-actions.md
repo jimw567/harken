@@ -161,9 +161,9 @@ is not evidence of publication. Do not retry uncertain delivery.
 
 ## Use your voice
 
-With [hands-free mode](handsfree.md) on, wait for listening to resume, then
-say **Proceed** by itself for an eligible **Next:**. Readback includes the
-follow-up label and plain-text instruction, not the button. Saying **Proceed**
+With [hands-free mode](handsfree.md) on, Harken says **"You can say proceed."**
+when the button is available. Wait for listening to resume, then say **Proceed**
+by itself for an eligible **Next:**. Readback includes the follow-up label and plain-text instruction, not the button. Saying **Proceed**
 for a user step or a permission request sends nothing and leaves your draft
 alone. `Next`, `Please proceed` and `How should we proceed?` are draft text.
 Ordinary dictation never activates the button.

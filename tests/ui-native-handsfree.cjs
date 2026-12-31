@@ -111,10 +111,18 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     await page.locator('#handsfree').click();
     await page.waitForFunction(() => !dictRecorder && !dictStopping);
     discardDelay = 0;
-    recommendation = {messages:[{id:'q',role:'user',text:'Question'}, {id:'a',role:'assistant',text:'Next: Check the sample.'}],proceed_id:rid};
-    await page.getByRole('button',{name:'Proceed',exact:true}).waitFor();
+    // Proceed becoming available during native capture discards the silent clip,
+    // says so once, then listens again.
     await page.locator('#prompt').fill('Unsent'); await page.locator('#handsfree').click();
     await page.waitForFunction(() => dictRecorder?.state === 'recording');
+    const hintStart = await page.evaluate(() => window.cues.length), beforeHint = count('native_stt_start'), stops = count('native_stt_stop');
+    recommendation = {messages:[{id:'q',role:'user',text:'Question'}, {id:'a',role:'assistant',text:'Next: Check the sample.'}],proceed_id:rid};
+    await page.getByRole('button',{name:'Proceed',exact:true}).waitFor();
+    await page.waitForFunction(() => window.cues.at(-1) === 'Draft ready. You can say proceed.');
+    await page.waitForFunction(() => dictRecorder?.state === 'recording' && !dictStopping && !voiceCuePending);
+    assert.deepEqual(await page.evaluate(start => window.cues.slice(start).filter(t => t.includes('proceed')), hintStart), ['Draft ready. You can say proceed.']);
+    assert.equal(count('native_stt_start'), beforeHint + 1);
+    assert.equal(count('native_stt_stop'), stops, 'The silent clip must be discarded, not transcribed');
     await page.evaluate(() => { vadVoice=150; dictStop(); });
     await page.waitForFunction(() => window.cues.includes('Over and out'), null, {timeout:5000});
     assert.deepEqual(sent,[{thread,requestId:rid,text:'Proceed with the suggested next step in your preceding response.'}]);
