@@ -92,7 +92,10 @@ phrases: `send it`, `submit`, `Hey Harken, over and out`, and
 The retired `submit message`, its known misrecognition `summit message`, and
 explicit near-misses `over n out`, `over & out`, and `over and doubt` are ignored
 as standalone utterances with a visible NOT SENT notice. They neither send nor
-enter the draft. There are no fuzzy send aliases; other ordinary speech still
+enter the draft. With a draft waiting, Harken also says **"Not sent. Say over and
+out again."** Three fixed mishearings of the send command that are not real
+phrases, `oberand out`, `o-brand out` and `o brand out`, do send when spoken on
+their own. There are no other send aliases; other ordinary speech still
 appends verbatim. A longer prompt mentioning both `discard` and `stop listening`
 stays ordinary draft text and does not open Voice settings. Control-only sequences
 such as `over and out. over and out.` still pause hands-free with the draft

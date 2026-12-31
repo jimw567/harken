@@ -5914,7 +5914,7 @@ function loseVoiceConnection(ended) {
   pauseVoiceConnection();
   // Let a reply or a delivery confirmation finish. The next failed poll tries again.
   const outage = voiceOutage;
-  if (outage.said || speaking || ['sent','discard'].includes(voiceCueKind)) return;
+  if (outage.said || speaking || ['sent','discard','unsent'].includes(voiceCueKind)) return;
   outage.said = true;
   announceVoiceConnection('Connection lost', spoken => { if (!spoken) outage.said = false; });
 }
@@ -6615,7 +6615,7 @@ function cancelVoiceCue() {
   voiceCueCancel?.();
 }
 function voiceCueWords(kind) {
-  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening'}[kind];
+  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening', unsent:'Not sent. Say over and out again.'}[kind];
 }
 function playVoiceReadyCue(valid = () => true, kind = 'prompt', text = voiceCueWords(kind)) {
   // Cues are optional. Leave the visual state and any actionable feedback alone.
@@ -6774,7 +6774,7 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
               && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) voiceTurn = null;
   }
   const blocked = voiceCaptureBlock();
-  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','connection','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
+  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','unsent','stopped','connection','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
@@ -7880,10 +7880,14 @@ $('handsfree').onclick = () => {
     });
   } else resumeHandsfree(epoch);
 };
+// Observed mishearings of "over and out". Only fixed phrases that nobody would
+// dictate on purpose belong here; other near misses must not send.
+const MISHEARD_SEND = ['oberand out', 'o-brand out', 'o brand out'];
 function normalizeVoiceCommand(text) {
   // Ignore only case, horizontal spacing and trailing punctuation. No wake
   // prefixes, embedded sentences, spelling guesses or fuzzy matches.
-  return text.trim().toLowerCase().replace(/[.,!?;:]+$/g, '').trim().replace(/[ \t]+/g, ' ');
+  const command = text.trim().toLowerCase().replace(/[.,!?;:]+$/g, '').trim().replace(/[ \t]+/g, ' ');
+  return MISHEARD_SEND.includes(command) ? 'over and out' : command;
 }
 function isProceedCommand(text) { return /^proceed\.?$/i.test(text.trim()); }
 function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
@@ -7898,7 +7902,7 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
   if (blocked) { voiceResult(blocked + ' Nothing queued; draft unchanged.'); return; }
   const phrases = text.toLowerCase().split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
   const repeated = phrases.some((phrase, i) => phrase === phrases[i + 1] && phrase === phrases[i + 2]);
-  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard|proceed)\b/g;
+  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|oberand[ \t]+out|o[ \t-]+brand[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard|proceed)\b/g;
   const lower = text.toLowerCase();
   // Mentioning several commands in prose is not an ambiguous command. Pause
   // only a control-only sequence such as "over and out. over and out".
@@ -7924,6 +7928,7 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
   if (['submit message', 'summit message', 'over n out', 'over & out', 'over and doubt'].includes(command)) {
     voiceResult('NOT SENT: unrecognized or retired send phrase. Draft unchanged. Say "over and out" separately, or use Send.');
     voiceState('Draft ready; not sent');
+    if ($('prompt').value.trim()) acknowledgeVoiceCommand('unsent');
     return;
   }
   if (command === 'over and out') {

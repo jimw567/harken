@@ -16,7 +16,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
   window.MediaRecorder=class { static isTypeSupported(){return true;} start(){this.state='recording';} stop(){this.state='inactive';this.ondataavailable({data:new Blob(['synthetic'])});setTimeout(()=>this.onstop(),0);} };
   window.AudioContext=class {constructor(){this.state='running';this.currentTime=0;this.destination={};}createAnalyser(){return {fftSize:256,getByteTimeDomainData(a){a.fill(128+window.level);}};}createMediaStreamSource(){return {connect(){}};}createGain(){return{gain:{setValueAtTime(){},linearRampToValueAtTime(){}},connect(){},disconnect(){}};}createOscillator(){return{frequency:{setValueAtTime(){}},connect(){},disconnect(){},start(){},stop(){setTimeout(()=>this.onended?.(),10);}};}resume(){return Promise.resolve();}close(){return Promise.resolve();}};
   window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
-  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else{window.spoken.push(u.text);window.utterance=u;}}}});
+  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening','Not sent. Say over and out again.'].includes(u.text)){(window.cues||=[]).push(u.text);u.onstart?.();setTimeout(()=>u.onend?.(),10);}else{window.spoken.push(u.text);window.utterance=u;}}}});
  });
  await page.route('**/api/**',async route=>{
       if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.5.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
@@ -64,7 +64,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  await page.evaluate(()=>voiceTranscript('discard',voiceEpoch,selected));
  // Embedded commands and ordinary partial phrases never trigger sends.
  // Exact punctuation/spacing normalization is narrow.
- for (const text of ['hey harken over and out', 'hey harken discard', 'hey harken stop listening', 'okay buddy over and out', 'okay buddy discard', 'okay buddy stop listening', 'OK buddy over and out', 'please discard this', 'please stop listening now', 'send it', 'submit', 'over and outs', 'please over and out now', 'over. and out', 'over\nand out', 'over and\nout', 'stop\nlistening']) {
+ for (const text of ['hey harken over and out', 'hey harken discard', 'hey harken stop listening', 'okay buddy over and out', 'okay buddy discard', 'okay buddy stop listening', 'OK buddy over and out', 'please discard this', 'please stop listening now', 'send it', 'submit', 'over and outs', 'please over and out now', 'the oberand out', 'o-brand out now', 'open brand out', 'over. and out', 'over\nand out', 'over and\nout', 'stop\nlistening']) {
    await page.evaluate(text => {voiceTranscript('discard',voiceEpoch,selected);voiceTranscript(text,voiceEpoch,selected);},text);
    assert.equal(sends.length,0,text); assert.equal(await page.locator('#prompt').inputValue(),text);
    assert.equal(await page.evaluate(()=>handsfree),true,text);
@@ -76,13 +76,20 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
    assert.match(await page.locator('#voice-feedback').textContent(),/NOT SENT:.*Draft unchanged/);
    assert.equal(await page.evaluate(()=>handsfree),true);
  }
+ // A listener who cannot see the notice hears it once, then can speak again.
+ await page.evaluate(()=>{window.cues=[];voiceTranscript('over and doubt',voiceEpoch,selected);});
+ await page.waitForFunction(()=>dictRecorder?.state==='recording');
+ assert.deepEqual(await page.evaluate(()=>window.cues),['Not sent. Say over and out again.']);
+ await page.evaluate(()=>{voiceTranscript('discard',voiceEpoch,selected);window.cues=[];voiceTranscript('over and doubt',voiceEpoch,selected);});
+ await page.waitForFunction(()=>dictRecorder?.state==='recording');
+ assert(!(await page.evaluate(()=>window.cues)).includes('Not sent. Say over and out again.'),'Nothing to send without a draft');
  for (const phrase of ['discard', 'DISCARD!', '  discard.  ']) {
    await page.evaluate(phrase=>voiceTranscript(phrase,voiceEpoch,selected),phrase);
    assert.equal(await page.locator('#prompt').inputValue(),'');
    assert.match(await page.locator('#voice-feedback').textContent(),/discard/);
  }
  await page.evaluate(()=>voiceTranscript('okay buddy\nover and out',voiceEpoch,selected));
- await page.evaluate(()=>voiceTranscript('Over and out. Over and out.',voiceEpoch,selected));
+ await page.evaluate(()=>voiceTranscript('Oberand out. Over and out.',voiceEpoch,selected));
  assert.equal(sends.length,0); assert.equal(await page.evaluate(()=>handsfree),false);
  assert.equal(await page.locator('#prompt').inputValue(),'okay buddy\nover and out');
  if (await page.locator('#settings-dialog').isVisible()) await page.locator('#settings-close').click();
@@ -104,20 +111,21 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  status='working'; await page.waitForFunction(()=>!busy); await page.evaluate(()=>refresh());
  await page.evaluate(()=>voiceTranscript('over and out',voiceEpoch,selected));assert.equal(sends.length,0,'Voice never queues work while CLI is busy');
  status='idle';await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
- for (const phrase of ['over and out', 'OVER AND OUT!', '  over   and   out.  ']) {
+ const sendPhrases = ['over and out', 'OVER AND OUT!', '  over   and   out.  ', 'OBERAND out.', 'O-Brand out.', 'o brand out'];
+ for (const phrase of sendPhrases) {
    await page.evaluate(phrase=>{
      submissions.delete(selected);save('submission',selected,null);
      voiceTranscript('discard',voiceEpoch,selected);voiceTranscript('Reviewed draft',voiceEpoch,selected);
      voiceTranscript(phrase,voiceEpoch,selected);voiceTranscript(phrase,voiceEpoch,selected);
    },phrase);
-   await page.waitForFunction(()=>!sending);assert.equal(sends.at(-1).text,'Reviewed draft');assert.equal(sends.length,['over and out','OVER AND OUT!','  over   and   out.  '].indexOf(phrase)+1,'Repeated control utterance must not duplicate a send');
+   await page.waitForFunction(()=>!sending);assert.equal(sends.at(-1).text,'Reviewed draft');assert.equal(sends.length,sendPhrases.indexOf(phrase)+1,'Repeated control utterance must not duplicate a send');
    assert.equal(await page.locator('#voice-feedback').isVisible(), false);
    assert.equal(await page.evaluate(()=>voiceSendTracking),null);
    assert.equal(await page.evaluate(()=>submissions.get(selected).state),'accepted');
    status='working';await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
    status='done';await page.waitForFunction(()=>!busy);await page.evaluate(()=>refresh());
  }
- assert.equal(sends.length,3);
+ assert.equal(sends.length,sendPhrases.length);
  await page.evaluate(()=>speakText('Read this')); assert.equal(await page.evaluate(()=>speaking),true);
  await page.waitForFunction(()=>!dictRecorder); await page.evaluate(()=>window.utterance.onend());
  await page.waitForFunction(()=>dictRecorder?.state==='recording');
@@ -135,12 +143,12 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  await page.waitForTimeout(180); await page.evaluate(()=>window.level=0);
  await page.waitForFunction(()=>document.getElementById('prompt').value==='VAD synthetic draft');
  await page.keyboard.press('Escape'); await page.waitForTimeout(100);
- assert.equal(sends.length,3);
+ assert.equal(sends.length,sendPhrases.length);
  // Pre-dispatch validation failures must not attach a voice cue to a later
  // manually typed send that happens to use this thread.
  await page.locator('#handsfree').click();await page.waitForFunction(()=>Boolean(dictRecorder));
  await page.evaluate(()=>{voiceTranscript('x'.repeat(33000),voiceEpoch,selected);voiceTranscript('over and out',voiceEpoch,selected);});
- await page.waitForTimeout(30);assert.equal(sends.length,3);assert.equal(await page.evaluate(()=>voiceSendTracking),null);
+ await page.waitForTimeout(30);assert.equal(sends.length,sendPhrases.length);assert.equal(await page.evaluate(()=>voiceSendTracking),null);
  await page.keyboard.press('Escape');
  assert.deepEqual(errors,[]); console.log('Synthetic hands-free browser tests passed');
  } finally {await browser.close();server.close();fs.rmSync(home,{recursive:true,force:true});}
