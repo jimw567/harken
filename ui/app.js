@@ -5914,7 +5914,7 @@ function loseVoiceConnection(ended) {
   pauseVoiceConnection();
   // Let a reply or a delivery confirmation finish. The next failed poll tries again.
   const outage = voiceOutage;
-  if (outage.said || speaking || ['sent','discard','unsent'].includes(voiceCueKind)) return;
+  if (outage.said || speaking || ['sent','discard','unsent','paused'].includes(voiceCueKind)) return;
   outage.said = true;
   announceVoiceConnection('Connection lost', spoken => { if (!spoken) outage.said = false; });
 }
@@ -6558,6 +6558,19 @@ document.addEventListener('visibilitychange', () => {
 const voiceSnapshots = new Map();
 function voiceSnapshotKey(id) { return scope() + ':' + connectionGeneration + ':' + id; }
 function voiceReplySignature(messages) { return JSON.stringify([...(messages || [])]); }
+// "pause listening" keeps hands-free on with the microphone muted until the
+// newest assistant message changes, or until the hands-free button is tapped.
+let voicePaused = null;
+function latestVoiceReply() {
+  const latest = [...(voiceSnapshots.get(voiceSnapshotKey(selected)) || [])].at(-1);
+  return latest ? JSON.stringify(latest) : null;
+}
+function voicePauseEnded() {
+  const latest = latestVoiceReply();
+  if (!voicePaused || latest === null || latest === voicePaused.reply) return;
+  if (voicePaused.reply === null) voicePaused.reply = latest; // No baseline was known yet.
+  else voicePaused = null;
+}
 function voiceReadyKind() { return $('prompt').value.trim() ? 'draft' : 'prompt'; }
 function voiceReadyLabel(kind = voiceReadyKind()) {
   return kind === 'draft' ? 'Draft ready - add more or say "over and out"' : 'Ready for prompt';
@@ -6598,6 +6611,7 @@ function voiceCaptureBlock() {
   const record = submissions.get(selected) || saved('submission',selected);
   if (['unknown','submitted'].includes(record?.state)) return 'Microphone paused: previous send is unconfirmed; check the CLI.';
   if (handsfree && voiceTurn?.thread === selected) return 'Microphone paused: waiting for the previous CLI turn to finish.';
+  if (handsfree && voicePaused) return 'Listening paused until the next reply.';
   return null;
 }
 function pauseVoiceCapture() {
@@ -6615,7 +6629,7 @@ function cancelVoiceCue() {
   voiceCueCancel?.();
 }
 function voiceCueWords(kind) {
-  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening', unsent:'Not sent. Say over and out again.'}[kind];
+  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening', unsent:'Not sent. Say over and out again.', paused:'Paused until the next reply'}[kind];
 }
 function playVoiceReadyCue(valid = () => true, kind = 'prompt', text = voiceCueWords(kind)) {
   // Cues are optional. Leave the visual state and any actionable feedback alone.
@@ -6773,8 +6787,9 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
             || (thread.cli === 'claude' && thread.silentPrompt && record?.request_id === voiceTurn.requestId
               && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) voiceTurn = null;
   }
+  if (allowResume) voicePauseEnded();
   const blocked = voiceCaptureBlock();
-  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','unsent','stopped','connection','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
+  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','unsent','paused','stopped','connection','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
@@ -6837,7 +6852,7 @@ function voiceState(text) {
   $('voice-state').textContent = text;
   if (handsfree) { voiceReadiness.textContent=text; voiceReadiness.hidden=false; }
   else voiceReadiness.hidden=true;
-  $('handsfree').setAttribute('aria-label', handsfree ? 'Stop listening' : 'Start hands-free');
+  $('handsfree').setAttribute('aria-label', voicePaused ? 'Resume listening' : handsfree ? 'Stop listening' : 'Start hands-free');
   $('handsfree').innerHTML = controlIcon('handsfree');
   $('handsfree').title = text + '. ' + (handsfree ? 'Hands-free ON: speak, pause, review draft, then say "over and out".' : 'Hands-free OFF: ordinary dictation does not execute voice commands.');
   $('speech-stop').hidden = !speaking;
@@ -7808,7 +7823,7 @@ $('speech-consent').onchange = event => {
 function stopHandsfree() {
   if (handsfree && nativeRecorder) void invoke('native_stt_keep_warm', {on: false}).catch(() => {});
   dictCancelled = true;
-  handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null; voiceWorkStatus=null; voiceOutage=null;
+  handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null; voiceWorkStatus=null; voiceOutage=null; voicePaused=null;
   releaseHandsfreeWakeLock();
   cancelVoiceCue();
   if (autoReadBeforeHandsfree !== null) {
@@ -7850,6 +7865,7 @@ function resumeHandsfree(epoch) {
   } else listen();
 }
 $('handsfree').onclick = () => {
+  if (handsfree && voicePaused) { voicePaused = null; voiceNeedsReady = true; cancelVoiceCue(); syncVoiceCapture(true); return; }
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
   // The macOS app listens with its native recorder; browsers need secure capture plus WebAudio for levels.
   const canCapture = nativeRecorder || (window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
@@ -7898,11 +7914,16 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
     voiceResult('Heard: "stop listening". Hands-free OFF.');
     acknowledgeVoiceCommand('stopped');return;
   }
+  if (command === 'pause listening') {
+    voicePaused = {reply:latestVoiceReply()};
+    voiceResult('Heard: "pause listening". Tap the hands-free button to resume sooner. Draft unchanged.');
+    acknowledgeVoiceCommand('paused');return;
+  }
   const blocked = voiceCaptureBlock();
   if (blocked) { voiceResult(blocked + ' Nothing queued; draft unchanged.'); return; }
   const phrases = text.toLowerCase().split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
   const repeated = phrases.some((phrase, i) => phrase === phrases[i + 1] && phrase === phrases[i + 2]);
-  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|oberand[ \t]+out|o[ \t-]+brand[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard|proceed)\b/g;
+  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|oberand[ \t]+out|o[ \t-]+brand[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|pause[ \t]+listening|discard|proceed)\b/g;
   const lower = text.toLowerCase();
   // Mentioning several commands in prose is not an ambiguous command. Pause
   // only a control-only sequence such as "over and out. over and out".

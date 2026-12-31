@@ -142,7 +142,8 @@ See [CLI-owned handling and migration](queue.md).
 - Paste a copied screenshot into the composer for a preview; Send uploads it as
   a private host file reference. Agent file-reading/vision support still applies.
 - Use dictation or explicitly enable local-provider hands-free mode. Standalone
-  commands are `over and out`, `discard`, and `stop listening`; no wake phrase.
+  commands are `over and out`, `discard`, `pause listening`, and
+  `stop listening`; no wake phrase.
   Stop remains available during capture, startup, and transcription. Auto-read
   starts silent after reload and requires page-local opt-in.
 - Ctrl+Tab / Ctrl+Shift+Tab cycle recent threads; Alt+Q / Alt+Shift+Q is an

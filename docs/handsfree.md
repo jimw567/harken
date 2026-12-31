@@ -82,7 +82,12 @@ any required authorization. No prompt is sent merely because a suggestion appear
 Exactly `discard` clears the draft and says **"Discarded"** before listening
 resumes. Exactly `stop listening` turns hands-free off, releases the microphone
 and screen wake lock, and says **"Stopped listening"** without restarting capture.
-The draft is preserved when stopping. Confirmations use local speech only, with
+The draft is preserved when stopping. Exactly `pause listening` keeps hands-free
+on, mutes the microphone and says **"Paused until the next reply"**. Use it when
+there is nothing to do but wait. When a new reply arrives and the CLI is idle,
+Harken reads it, announces readiness and listens again. Tap the hands-free button
+to resume sooner. A turn that ends without a reply does not resume listening.
+The screen stays awake during the pause. Confirmations use local speech only, with
 visible fallback when speech is unavailable. These acknowledgments apply only
 to exact standalone commands, never words mentioned inside a longer prompt.
 No wake phrase is required. Case, horizontal spacing, and trailing sentence

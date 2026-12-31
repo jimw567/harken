@@ -277,6 +277,39 @@ const cases = {
     assert.deepEqual(await h.spoken(), ['Read this.']);
     assert.equal(await h.page.evaluate(() => fixture.tracks.length), 0);
   },
+  async 'pause listening until the next reply'(h) {
+    const PAUSED = 'Paused until the next reply', state = h.page.locator('#voice-readiness');
+    await h.draft.fill('Keep this'); await h.start();
+    await h.phrase('Pause listening.'); await h.says(PAUSED); await h.polls(3); await h.paused();
+    assert.deepEqual(await h.spoken(), [PAUSED], 'Unchanged polls stay silent');
+    assert.equal(await state.innerText(), 'Listening paused until the next reply.');
+    assert.equal(await h.hf.getAttribute('aria-label'), 'Resume listening');
+    assert.equal(await h.page.locator('#dict-record').getAttribute('aria-label'), 'Stop hands-free');
+    // Work without a reply does not resume. The first prose resumes only after the work ends.
+    await h.set({status:'working'}); await h.polls(); await h.set({status:'idle'}); await h.polls(); await h.paused();
+    await h.set({status:'working', ...reply('p1', 'Tests passed.')}); await h.says('Tests passed.'); await h.polls(); await h.paused();
+    await h.set({status:'idle'}); await h.recording();
+    assert.deepEqual(await h.spoken(), [PAUSED, 'Tests passed.', 'Draft ready']);
+    assert.equal(await h.hf.getAttribute('aria-label'), 'Stop listening');
+    // Tapping the hands-free button resumes sooner, even during the confirmation.
+    for (const hold of [null, PAUSED]) {
+      await h.mark(); await h.set({holdSpeech:hold}); await h.phrase('pause listening');
+      if (hold) await h.page.waitForFunction(() => fixture.finishSpeech); else { await h.says(PAUSED); await h.polls(); }
+      await h.hf.tap(); await h.recording(); await h.page.evaluate(() => fixture.finishSpeech?.()); await h.polls(); await h.recording();
+      assert.deepEqual(await h.spoken(), [PAUSED, 'Draft ready']);
+    }
+    // A pause outlives a lost connection.
+    await h.set({holdSpeech:null}); await h.phrase('pause listening'); await h.says(PAUSED); await h.polls(); await h.mark();
+    await h.set({fail:'network'}); await h.says('Connection lost'); await h.set({fail:null}); await h.says('Reconnected.'); await h.polls(3); await h.paused();
+    assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.']);
+    await h.set(reply('p2', 'Second reply.')); await h.recording();
+    assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', 'Second reply.', 'Draft ready']);
+    // Stop still ends hands-free, and a new session does not start paused.
+    await h.phrase('pause listening'); await h.polls(); await h.page.locator('#dict-record').tap(); await h.stopped(); await h.start();
+    await h.phrase('Please pause listening now'); await h.recording();
+    assert.equal(await h.draft.inputValue(), 'Keep this\nPlease pause listening now', 'Words inside a sentence are not a command');
+    assert.equal(await h.page.evaluate(() => fixture.sends.length), 0);
+  },
 };
 
 (async () => {
@@ -291,7 +324,7 @@ const cases = {
     }
   };
   try {
-    const names = Object.keys(cases), jobs = names.flatMap(name => (name === names[0] ? [320, 390, 430] : [390]).map(width => [name, width]));
+    const names = Object.keys(cases), jobs = names.flatMap(name => ([names[0], 'pause listening until the next reply'].includes(name) ? [320, 390, 430] : [390]).map(width => [name, width]));
     // A few pages at a time keeps this short without starving their timers.
     await Promise.all(Array.from({length:3}, async () => { for (let job; (job = jobs.shift());) await run(...job); }));
   } finally { await browser.close(); }

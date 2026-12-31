@@ -100,8 +100,8 @@ node tests/ui-iphone-send.cjs  # runs both engines
 ```
 
 Require a PASS for each suite at all three widths (320, 390 and 430 CSS pixels)
-in both engines. `ui-voice-reconnect.cjs` runs its main case at all three widths
-and its other cases at 390. Check stalled audio startup, cancellation, late resumption and
+in both engines. `ui-voice-reconnect.cjs` runs its two main cases at all three
+widths and its other cases at 390. Check stalled audio startup, cancellation, late resumption and
 interruption independently of the normal voice flow. Also run the default
 recording-limit suite for desktop and simulated native coverage.
 
