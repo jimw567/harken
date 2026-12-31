@@ -46,7 +46,7 @@ function installFixture(id) {
     switch (request) {
       case 'GET /api/health': return json({status:'ok', protocol_version:1, server_version:'0.5.0'});
       case 'GET /api/threads': return json({send_enabled:true, voice_instance:f.instance, threads:f.gone ? [] : [{id, number:1, title:'Fixture',
-        project:'/fixture', server:'main', cli:'claude', status:f.status}]});
+        project:'/fixture', server:'main', cli:'claude', status:f.status, ...(f.shells ? {background_shells:f.shells} : {})}]});
       case 'GET /api/models': return json({options:[]});
       case 'GET /api/dictation/providers':
         return f.failProviders ? json({error:'Not ready'}, 503) : json({voice_instance:f.instance, providers:f.providers});
@@ -279,7 +279,7 @@ const cases = {
   },
   async 'pause listening until the next reply'(h) {
     const PAUSED = 'Paused until the next reply', state = h.page.locator('#voice-readiness');
-    await h.draft.fill('Keep this'); await h.start();
+    await h.set({shells:1}); await h.draft.fill('Keep this'); await h.start(); await h.polls();
     await h.phrase('Pause listening.'); await h.says(PAUSED); await h.polls(3); await h.paused();
     assert.deepEqual(await h.spoken(), [PAUSED], 'Unchanged polls stay silent');
     assert.equal(await state.innerText(), 'Listening paused until the next reply.');
@@ -309,6 +309,25 @@ const cases = {
     await h.phrase('Please pause listening now'); await h.recording();
     assert.equal(await h.draft.inputValue(), 'Keep this\nPlease pause listening now', 'Words inside a sentence are not a command');
     assert.equal(await h.page.evaluate(() => fixture.sends.length), 0);
+  },
+  async 'pause listening ends without a reply'(h) {
+    const UNSURE = 'Paused. A reply may not come. Listening resumes in 10 minutes.', PAUSED = 'Paused until the next reply';
+    // No sign of work: say so, and listen again after ten minutes, not sooner.
+    await h.start(); await h.phrase('pause listening'); await h.says(UNSURE);
+    await h.set({offset:590000}); await h.polls(3); await h.paused(); assert.deepEqual(await h.spoken(), [UNSURE]);
+    await h.set({offset:601000}); await h.recording(); await h.polls();
+    assert.deepEqual(await h.spoken(), [UNSURE, 'No reply yet', 'Ready for prompt']);
+    // Known work that ends quietly: allow a minute for its reply.
+    await h.mark(); await h.set({shells:2}); await h.polls(); await h.phrase('pause listening'); await h.says(PAUSED);
+    await h.set({offset:900000}); await h.polls(); await h.set({shells:0}); await h.polls(); await h.set({offset:950000}); await h.polls(3); await h.paused();
+    await h.set({shells:1}); await h.polls(); await h.set({offset:1000000}); await h.polls(); await h.paused(); // Work seen again restarts that minute.
+    await h.set({shells:0}); await h.polls(); await h.set({offset:1065000}); await h.recording();
+    assert.deepEqual(await h.spoken(), [PAUSED, 'No reply yet', 'Ready for prompt']);
+    // The limit never interrupts work. Its reply then ends the pause as usual.
+    await h.mark(); await h.set({shells:1}); await h.polls(); await h.phrase('pause listening'); await h.says(PAUSED); await h.set({status:'working'}); await h.polls();
+    await h.set({offset:2000000}); await h.polls(3); await h.paused(); assert(!(await h.spoken()).includes('No reply yet'));
+    await h.set({status:'idle', ...reply('late', 'Late reply.')}); await h.recording();
+    assert.deepEqual((await h.spoken()).filter(text => !text.startsWith('Harken status')), [PAUSED, 'Late reply.', 'Ready for prompt']);
   },
 };
 

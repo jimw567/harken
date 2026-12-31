@@ -6560,16 +6560,33 @@ function voiceSnapshotKey(id) { return scope() + ':' + connectionGeneration + ':
 function voiceReplySignature(messages) { return JSON.stringify([...(messages || [])]); }
 // "pause listening" keeps hands-free on with the microphone muted until the
 // newest assistant message changes, or until the hands-free button is tapped.
+// It also ends by itself, so a reply that never comes cannot leave it muted.
+const VOICE_PAUSE_MS = 600000, VOICE_PAUSE_IDLE_MS = 60000;
 let voicePaused = null;
+// Positive evidence only: no sign of work does not prove that nothing runs.
+function voiceWorkSeen() {
+  const thread = threads.find(item => item.id === selected), loop = sidebarLoopStatus(thread);
+  return Boolean(thread && (['working','running'].includes(thread.status) || sidebarBackgroundShells(thread) || loop?.pending && loop.verified));
+}
 function latestVoiceReply() {
   const latest = [...(voiceSnapshots.get(voiceSnapshotKey(selected)) || [])].at(-1);
   return latest ? JSON.stringify(latest) : null;
 }
 function voicePauseEnded() {
-  const latest = latestVoiceReply();
-  if (!voicePaused || latest === null || latest === voicePaused.reply) return;
-  if (voicePaused.reply === null) voicePaused.reply = latest; // No baseline was known yet.
-  else voicePaused = null;
+  if (!voicePaused) return;
+  const latest = latestVoiceReply(), now = Date.now();
+  if (latest !== null && voicePaused.reply === null) voicePaused.reply = latest; // No baseline was known yet.
+  else if (latest !== null && latest !== voicePaused.reply) { voicePaused = null; return; }
+  if (voiceWorkSeen()) { voicePaused.work = true; voicePaused.idleSince = null; }
+  else voicePaused.idleSince ??= now;
+  const thread = threads.find(item => item.id === selected);
+  // While the CLI works or waits for input, the microphone is muted anyway.
+  if (!['idle','done'].includes(thread?.status) || thread.pending_input || speaking || voiceCuePending) return;
+  if (now - voicePaused.since < VOICE_PAUSE_MS
+      && !(voicePaused.work && voicePaused.idleSince !== null && now - voicePaused.idleSince >= VOICE_PAUSE_IDLE_MS)) return;
+  voicePaused = null;
+  voiceResult('No reply yet. Listening again.');
+  acknowledgeVoiceCommand('noreply');
 }
 function voiceReadyKind() { return $('prompt').value.trim() ? 'draft' : 'prompt'; }
 function voiceReadyLabel(kind = voiceReadyKind()) {
@@ -6629,7 +6646,8 @@ function cancelVoiceCue() {
   voiceCueCancel?.();
 }
 function voiceCueWords(kind) {
-  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening', unsent:'Not sent. Say over and out again.', paused:'Paused until the next reply'}[kind];
+  return {sent:'Over and out', draft:'Draft ready', prompt:'Ready for prompt', discard:'Discarded', stopped:'Stopped listening', unsent:'Not sent. Say over and out again.', noreply:'No reply yet',
+    paused:voicePaused?.work ? 'Paused until the next reply' : 'Paused. A reply may not come. Listening resumes in 10 minutes.'}[kind];
 }
 function playVoiceReadyCue(valid = () => true, kind = 'prompt', text = voiceCueWords(kind)) {
   // Cues are optional. Leave the visual state and any actionable feedback alone.
@@ -6756,7 +6774,7 @@ function acknowledgeVoiceCommand(kind) {
     voiceCuePending=false;voiceCueKind=null;dictState();
     // Discard confirms the cleared draft, but readiness is a separate guarded
     // cue: transcription/recorder teardown or CLI work may still be in flight.
-    if(valid()&&!stopped){voiceNeedsReady=kind==='discard';setTimeout(()=>resumeHandsfree(epoch),0);}
+    if(valid()&&!stopped){voiceNeedsReady=['discard','noreply'].includes(kind);setTimeout(()=>resumeHandsfree(epoch),0);}
   });
 }
 function syncVoiceCapture(allowResume, listingTurn = null) {
@@ -7915,7 +7933,7 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
     acknowledgeVoiceCommand('stopped');return;
   }
   if (command === 'pause listening') {
-    voicePaused = {reply:latestVoiceReply()};
+    voicePaused = {reply:latestVoiceReply(), since:Date.now(), work:voiceWorkSeen(), idleSince:null};
     voiceResult('Heard: "pause listening". Tap the hands-free button to resume sooner. Draft unchanged.');
     acknowledgeVoiceCommand('paused');return;
   }

@@ -86,7 +86,11 @@ The draft is preserved when stopping. Exactly `pause listening` keeps hands-free
 on, mutes the microphone and says **"Paused until the next reply"**. Use it when
 there is nothing to do but wait. When a new reply arrives and the CLI is idle,
 Harken reads it, announces readiness and listens again. Tap the hands-free button
-to resume sooner. A turn that ends without a reply does not resume listening.
+to resume sooner. If Harken sees no running work, it says **"Paused. A reply may
+not come. Listening resumes in 10 minutes."** This does not mean that nothing is
+running: it only sees the current turn, background shells and loops of Claude
+sessions. If no reply comes within 10 minutes, or within a minute after the work
+it saw has ended, Harken says **"No reply yet"** and listens again.
 The screen stays awake during the pause. Confirmations use local speech only, with
 visible fallback when speech is unavailable. These acknowledgments apply only
 to exact standalone commands, never words mentioned inside a longer prompt.
