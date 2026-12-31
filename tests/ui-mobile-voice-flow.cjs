@@ -421,6 +421,37 @@ async function proceedScenario(page) {
   assert.equal(await draft.inputValue(),expected+'\nKept words');
   assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
   assert.equal(await hints(), before + 1);
+  // One short sound is too brief to count as speech, but may be a first word.
+  // Wait as long as the pause that ends a phrase before discarding that clip.
+  const shortSound = id => page.evaluate(id => new Promise(resolve => {
+    window.speechClip = dictRecorder;
+    new MutationObserver((_, onset) => {
+      if (document.querySelector('.proceed-action button')?.dataset.followUpId !== id) return;
+      onset.disconnect(); vadStep(0.2); window.soundAt = performance.now(); resolve(vadVoice);
+    }).observe(document.querySelector('#messages'), {childList:true, subtree:true, attributes:true});
+    fixture.proceedId = id;
+  }), id);
+  before = await hints();
+  let voiced = await shortSound(first.slice(0,-1)+'a');
+  assert(voiced > 0 && voiced < 100, 'The sound must be shorter than speech: ' + voiced);
+  await page.waitForTimeout(1000);
+  assert(await page.evaluate(() => dictRecorder === speechClip && speechClip.state === 'recording'), 'A short first word was discarded');
+  assert.equal(await hints(), before);
+  await page.evaluate(() => { fixture.talking = true; });
+  await page.waitForFunction(() => vadVoice >= 100);
+  assert(await page.evaluate(() => dictRecorder === speechClip));
+  await page.evaluate(() => { fixture.talking = false; dictStop(); });
+  await page.waitForFunction(() => Boolean(fixture.reply));
+  await page.evaluate(() => fixture.reply('Short word kept'));
+  await recording();
+  assert.equal(await draft.inputValue(),expected+'\nKept words\nShort word kept');
+  assert.equal(await hints(), before + 1);
+  voiced = await shortSound(first.slice(0,-1)+'b');
+  assert(voiced > 0 && voiced < 100, 'The sound must be shorter than speech: ' + voiced);
+  await page.waitForFunction(([hint, count]) => fixture.speech.filter(t => t.includes(hint)).length === count,
+    [PROCEED_HINT, before + 2], {polling:20});
+  assert(await page.evaluate(() => performance.now() - soundAt) >= 2000, 'The announcement did not wait for a full pause');
+  await recording();
   // Speech that starts as the button appears is not measured yet. Keep it.
   const button = id => page.waitForFunction(value =>
     (document.querySelector('.proceed-action button:enabled')?.dataset.followUpId || null) === value, id);
@@ -442,7 +473,7 @@ async function proceedScenario(page) {
   await page.waitForFunction(() => Boolean(fixture.reply));
   await page.evaluate(() => fixture.reply('First word kept'));
   await page.waitForFunction(() => Boolean(fixture.finishHint));
-  assert.equal(await draft.inputValue(),expected+'\nKept words\nFirst word kept');
+  assert.equal(await draft.inputValue(),expected+'\nKept words\nShort word kept\nFirst word kept');
   // The suggestion changes while it is being announced: announce the new one.
   await page.evaluate(id => { fixture.proceedId = id; }, first.slice(0,-1)+'7');
   await button(first.slice(0,-1)+'7');

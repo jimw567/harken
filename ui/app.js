@@ -5897,6 +5897,7 @@ function vadStep(rms, native = false) {
       || speaking || voiceCuePending || voiceCaptureBlock()) return;
   const now = Date.now();
   const elapsed = Math.min(150, Math.max(0, now - vadSampleAt)); vadSampleAt = now;
+  if (elapsed >= 150) voiceQuietFor = null; // nobody measured that gap, so it proves no silence
   let threshold, speech;
   if (native) {
     // Laptop microphones sit at a steady room-noise level (RMS ~0.01-0.02) that the browser path's fixed floor
@@ -5915,6 +5916,7 @@ function vadStep(rms, native = false) {
     else if (rms < threshold * 0.7) vadNoise = vadNoise * 0.98 + rms * 0.02;
   }
   const heard = vadVoice >= 100;
+  if (rms > threshold) vadSound = true;
   if (!heard && voiceProceedPause(rms > threshold, elapsed)) return;
   voiceState(speech ? 'Hearing speech' : heard ? 'Waiting for pause / ' + Math.min(2, (now - vadLast) / 1000).toFixed(1) + 's' : voiceReadyLabel());
   recordingProgress.title = (speech ? 'Hearing speech' : heard ? 'Waiting for pause' : 'Listening') + ' (level ' + rms.toFixed(3) + ', speech threshold ' + threshold.toFixed(3) + ')';
@@ -6009,7 +6011,7 @@ async function startNativeDictation(owner) {
         try {
           const rms = Number(await invoke('native_stt_level')) || 0;
           if (handsfree && dictRecorder === recorder && revision === dictDeleted) vadStep(rms, true);
-        } catch { /* a missed level reading just counts as no new speech */ }
+        } catch { voiceQuietFor = null; /* no new speech, but not proof of silence either */ }
         finally { polling = false; }
       }
     }, 50);
@@ -6468,14 +6470,15 @@ function voiceProceedHint() {
   return id !== voiceProceedAnnounced ? id : null;
 }
 // A suggestion can become available after listening started. Announce it only
-// after half a second of measured silence, so a first word is never discarded.
+// after half a second of measured silence. If this capture heard any sound, even
+// one too short to count as speech, wait as long as the pause that ends a phrase.
 function voiceProceedPause(loud, elapsed) {
   const hint = voiceProceedHint();
   if (!hint || hint === voiceProceedTried || loud || hint !== voiceQuietFor) {
     voiceQuietFor = hint; voiceQuiet = 0; return false;
   }
   voiceQuiet += elapsed;
-  if (voiceQuiet < 500) return false;
+  if (voiceQuiet < (vadSound ? 2000 : 500)) return false;
   voiceQuietFor = null; voiceQuiet = 0;
   pauseVoiceCapture();
   return true;
@@ -6671,7 +6674,7 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
-let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0, vadFrames = 0, vadHot = 0;
+let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0, vadFrames = 0, vadHot = 0, vadSound = false;
 const voiceControls = document.createElement('div'); voiceControls.className = 'dictation-controls';
 voiceControls.innerHTML = '<button id="handsfree" type="button" aria-pressed="false">Start hands-free</button><button id="speech-stop" type="button">Stop readback</button><label><input id="auto-read" type="checkbox"> Auto-read new responses (this page, selected voice)</label><label id="mic-device-label" hidden>Microphone <select id="mic-device"></select><small id="mic-hint" hidden></small></label><label>Read-back voice <select id="speech-engine" autocomplete="off"><option value="local">This device (local voice)</option><option value="gateway" disabled>Voice gateway (paid cloud)</option></select></label><div id="speech-opt-in" hidden><label><input id="speech-consent" type="checkbox" autocomplete="off"> <span id="speech-consent-text"></span></label></div><label id="speech-voice-label">Voice <select id="speech-voice"></select></label><button id="voice-sample" type="button">Play sample</button><span id="voice-state" role="status">Stopped</span>';
 dictationPanel.append(voiceControls);
@@ -7729,7 +7732,7 @@ function resumeHandsfree(epoch) {
   if (dictPending || dictRecorder || voiceCuePending) return;
   const blocked = voiceCaptureBlock();
   if (blocked) { voiceNeedsReady=true; voiceState(blocked); return; }
-  const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0; void startDictation(); };
+  const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0; vadSound = false; void startDictation(); };
   const hint = voiceProceedHint();
   if (voiceNeedsReady || hint && hint !== voiceProceedTried) {
     voiceNeedsReady=false; voiceCuePending=true;
