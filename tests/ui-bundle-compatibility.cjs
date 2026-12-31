@@ -8,7 +8,7 @@ async function scenario(browser,base,width){
  await page.route('**/api/**',async route=>{
   const req=route.request(),p=new URL(req.url()).pathname,headers={'X-Harken-UI-Bundle':current};
   if(req.method()!=='GET'){writes.push({path:p,bundle:req.headers()['x-harken-ui-bundle']});return route.fulfill({status:current===revision?200:409,headers,json:current===revision?{}:{error:'Harken UI/backend bundle changed. Reload the page.'}});}
-  const data=p==='/api/health'?{server_version:'0.4.0',protocol_version:1,ui_bundle_revision:mode==='health-mismatch'?replacement:current}:p==='/api/threads'?{threads:[{id,title:'Fixture',project:'/fixture',cli:'claude',status:'idle'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};
+  const data=p==='/api/health'?{server_version:'0.5.0',protocol_version:1,ui_bundle_revision:mode==='health-mismatch'?replacement:current}:p==='/api/threads'?{threads:[{id,title:'Fixture',project:'/fixture',cli:'claude',status:'idle'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};
   return route.fulfill({headers,json:data});
  });
  try{

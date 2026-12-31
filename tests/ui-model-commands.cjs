@@ -10,14 +10,14 @@ async function scenario(browser,base,native=false,cli='claude'){
  const target=native?extended:'fixture-next';
  page.on('pageerror',e=>errors.push(e.message));
  async function read(endpoint){const u=new URL(endpoint,base),p=u.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,title:'Model fixture',project:'/fixture',server:'fixture',cli,status,codex_send:true,capabilities:{structured_messages:true,send_while_busy:true,change_model:true,commands:['/clear']}},{id:other,title:'Other',project:'/other',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/models'){if(hold){hold=false;await new Promise(r=>release=r);}return{options:catalog?[{model:'fixture-next',label:'Fixture next'},{model:extended,label:'Extended'}]:[]};}
   return{messages:[]};
  }
  function model(payload){writes.push(payload);assert.equal(payload.thread,id);assert.equal(payload.model,target);submission={thread:id,request_id:payload.request_id,state:'accepted'};return{submission};}
- if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='native_stt_status'||c==='native_voices')throw Error('Outside fixture');if(c==='app_info')return{version:'0.4.0',protocol_version:1};if(c==='connect')return{};if(c==='get_json')return read(a.path);if(c==='model_select')return model({thread:a.thread,request_id:a.requestId,model:a.model});throw Error('Unexpected native write '+c);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='native_stt_status'||c==='native_voices')throw Error('Outside fixture');if(c==='app_info')return{version:'0.5.0',protocol_version:1};if(c==='connect')return{};if(c==='get_json')return read(a.path);if(c==='model_select')return model({thread:a.thread,request_id:a.requestId,model:a.model});throw Error('Unexpected native write '+c);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
  await page.route('**/api/**',async route=>{const req=route.request(),p=new URL(req.url()).pathname;if(req.method()==='GET')return route.fulfill({json:await read(req.url())});assert.equal(p,'/api/model','Never forward a model command as prompt');return route.fulfill({json:model(req.postDataJSON())});});
  try{await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));
  const input=page.locator('#prompt');

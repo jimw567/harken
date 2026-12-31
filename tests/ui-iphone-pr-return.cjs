@@ -27,7 +27,7 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
  }
  function read(endpoint){
   const parsed=new URL(endpoint,base),p=parsed.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,attachments_enabled:true,threads:[
    {id:first,title:'PR return fixture',project:'/fixture',cli:'claude',status:'idle'},
    {id:second,title:'Other fixture',project:'/other',cli:'claude',status:'idle'}]};
@@ -55,7 +55,7 @@ async function scenario(browser,base,{label,width,userAgent,native=false,returns
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
    if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');
-   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.5.0',protocol_version:1};
    if(command==='connect')return{};
    if(command==='get_json')return read(args.path);
    if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});

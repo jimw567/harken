@@ -29,7 +29,7 @@ const fixtures = [
     const errors=[], requests=[];
     page.on('pageerror', e=>errors.push(e.message));
     await page.route('**/api/**', async route => {
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.5.0',protocol_version:1}});
       const request = route.request(); requests.push({url:request.url(),method:request.method(),auth:request.headers().authorization});
       assert.equal(request.method(),'GET'); assert.equal(request.headers().authorization,'Bearer fixture-token');
       const url = new URL(request.url());
@@ -219,8 +219,8 @@ const fixtures = [
       window.__TAURI__={core:{invoke:async(command,args)=>{
         if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
         window.desktopCalls.push({command,args});
-        if(command==='app_info') return {version:'0.4.0',protocol_version:1};
-        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};
+        if(command==='app_info') return {version:'0.5.0',protocol_version:1};
+        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.5.0',protocol_version:1};
         if(command==='get_json') return args.path==='/api/threads' ? {order_revision:'1'.repeat(32),threads:fixtures} : args.path.startsWith('/api/submission?') ? {submission:null} : {notice:'Synthetic desktop fixture',messages:[{role:'assistant',text:'Desktop connection verified.'}]};
         if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
       }}};

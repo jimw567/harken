@@ -17,14 +17,14 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{window.micOpens++;throw Error('No microphone expected');}});
  });
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,title:'Work fixture',project:'/fixture',cli:'claude',status},{id:other,title:'Other',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false}]};
   return{messages};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
   if(command==='native_voices')return{voices:[{name:'Fixture system voice',lang:'en-US'}]};
   if(command==='native_stt_status')throw Error('Not configured');
   if(command==='get_json'){if(fail)throw Error('Fixture disconnected');return read(args.path);}

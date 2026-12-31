@@ -89,6 +89,41 @@ class SessionTitleTests(unittest.TestCase):
         stat = self.source.stat()
         self.assertIsNone(server.saved_session_title(str(self.source), self.session, (stat.st_dev, stat.st_ino, 0, stat.st_mtime_ns, stat.st_ctime_ns)))
 
+    def test_discovery_compares_live_sources_only_for_the_same_binding(self):
+        self.write(self.row('ai-title', 'Saved'))
+        agent = dict(agent='claude', agent_session={'kind':'id', 'value':self.session},
+                     pane_id='p1', terminal_id='t1', terminal_title_stripped='Native')
+        codex = dict(agent='codex', pane_id='p2', terminal_id='t2', title='Not verified')
+        current = dict(terminal_title_stripped='Other')
+        titles = server.thread_names.AutoTitles()
+        def observe():
+            rows = server.discover()
+            titles.observe(rows, complete=rows.complete)
+            return [row['title'] for row in rows]
+        with patch.object(server.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='name status\nfixture running\n')), \
+             patch.object(server, 'run', return_value={'agents':[agent, codex]}), \
+             patch.object(server.codex_adapter, 'binding', return_value=('codex:fixture', current)):
+            self.assertEqual(observe(), ['Native','Other'])
+            agent['title'] = '\x1b[32mTemporary\x1b[0m'
+            current['title'] = 'Short term'
+            self.assertEqual(observe(), ['Temporary','Short term'])
+            titles.observe([], complete=False)
+            agent.update(agent_status='working', cwd='/changed', title='Temporary')
+            self.assertEqual(observe(), ['Temporary','Short term'])
+            agent['terminal_title_stripped'] = 'Later'
+            current['terminal_title_stripped'] = 'Newer'
+            self.assertEqual(observe(), ['Later','Newer'])
+            for invalid in ('', None, 'x'*4097, 'bad\nlabel', {'malformed':True}):
+                agent['title'] = invalid
+                self.assertEqual(observe()[0], 'Later')
+            agent['title'] = 'Temporary'
+            self.assertEqual(observe()[0], 'Temporary')
+            titles.observe([], complete=True)
+            self.assertEqual(observe()[0], 'Temporary')
+            agent.pop('terminal_title_stripped')
+            agent.pop('title')
+            self.assertEqual(observe()[0], 'Saved')
+
     def test_discovery_recovers_title_without_changing_identity_or_other_provider(self):
         self.write(self.row('ai-title', 'Recovered conversation'))
         agent = dict(agent='claude', agent_session={'kind': 'id', 'value': self.session},

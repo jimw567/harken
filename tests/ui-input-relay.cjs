@@ -20,7 +20,7 @@ async function scenario(browser, base, width, native) {
   async function read(endpoint) {
     const url = new URL(endpoint,base);
     switch (url.pathname) {
-      case '/api/health': return {server_version:'0.4.0',protocol_version:1};
+      case '/api/health': return {server_version:'0.5.0',protocol_version:1};
       case '/api/threads': return {threads:[first,other].map(id=>({id, title:id===first?'First':'Other', project:'/work', server:'example', pane:id===first?'p1':'p2', cli:'claude', status:'idle', pending_input:id===first?pending?.request_id:undefined}))};
       case '/api/input': {
         assert.equal(url.searchParams.get('thread'),first);
@@ -44,7 +44,7 @@ async function scenario(browser, base, width, native) {
   await page.addInitScript(()=>{const original=setInterval;window.setInterval=(fn,...args)=>fn.name==='refresh'?0:original(fn,...args);});
   if (native) {
     await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-      if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+      if(command==='app_info')return{version:'0.5.0',protocol_version:1};
       if(command==='connect'||command==='disconnect')return{};
       if(command==='get_json')return read(args.path);
       if(command==='answer_input')return write(args.payload);

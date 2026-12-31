@@ -11,7 +11,7 @@ async function scenario(browser,base,native,mobile){
  const result={thread:b,message_id:'old-answer',role:'assistant',timestamp:'2000-01-01T00:00:00Z',excerpt:'An older response about keyboard focus, safely outside retained history.',match_token:'signed-fixture'};
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;requests.push(p);
-  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{order_revision:orderRevision,threads:fixtures};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
@@ -30,7 +30,7 @@ async function scenario(browser,base,native,mobile){
   }
   throw Error('Unexpected route '+p);
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',async route=>{
   if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}
   try{return await route.fulfill({json:await read(route.request().url())});}

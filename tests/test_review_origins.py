@@ -533,7 +533,8 @@ class ReviewOriginTests(unittest.TestCase):
                 pass
             def server_close(self):
                 pass
-        no_workers = type('NoWorkers', (), {'close': lambda self: None})()
+        no_workers = type('NoWorkers', (), {'close': lambda self: None,
+                                             'has_cached_work': lambda self, key: False})()
         with patch.object(server, 'PrivateHTTPServer', FakeServer), \
              patch.object(server, 'BackgroundShellIndex', return_value=no_workers), \
              patch.object(server, 'LoopStatusIndex', return_value=no_workers), \

@@ -3,28 +3,27 @@
 This guide describes the existing workflows, not authorization to tag, upload,
 publish, install, or restart anything. Those remain separate maintainer actions.
 
-## Current Candidate: 0.4.0 Beta
+## Current Candidate: 0.5.0 Beta
 
-**Draft preparation only.** No 0.4.0 release exists yet, no release assets or
-download URLs are available, and readiness has not been established. See the
-[draft release notes](releases/0.4.0.md) for the user-facing 0.2.3 migration.
-The published 0.2.3 packages are unchanged.
+**Draft preparation only.** 0.5.0 is not published and readiness has not been
+established. See the [draft release notes](releases/0.5.0.md). The latest
+published release is [0.4.0 Beta](https://github.com/jimw567/harken/releases/tag/v0.4.0).
 
 Consolidate the proposed changes on one development branch. Test a fixed source
 snapshot, including new files intended for distribution. Check the committed tree
 against that snapshot before review. Do not use unmerged changes, screenshots or
 results from a different checkout as evidence for the final release. Validate
 and tag only the exact reviewed revision on main.
-No version bump is needed: the current packaged version is already `0.4.0`.
+The packaged version is already `0.5.0`; no further version bump is needed.
 
 | Gate | Current documentation status |
 | --- | --- |
 | Final main revision and scoped release diff | Must be confirmed after preparation changes land |
-| Full Python, JavaScript and all synthetic browser suites on that revision | Required release-checks CI; prior local main-based subset below is not final validation |
-| Clean installed-wheel and source snapshot checks | Local wheel/import/HTTP checks passed; final source snapshot and native artifacts pending |
+| Full Python, JavaScript and all synthetic browser suites on that revision | Required release-checks CI; local results are not final validation |
+| Clean installed-wheel and source snapshot checks | Pending on the final revision |
 | Native Rust checks and Windows installer build | Required CI; a local cross-compile does not verify installation or native behavior |
 | Native Apple Silicon and Intel macOS app ZIPs | Both matrix jobs required; native CI and device smoke checks pending |
-| Release screenshots and UI tour | Recheck synthetic captures against the reviewed UI; not device validation |
+| Release screenshots and UI tour | PR captures predate the 0.5.0 layout and must be regenerated; not device validation |
 | Draft assets, checksums, notes and human publication review | Pending; no draft or published release is claimed |
 
 Do not turn a previous branch's tests, a source inspection, a screenshot, or an
@@ -32,7 +31,9 @@ Actions artifact into a claim that the final release candidate passed. Record
 actual commands, revision, environment, results and known untested paths when
 validation is performed. A mock/synthetic pass must remain labeled as such.
 
-## Prior Local Preparation Evidence: December 23, 2026
+## 0.4.0 Preparation Evidence (Historical): December 23, 2026
+
+This section and the next are records for 0.4.0. They do not validate 0.5.0.
 
 These checks used main revision `7f7f2c621dffa3db3ce1aa20be3bed203c00e913`
 plus the prior local release documentation/capture changes, not the unmerged
@@ -63,7 +64,7 @@ validate them, a later main revision or a published package.
   Final ship evidence must be reconciled with the exact reviewed main/tag
   revision before declaring readiness.
 
-## Mac Packaging Preparation Checks: December 23, 2026
+## 0.4.0 Mac Packaging Checks (Historical): December 23, 2026
 
 The local release branch adds the two Mac CI jobs, five-asset staging helper,
 release-checks gate, and shared cross-platform `base64` dependency. The latter
@@ -104,13 +105,13 @@ Keep the exact release identity synchronized across:
 constants. UI, server and native clients require the same major.minor line and
 protocol 1; valid patch differences may be compatible at runtime. Packaging one
 release requires exact version equality, not merely runtime compatibility.
-0.2.x clients are incompatible with 0.4.x even though both report protocol 1.
+0.4.x clients are incompatible with 0.5.x even though both report protocol 1.
 Missing/malformed versions or unknown/mismatched protocols are not compatible.
 See [version compatibility](version-compatibility.md).
 
 The beta release workflow only accepts numeric tags matching `v0.N.N` and the
-Python project version exactly. For this candidate that means `v0.4.0`, not
-`v0.4.0-beta` or a changed package version. The human release title supplies
+Python project version exactly. For this candidate that means `v0.5.0`, not
+`v0.5.0-beta` or a changed package version. The human release title supplies
 "Beta" and the workflow marks the draft as a prerelease. Tag validation does
 not independently prove main ancestry or equality across every version source;
 maintainers must verify those before tagging.
@@ -132,8 +133,8 @@ node --check ui/app.js
 Use a suitable Python environment; the full test suite uses `tomllib` and needs
 Python 3.11+, while the installed server declares Python 3.10+. Browser suites
 under `tests/ui-*.cjs` require Playwright `1.58.2` and Chromium. Run **every**
-matching suite for the final candidate and run the mobile voice and recording
-limit suites in WebKit as well. Follow the [coverage matrix and candidate checklist](release-validation.md)
+matching suite for the final candidate and run the suites that
+support `HARKEN_BROWSER` in WebKit as well. Follow the [coverage matrix and candidate checklist](release-validation.md)
 for the engine commands, local speech check and physical phone test. Screenshot
 generation is a separate documentation step, not a substitute for tests.
 
@@ -178,8 +179,9 @@ The runner is pinned because that Playwright version does not support Ubuntu
 `RUNNER_TEMP` is under `HOME`, where Harken rejects state directories. It syntax-checks
 `ui/app.js` and every `tests/ui-*.cjs` file. The mobile voice flow and recording
 limit tests each run explicitly in Chromium and WebKit at 320, 390 and 430 CSS
-pixels. Other UI suites run in Chromium, including the default recording limit
-cases. A missing browser, missing width result or failed assertion fails the job.
+pixels. The action and layout suites that support `HARKEN_BROWSER` also run in
+WebKit. All other UI suites run in Chromium, including the default recording
+limit cases. A missing browser, missing width result or failed assertion fails the job.
 These tests do not exercise a real model,
 microphone, native audio path, live agent or physical device.
 
@@ -241,15 +243,15 @@ Mac architectures. It then:
    is refused rather than overwritten.
 6. Uploads the staged assets. It does not publish the draft.
 
-For 0.4.0, the expected names are a workflow contract, **not existing files or
+For 0.5.0, the expected names are a workflow contract, **not existing files or
 promised download URLs**:
 
 ```text
-harken_server-0.4.0-py3-none-any.whl
-Harken_0.4.0_x64-setup.exe
-Harken_0.4.0_aarch64.app.zip
-Harken_0.4.0_x86_64.app.zip
-harken-0.4.0-source.tar.gz
+harken_server-0.5.0-py3-none-any.whl
+Harken_0.5.0_x64-setup.exe
+Harken_0.5.0_aarch64.app.zip
+Harken_0.5.0_x86_64.app.zip
+harken-0.5.0-source.tar.gz
 SHA256SUMS.txt
 ```
 
@@ -330,7 +332,7 @@ separately authorize tagging and draft creation. Before any publication:
   imply they establish physical-device behavior or show unmerged features.
 - Remove/update draft-only readiness language only when supported by real
   results. Add download links only after the actual release/assets exist and are
-  accessible. Never repoint 0.2.3 links to masquerade as 0.4.0 downloads.
+  accessible. Never point older links at a new release.
 
 Publishing is a separate explicit action after review. Draft prerelease creation,
 artifact upload, a green Sent to CLI marker, and writing these docs are not

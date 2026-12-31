@@ -14,7 +14,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  }
  async function read(endpoint){
   const url=new URL(endpoint,base),p=url.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:rows,project_prs_enabled:true,project_pr_updates:Object.fromEntries(['/fixture/project'].map(project=>[project,{repository:repo,generation,version,unseen:version>seen}]))};
   if(p==='/api/project-prs'){
    const thread=url.searchParams.get('thread');reads.push(thread);const data=snapshot(thread);
@@ -26,7 +26,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   writes.push(payload);assert.notEqual(payload.thread,other);assert.equal(payload.version,version);assert.equal(payload.generation,generation);seen=Math.max(seen,payload.version);
   return{repository:repo,change_tracking:{generation,version},seen_version:seen,update_unseen:false};
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='project_prs_seen')return acknowledge(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='project_prs_seen')return acknowledge(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.route('**/api/**',async route=>{const req=route.request();if(req.method()==='GET')return route.fulfill({json:await read(req.url())});assert.equal(new URL(req.url()).pathname,'/api/project-prs/seen');return route.fulfill({json:acknowledge(req.postDataJSON())});});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length===3&&!busy);

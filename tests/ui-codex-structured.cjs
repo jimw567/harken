@@ -8,7 +8,7 @@ async function scenario(browser,base,native,mobile){
  let messages=[{id:'codex-old',role:'assistant',text:'Historical Codex answer'}],status='idle',submission=null,contextClear=null,turn={id:'old',complete:true,user_ids:[]},catalogEnabled=false;
  const capabilities={send:true,structured_messages:true,handsfree:true,dictation:true,attachments:true,project_pr_actions:true,interrupt:true,send_while_busy:true,commands:['/rename']};
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,number:1,title:'Verified Codex',project:'/fixture',cli:'codex',status,codex_send:true,read_only:false,capabilities}]};
   if(p==='/api/submission')return{submission,context_clear:contextClear};if(p==='/api/models')return{options:catalogEnabled?[{model:'fixture-next',label:'Fixture next'}]:[]};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false,model:'fixture'}]};
@@ -21,7 +21,7 @@ async function scenario(browser,base,native,mobile){
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],addEventListener(){},resume(){},cancel(){},speak(utterance){window.spoken.push(utterance.text);window.utterance=utterance;utterance.onstart?.();}}});
  });
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
   if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');
   if(command==='get_json')return read(args.path);
   if(command==='model_select')return send({thread:args.thread,request_id:args.requestId,model:args.model});

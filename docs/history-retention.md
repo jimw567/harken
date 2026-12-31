@@ -26,6 +26,18 @@ Harken keeps the newest 20, including 15 older ones. If all 35 exchanges had
 activity in the last day, it keeps all 35. There is no fixed 200-message cap that
 would cut off one of the protected prompts or split a multi-part response.
 
+## Opening a Thread
+
+The initial view shows the latest 20 messages, extending back to the prompt
+if the window would split an exchange. Scroll toward the top to load earlier
+retained messages in similar batches without losing your place. This changes
+how much is drawn, not how much history is retained.
+
+When you return to a previously visited thread, Harken can show retained text
+while it checks the current session. Switching starts a new refresh without
+waiting for the previous thread. Cached text alone cannot enable sending,
+readback, review actions or read acknowledgments.
+
 ## Client and Server Boundaries
 
 Retention runs before rendering and periodically trims inactive in-memory thread
@@ -123,8 +135,8 @@ byte/time/coverage limits and no persistent index.
 - CLI transcripts and saved memory files.
 - Unsent drafts or the last-10-prompt Up/Down history.
 - Durable request IDs and pending/unknown delivery records.
-- Legacy SQLite queue/attachment items, preserved intact, paused and inert in
-  development 0.4.0; no automatic resend, migration, or deletion occurs.
+- Legacy SQLite queue/attachment items, preserved intact, paused and inert
+  since 0.4.0; no automatic resend, migration, or deletion occurs.
 - Uploaded screenshot files and their references. Harken no longer schedules
   prompts; native CLI buffered input is outside this display/cache policy.
 - Configured thread order, connection preferences, or authentication state.

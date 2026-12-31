@@ -127,6 +127,11 @@ def _present(snapshot, top, baseline, actions):
         item.update(handled_version=handled,
                     updated_fields=[field for field in FIELDS
                                     if versions is not None and versions.get(field, 0) > handled])
+        # A display-only draft has no action with which to clear a watermark.
+        # In particular, do not apply the unversioned legacy fallback to it.
+        if item.get('state') == 'DRAFT':
+            item['updated_fields'] = []
+            continue
         attention = item.get('attention_fields')
         if attention is None:  # Unknown/legacy policy preserves existing alerts.
             current = max(versions.values(), default=0) if versions is not None else top
@@ -210,7 +215,7 @@ class Store:
         if (tracking is None or tracking[1:] != (generation, version)
                 or result.get('snapshot_id') != snapshot_id or result.get('status') != 'ok'
                 or result.get('stale') is not False or result.get('truncated') is not False
-                or not any(item['number'] == number for item in result['items'])):
+                or not any(item['number'] == number and item.get('state') != 'DRAFT' for item in result['items'])):
             raise ValueError('PR snapshot changed or is not fresh and complete')
         repository = tracking[0]
         with self._transaction(write=True) as db:

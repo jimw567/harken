@@ -4,7 +4,7 @@
 
 Status: Original proposed plan, 2026-12-14. Planning only; no implementation or live-session testing authorized by this document.
 
-Development 0.4.0 update: the original gates below describe the initial plan,
+Update since 0.4.0: the original gates below describe the initial plan,
 not current setup instructions. Every server now starts with coordinated sending
 available and requires an explicit private durable `--state-dir` outside HOME;
 there is no read-only server mode. Coordinated sending forwards ordinary
@@ -15,8 +15,7 @@ unconfirmed accepted input; exact argument-free `/compact` submits directly
 without an additional Harken confirmation. Strict atomic identity/draft safety
 remains unimplemented. See [current requirements](requirements.md),
 [submission limits](guarded-submission.md), and [migration](queue.md). Current
-0.4.x components are incompatible with older release lines, including the
-unchanged published 0.2.3 packages.
+0.5.x components are incompatible with older release lines.
 
 ## Goal
 

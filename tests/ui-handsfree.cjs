@@ -19,7 +19,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else{window.spoken.push(u.text);window.utterance=u;}}}});
  });
  await page.route('**/api/**',async route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.5.0',protocol_version:1}});const req=route.request(),url=new URL(req.url()); let data;
   if(req.method()==='POST'){
    if(url.pathname==='/api/dictation') data={provider:'local',model:'fixture',text:'VAD synthetic draft'};
    else {assert.equal(url.pathname,'/api/send');const body=req.postDataJSON();sends.push(body);data={submission:{state:'accepted',thread:body.thread,request_id:body.request_id}};}

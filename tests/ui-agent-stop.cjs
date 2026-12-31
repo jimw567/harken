@@ -8,7 +8,7 @@ async function scenario(browser,base,native,mobile){
  const errors=[],calls=[];let status='working',disconnected=false,fail=false,delay=false,release=null;
  page.on('pageerror',error=>errors.push(error.message));
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads'&&disconnected)throw Error('Synthetic disconnect');
   if(p==='/api/threads')return{threads:[{id,title:'Stop agent fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
   assert.notEqual(p,'/api/queue');
@@ -25,7 +25,7 @@ async function scenario(browser,base,native,mobile){
   return{interrupt:{thread:id,request_id:payload.request_id,state:'requested',detail:'Interrupt requested (one Escape). Work already done is not undone; CLI-managed pending input is not canceled.'}};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};
   if(command==='connect')return{};
   if(command==='get_json')return read(args.path);
   assert.equal(command,'interrupt_agent');assert.deepEqual(Object.keys(args).sort(),['requestId','thread']);

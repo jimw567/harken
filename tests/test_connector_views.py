@@ -54,6 +54,18 @@ class ConnectorViewTests(unittest.TestCase):
         self.journal = Journal(self.root)
         self.store = views.Store(self.journal)
 
+    def test_drafts_neither_alert_nor_acknowledge(self):
+        for metadata in [{}, {'field_versions': {'ci': 3}, 'attention_fields': ['ci']}]:
+            value = snapshot()
+            value['items'] = [dict(number=42, state='DRAFT', **metadata)]
+            shown = self.store.decorate(value)
+            self.assertFalse(shown['update_unseen'])
+            self.assertEqual(shown['items'][0]['updated_fields'], [])
+            with self.assertRaises(ValueError):
+                self.acknowledge(value)
+            value['items'].append(snapshot()['items'][0] | {'number': 43})
+            self.assertTrue(self.store.decorate(value)['update_unseen'])
+
     def other_store(self):
         return views.Store(Journal(self.root))
 

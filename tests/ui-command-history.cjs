@@ -8,7 +8,7 @@ async function scenario(browser,base,native,mobile){
  let submission=null,contextClear=null,messages=[{id:'before',role:'assistant',text:'Previous response'}],outcome='observed';
  const envelope=(command,args='')=>'<command-name>'+command+'</command-name><command-message>'+command.slice(1)+'</command-message><command-args>'+args+'</command-args>';
  function read(url){const parsed=new URL(url,base),p=parsed.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{allowed_skills:['/plugin:review'],threads:[{id,title:'Command history',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other thread',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/dictation/providers')return{providers:[]};if(p==='/api/models')return{options:[]};
   const selected=parsed.searchParams.get('thread')===id;
@@ -23,7 +23,7 @@ async function scenario(browser,base,native,mobile){
  }
  page.on('pageerror',e=>errors.push(e.message));
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
   if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');
   if(command==='get_json')return read(args.path);assert.equal(command,'send_prompt');return send({thread:args.thread,request_id:args.requestId,text:args.text});
  });await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}

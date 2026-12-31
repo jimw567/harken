@@ -18,20 +18,21 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
     const context = await browser.newContext(), errors = [], calls = [], other = [];
-    let failStart = false, discardDelay = 0;
+    let failStart = false, discardDelay = 0, recommendation = null;
+    const sent = [], rid = '00000000-0000-8000-8000-000000000001';
     const count = name => calls.filter(c => c === name).length;
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.5.0',protocol_version:1};
       if (endpoint === '/api/threads') return {send_enabled:true,threads:[{id:thread,title:'HF fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
       if (endpoint === '/api/dictation/providers') return {providers:[]};
-      if (endpoint === '/api/messages') return {messages:[]};
+      if (endpoint === '/api/messages') return recommendation || {messages:[]};
       throw Error('Unexpected fixture path ' + endpoint);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices:[]};
@@ -41,6 +42,11 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
       if (command === 'native_stt_keep_warm') { calls.push(command + (args.on ? ':on' : ':off')); return null; }
       if (command === 'native_stt_start') { calls.push(command); if (failStart) throw Error('Microphone did not start.'); return null; }
       if (command === 'native_stt_discard') { calls.push(command); if (discardDelay) await new Promise(resolve => setTimeout(resolve, discardDelay)); return null; }
+      if (recommendation && command === 'native_stt_stop') return {seconds:1,wall_seconds:1,peak:0.1,input_rate:48000,device:'Fixture mic'};
+      if (recommendation && command === 'native_stt_transcribe') return {provider:'native',model:'fixture',text:'Proceed'};
+      if (recommendation && command === 'send_prompt') {
+        sent.push(args); return {submission:{thread,request_id:args.requestId,state:'accepted'}};
+      }
       if (command === 'native_stt_stop') { calls.push(command); return {seconds:0.1,wall_seconds:0.1,peak:0,input_rate:48000,device:'Fixture mic'}; }
       other.push(command); throw Error('Unexpected native command ' + command);
     });
@@ -104,6 +110,16 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     assert.equal(count('native_stt_start'),beforeDiscard+1);
     await page.locator('#handsfree').click();
     await page.waitForFunction(() => !dictRecorder && !dictStopping);
+    discardDelay = 0;
+    recommendation = {messages:[{id:'q',role:'user',text:'Question'}, {id:'a',role:'assistant',text:'Next: Check the sample.'}],proceed_id:rid};
+    await page.getByRole('button',{name:'Proceed',exact:true}).waitFor();
+    await page.locator('#prompt').fill('Unsent'); await page.locator('#handsfree').click();
+    await page.waitForFunction(() => dictRecorder?.state === 'recording');
+    await page.evaluate(() => { vadVoice=150; dictStop(); });
+    await page.waitForFunction(() => window.cues.includes('Over and out'), null, {timeout:5000});
+    assert.deepEqual(sent,[{thread,requestId:rid,text:'Proceed with the suggested next step in your preceding response.'}]);
+    assert.equal(await page.locator('#prompt').inputValue(),'Unsent');
+    await page.locator('#handsfree').click();
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native hands-free stops on a failed microphone start and keeps its restart after an interrupted recording');
   } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}

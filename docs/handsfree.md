@@ -55,6 +55,28 @@ blocked, unverified, or an earlier voice turn is still waiting. Typed/manual
 Send retains its existing busy-send behavior; no Harken scheduler or voice queue
 is added. Slash commands,
 whitelisted skills, screenshots, and markup-leading drafts cannot be voice-sent.
+
+See [Enable Follow-up Actions](follow-up-actions.md) for a test prompt and
+copyable Claude Code and Codex instructions. Harken bolds the final label.
+Readback includes the label and plain-text instruction, not the button.
+**Your turn:** means you need to act on your device. **Authorization required:**
+means the agent needs explicit permission. Saying `Proceed` for either sends
+nothing. [Restart Harken Server](follow-up-actions.md#restart-harken-server)
+and [Raise PR](follow-up-actions.md#raise-pr) require separate confirmation.
+Neither has a spoken shortcut.
+
+Only **Next:** can offer **Proceed**, for example `Next: Run the local tests.`
+On iPhone, the button sits directly below the suggestion. On desktop, you can
+also hover over **Proceed** to read it.
+
+Tap **Proceed** or say `Proceed` or `Proceed.` alone in hands-free mode. This
+sends only `Proceed with the suggested next step in your preceding response.`
+It leaves the draft and screenshots untouched. `Next`, `Please proceed` and
+`How should we proceed?` remain dictation. Ordinary dictation never submits.
+The action requires a verified current final answer, an idle or done session
+and no outstanding submission. It does not replace dedicated PR controls or
+any required authorization. No prompt is sent merely because a suggestion appears.
+
 Exactly `discard` clears the draft and says **"Discarded"** before listening
 resumes. Exactly `stop listening` turns hands-free off, releases the microphone
 and screen wake lock, and says **"Stopped listening"** without restarting capture.
@@ -207,8 +229,8 @@ for up to that window. Duplicate UUIDs never replay, even after restart. Harken
 cannot inspect, cancel, reorder, or confirm the native CLI queue. Already forwarded
 prompts cannot be recalled; the separate Stop agent action requests one Escape
 with identity checks/cooldown and no native queue cancellation promise. Avoid
-concurrent terminal typing or other controllers. Matching 0.4.x UI/server/native
-components are required; the published 0.2.3 packages remain unchanged. No real microphone, provider or paid call is used by
+concurrent terminal typing or other controllers. Matching 0.5.x UI/server/native
+components are required. No real microphone, provider or paid call is used by
 the synthetic browser tests.
 
 ## Gateway read-back voice

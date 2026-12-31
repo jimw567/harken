@@ -197,6 +197,34 @@ class ActivityHTTPTests(unittest.TestCase):
                 with patch.object(server.time,'time',return_value=stamp+7200),patch.object(server.thread_activity.Store,'_now',return_value=stamp+7200):
                     current=request()[1]['threads'][0];self.assertFalse(current['unread_response_recent']);self.assertTrue(current['unread_response'])
 
+    def test_completion_from_the_terminal_restarts_quiet_after_an_old_visit(self):
+        row = fixture.agent(status='done'); rows = [row]
+        from datetime import datetime, timezone
+        stamp = datetime(2026, 12, 21, 12, tzinfo=timezone.utc).timestamp()
+        data = {'messages':[{'id':'old','role':'assistant','text':'Old answer','timestamp':'2026-12-21T06:00:00Z'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'fixture.jsonl'; path.write_text('old')
+            with patch.object(server, 'transcript', return_value=path), patch.object(server, 'recent', side_effect=lambda *a, **k:dict(data)), \
+                 fixture.running_server(directory, rows, discover_all=True) as request:
+                def at(seconds, call):
+                    with patch.object(server.time, 'time', return_value=stamp+seconds), \
+                         patch.object(server.thread_activity.Store, '_now', return_value=stamp+seconds):
+                        return call()
+                def listing(seconds):
+                    current = at(seconds, request)[1]['threads'][0]
+                    return current['status'], current['quiet'], current['recently_completed'], current['unread_response']
+                listing(-18000)
+                visit = {'thread':row['id'], 'response_token':None, 'visited':True}
+                self.assertEqual(at(-18000, lambda: request('/api/thread-activity', method='POST', payload=visit))[0], 200)
+                rows[0] = dict(row, status='working')
+                self.assertEqual(listing(-60)[:3], ('working', True, False))
+                data['messages'] += [{'id':'ask','role':'user','text':'Terminal request','timestamp':'2026-12-21T11:59:00Z'},
+                                     {'id':'new','role':'assistant','text':'Finished','timestamp':'2026-12-21T12:00:00Z'}]
+                path.write_text('new answer'); rows[0] = dict(row, status='done')
+                self.assertEqual(listing(1), ('done', False, True, True))
+                self.assertEqual(listing(1799), ('done', False, True, True))
+                self.assertEqual(listing(1800), ('done', True, False, True))
+
     def test_fingerprint_ignores_user_tools_and_empty_prose(self):
         first = {'id':'answer','role':'assistant','text':'Saved response'}
         fingerprint = server.response_fingerprint({'messages':[first]})

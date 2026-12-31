@@ -11,7 +11,7 @@ const root=path.resolve(__dirname,'../ui');
  const base='http://127.0.0.1:'+server.address().port;
  async function prepare(page){
   page.on('pageerror',error=>{throw error;});
-  await page.route('**/api/**',route=>{assert.equal(route.request().method(),'GET');const p=new URL(route.request().url()).pathname;return route.fulfill({json:p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:[{id:'a'.repeat(64),number:1,title:'Orientation fixture',project:'/work/example',cli:'claude',status:'idle',server:'fixture'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});});
+  await page.route('**/api/**',route=>{assert.equal(route.request().method(),'GET');const p=new URL(route.request().url()).pathname;return route.fulfill({json:p==='/api/health'?{server_version:'0.5.0',protocol_version:1}:p==='/api/threads'?{threads:[{id:'a'.repeat(64),number:1,title:'Orientation fixture',project:'/work/example',cli:'claude',status:'idle',server:'fixture'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});});
   await page.goto(base+'/#token=fixture');await page.waitForFunction(()=>threads.length===1&&!busy);
  }
  try{

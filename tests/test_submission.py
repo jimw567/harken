@@ -225,6 +225,528 @@ class JournalTests(unittest.TestCase):
     def send(self, request=None):
         return self.journal.send(request or self.request, [self.agent])
 
+    def restart_offer(self, data):
+        return server.follow_up_id(self.agent, data, server.RESTART_TEXT)
+
+    def recommendation(self, text='Next: Inspect the sample.', stop='end_turn', extra=()):
+        rows = [dict(uuid='question', type='user', message=dict(content='What now?')),
+                dict(uuid='answer', parentUuid='question', type='assistant',
+                     message=dict(stop_reason=stop, content=[dict(type='text', text=text)])), *extra]
+        self.source.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        return server.proceed_id(self.agent, server.recent(self.source))
+
+    def test_raise_pr_requires_explicit_scoped_current_turn(self):
+        line = 'Authorization required: Reply "raise PR" to commit, push and raise the prepared PR against the specified fork using the PR skill.'
+        scope = 'PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main'
+        text = scope + '\n\n' + line
+        def offer(body):
+            self.assertIsNone(self.recommendation(body))
+            data = server.recent(self.source)
+            self.journal.offer_proceed(self.agent, data)
+            self.assertFalse({'proceed_id', 'restart_id'} & data.keys())
+            return data.get('raise_pr_id')
+        self.assertIsNone(offer(text))
+        self.agent['project'] = self.current['cwd'] = '/fixture'
+        for invalid in (line, scope, '> ' + text, '```\n\n' + text, text + ' and merge.',
+                        text.replace('topic', '../bad'), text.replace(':main', ':main;cmd'),
+                        text.replace('team/sample:main','dev/sample:topic'), scope+'\n\n'+text,
+                        'Your turn: Wait.\n\n'+text, text.replace('"raise PR"', '"Proceed"')):
+            self.assertIsNone(offer(invalid), invalid)
+        rid = offer(text)
+        self.assertIsNotNone(rid)
+        self.request.update(request_id=rid, text='raise PR')
+        with self.assertRaises(ValueError):
+            self.send(dict(self.request, attachment_ids=['bad']))
+        changed = offer(text.replace(':main', ':release'))
+        self.assertNotEqual(rid, changed)
+        self.assertEqual(self.send()['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+        self.request.update(request_id=changed)
+        self.dispatch_fails = True
+        self.assertEqual(self.send()['state'], 'unknown')
+        self.assertEqual(self.send()['state'], 'unknown')
+        self.assertEqual(self.dispatches, 1)
+        self.assertIsNone(offer(text.replace(':main', ':release')))
+
+    def test_raise_pr_rechecks_binding_and_requested_action(self):
+        self.agent['project'] = self.current['cwd'] = '/fixture'
+        for condition in ('input', 'moved', 'busy', 'swapped', 'new turn'):
+            text = ('PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main\n\n'
+                    + server.RAISE_PR_LINE)
+            self.recommendation(condition + '\n\n' + text)
+            data = server.recent(self.source)
+            self.journal.offer_proceed(self.agent, data)
+            rid = data['raise_pr_id']
+            self.current.update(agent_status='working' if condition == 'busy' else 'idle',
+                                cwd='/other' if condition == 'moved' else self.agent['project'])
+            if condition == 'new turn':
+                with self.source.open('a') as stream:
+                    stream.write(json.dumps(dict(uuid='newer', parentUuid='answer', type='user', message=dict(role='user', content='New input')))+'\n')
+            payload = dict(self.request, request_id=rid, text=server.PROCEED_TEXT if condition == 'swapped' else 'raise PR')
+            result = self.journal.send(payload, [self.agent], input_waiting=lambda _: condition == 'input')
+            self.assertEqual(result['state'], 'rejected', condition)
+        self.assertEqual(self.dispatches, 0)
+
+    def test_restart_offer_is_exact_scoped_and_not_proceed(self):
+        line = 'Authorization required: Reply rhs to restart the Harken backend with its existing settings.'
+        def offer(text):
+            self.assertIsNone(self.recommendation(text))
+            data = server.recent(self.source)
+            self.journal.offer_proceed(self.agent, data)
+            self.assertNotIn('proceed_id', data)
+            return data.get('restart_id')
+        self.assertIsNone(offer(line))
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        for text in ('> '+line, 'Example:\n'+line, line+' Then publish.', 'Your turn: Test.\n\n'+line,
+                     'Status: Done\n\n'+line, line.replace('rhs','restart'), line+'\n\nMore'):
+            self.assertIsNone(offer(text), text)
+        rid = offer('Ready.\n\n'+line)
+        self.assertIsNotNone(rid)
+        self.assertEqual(uuid.UUID(rid).version, 8)
+        with self.assertRaises(ValueError):
+            self.send(dict(self.request, text=server.RESTART_TEXT))
+        self.request.update(request_id=rid, text=server.RESTART_TEXT)
+        with self.assertRaises(ValueError):
+            self.send(dict(self.request, attachment_ids=['unexpected']))
+        with self.assertRaises(ValueError):
+            self.send(dict(self.request, text='Restart something else.'))
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        self.assertIsNone(offer('Ready.\n\n'+line))
+
+    def test_restart_rechecks_readiness_and_never_retries_unknown(self):
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        for condition in ('busy', 'input', 'moved', 'timeout'):
+            self.recommendation(condition + '\n\n' + server.RESTART_LINE)
+            data = server.recent(self.source)
+            self.journal.offer_proceed(self.agent, data)
+            self.request.update(request_id=data['restart_id'], text=server.RESTART_TEXT)
+            self.current.update(agent_status='working' if condition == 'busy' else 'idle',
+                                cwd='/other' if condition == 'moved' else self.agent['project'])
+            self.dispatch_fails = condition == 'timeout'
+            result = self.journal.send(self.request, [self.agent], input_waiting=lambda _: condition == 'input')
+            self.assertEqual(result['state'], 'unknown' if self.dispatch_fails else 'rejected')
+        self.assertEqual(self.send()['state'], 'unknown')
+        self.assertEqual(self.dispatches, 1)
+
+    def test_restart_requires_matching_action_and_current_offer(self):
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        rid = self.recommendation()
+        self.assertEqual(self.send(dict(self.request, request_id=rid, text=server.RESTART_TEXT))['state'], 'rejected')
+        self.recommendation(server.RESTART_LINE)
+        data = server.recent(self.source)
+        self.journal.offer_proceed(self.agent, data)
+        self.assertEqual(self.send(dict(self.request, request_id=data['restart_id'], text=server.PROCEED_TEXT))['state'], 'rejected')
+        self.recommendation('Updated.\n\n'+server.RESTART_LINE)
+        data = server.recent(self.source)
+        self.journal.offer_proceed(self.agent, data)
+        self.recommendation('No longer needed.')
+        self.assertEqual(self.send(dict(self.request, request_id=data['restart_id'], text=server.RESTART_TEXT))['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+    def test_proceed_rejects_user_steps_and_authorization_requests(self):
+        for label in ('Your turn:', 'Authorization required:'):
+            for prefix in (label, f'**{label}**'):
+                notice = f'{prefix} Confirm in the terminal.'
+                for text in (notice, 'Next: Test.\n\n' + notice, notice + '\n\nNext: Test.'):
+                    with self.subTest(text=text):
+                        self.assertIsNone(self.recommendation(text))
+        self.assertEqual(self.dispatches, 0)
+
+    def test_proceed_requires_exact_final_active_answer_and_idle_session(self):
+        for stop in (None, 'tool_use', 'max_tokens'):
+            self.assertIsNone(self.recommendation(stop=stop))
+        for row in [dict(uuid='later', parentUuid='answer', type='user', isMeta=True),
+                    dict(uuid='answer', parentUuid='answer', type='assistant'),
+                    dict(uuid='later', parentUuid='answer', type='system', subtype='stop_hook_summary', preventedContinuation=True)]:
+            self.assertIsNone(self.recommendation(extra=[row]))
+        for text in ['Example: Next: Test', 'Next: ', 'Next: Test\n\nMore', 'Next: A\n\nNext: B',
+                     '```harken-pr-review\n{}\n```\n\nNext: Test', 'Status: Review\n\nNext: Test']:
+            self.assertIsNone(self.recommendation(text), text)
+        rid = self.recommendation()
+        self.assertEqual(uuid.UUID(rid).version, 8)
+        self.request.update(request_id=rid, text='Proceed with the suggested next step in your preceding response.')
+        with self.assertRaises(ValueError):
+            self.send(dict(self.request, text='Other'))
+        newer = self.recommendation('Next: Changed.')
+        self.assertNotEqual(rid, newer)
+        self.assertEqual(self.send()['state'], 'rejected')
+        self.current['agent_status'] = 'working'
+        self.assertEqual(self.send(dict(self.request, request_id=newer))['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+    def test_proceed_linked_away_summary_preserves_only_current_answer(self):
+        rid = self.recommendation()
+        duration = dict(uuid='duration', parentUuid='answer', type='system', subtype='turn_duration')
+        away = dict(uuid='away', parentUuid='duration', type='system', subtype='away_summary',
+                    sessionId=self.source.stem, isMeta=False, content='Background recap')
+        self.assertEqual(self.recommendation(extra=[duration, away]), rid)
+        for change in (dict(parentUuid='answer'), dict(sessionId='other'), dict(isMeta=True),
+                       dict(subtype='other'), dict(content=None), dict(message={'content':'Injected'}),
+                       dict(uuid='duration'), dict(preventedContinuation=True)):
+            with self.subTest(change=change):
+                self.assertIsNone(self.recommendation(extra=[duration, dict(away, **change)]))
+        hidden = dict(uuid='hidden', parentUuid='duration', type='user', isMeta=True)
+        for parent in ('duration', 'hidden'):
+            self.assertIsNone(self.recommendation(extra=[duration, hidden, dict(away, parentUuid=parent)]))
+        self.request.update(request_id=rid, text=server.PROCEED_TEXT)
+        self.assertEqual(self.send()['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+    def background_turn(self, ending, compact=True):
+        human = dict(promptId='turn', turnPromptId='turn', turnOrigin='human')
+        rows = [dict(uuid='question', type='user', origin={'kind':'human'},
+                     message=dict(role='user', content='Check this change.'), **human)]
+        if compact:
+            rows.extend([
+                dict(uuid='boundary', type='system', subtype='compact_boundary', parentUuid=None,
+                     compactMetadata={'trigger':'auto','preservedSegment':{'anchorUuid':'summary'}}),
+                dict(uuid='summary', type='user', parentUuid='boundary', isCompactSummary=True,
+                     summarizedTurnPromptUuids=['question'], message=dict(content='Private recap'), **human)])
+        # The display tail starts *after* the summary. Parallel calls are linked,
+        # but only the second result is on the final answer's parent chain.
+        rows.extend([
+            dict(uuid='padding', type='attachment', parentUuid=rows[-1]['uuid']),
+            dict(uuid='launch', type='assistant', parentUuid='padding',
+                 message=dict(role='assistant', stop_reason='tool_use', content=[dict(
+                     type='tool_use', name='Bash', id='job', input={'run_in_background':True})])),
+            dict(uuid='parallel', type='assistant', parentUuid='launch',
+                 message=dict(role='assistant', stop_reason='tool_use', content=[dict(type='tool_use', name='Read', id='read')])),
+            dict(uuid='result', type='user', parentUuid='launch', promptId='turn', sourceToolAssistantUUID='launch',
+                 toolUseResult=dict(backgroundTaskId='b12345678', backgroundOutputPath='/fixture/job.output', interrupted=False),
+                 message=dict(role='user', content=[dict(type='tool_result', tool_use_id='job', is_error=False)])),
+            dict(uuid='other', type='user', parentUuid='parallel', promptId='turn', sourceToolAssistantUUID='parallel',
+                 message=dict(role='user', content=[dict(type='tool_result', tool_use_id='read')])),
+            dict(uuid='note', type='user', parentUuid='other', promptId='turn', isMeta=True, turnCompanion=True,
+                 ownNote=True, message=dict(role='user', content='Private note')),
+            dict(uuid='waiting', type='assistant', parentUuid='note', message=dict(role='assistant', stop_reason='end_turn',
+                 content=[dict(type='text', text='Tests are running.')])),
+            dict(uuid='stop', type='system', subtype='stop_hook_summary', preventedContinuation=False, parentUuid='waiting'),
+            dict(uuid='duration', type='system', subtype='turn_duration', parentUuid='stop'),
+            dict(uuid='notice', type='user', parentUuid='duration', promptSource='system', rowSource='recorded',
+                 turnOrigin='task_notification', queueSkipAttachments=True, promptId='completion', turnPromptId='completion',
+                 origin=dict(kind='task-notification', producer='session-task', runId='run'),
+                 message=dict(role='user', content='<task-notification>\n<task-id>b12345678</task-id>\n'
+                              '<tool-use-id>job</tool-use-id>\n<output-file>/fixture/job.output</output-file>\n'
+                              '<status>completed</status>\n<summary>Finished.</summary>\n</task-notification>')),
+            dict(uuid='answer', type='assistant', parentUuid='notice', message=dict(role='assistant', stop_reason='end_turn',
+                 content=[dict(type='text', text=ending)])),
+            dict(uuid='end', type='system', subtype='turn_duration', parentUuid='answer')])
+        return rows
+
+    def background_snapshot(self, rows, **kwargs):
+        self.source.write_text(''.join(json.dumps({'sessionId':self.source.stem, **r})+'\n' for r in rows))
+        data = server.recent(self.source, **kwargs)
+        self.journal.offer_proceed(self.agent, data)
+        for private in ('Private', 'job.output', 'task-notification'):
+            self.assertNotIn(private, json.dumps(data))
+        return data
+
+    def test_background_completion_rechecks_before_dispatch(self):
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        rows = self.background_turn(server.RESTART_LINE)
+        rows.insert(1, dict(uuid='large', type='attachment', parentUuid='question', content='x'*(2*1024*1024)))
+        data = self.background_snapshot(rows)
+        self.request.update(request_id=data['restart_id'], text=server.RESTART_TEXT)
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        self.assertNotIn('restart_id', self.background_snapshot(rows))
+
+    def silent_background_turn(self, ending=server.RESTART_LINE, compact=False):
+        """First turn ends without prose; its failed job starts the next one."""
+        rows = {r['uuid']: r for r in self.background_turn(ending, compact)}
+        reminder = '[Your previous response had no visible output. Please continue and produce a user-visible response.]'
+        rows['note'].update(message=dict(role='user', content=reminder))
+        del rows['waiting']
+        rows['stop'].update(parentUuid='note', hasOutput=False, hookErrors=[])
+        rows['notice'].update(parentUuid='recap', message=dict(role='user', content=
+            rows['notice']['message']['content'].replace('completed', 'failed')))
+        rows['answer']['parentUuid'] = 'again'
+        order = [r for r in rows.values()]
+        at = order.index(rows['notice'])
+        order.insert(at, dict(uuid='recap', type='system', subtype='away_summary', isMeta=False,
+                              parentUuid='duration', content='Private idle recap'))
+        order[at + 2:at + 2] = [
+            dict(uuid='context', type='attachment', parentUuid='notice', attachment=dict(type='environment')),
+            dict(uuid='again', type='user', parentUuid='context', promptId='completion', isMeta=True,
+                 turnCompanion=True, ownNote=True, message=dict(role='user', content=reminder))]
+        return order
+
+    def use_cleared_session(self):
+        launch, session = str(uuid.uuid4()), self.agent['session']
+        self.source = self.root / (session + '.jsonl')
+        self.path_patch.stop()
+        self.path_patch = patch.object(server, 'transcript', return_value=self.source)
+        self.path_patch.start()
+        self.launch_file = self.root / (launch + '.jsonl')
+        self.launch_file.write_text('')
+        clear = dict(uuid='clear', type='user', parentUuid='caveat', message=dict(role='user', content=
+                     '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>'))
+        head = [dict(type='mode'), dict(uuid='caveat', type='user', parentUuid=None, isMeta=True,
+                message=dict(role='user', content='<local-command-caveat>Private</local-command-caveat>')), clear,
+                dict(uuid='context-0', type='attachment', parentUuid='clear', session_id=launch)]
+        return launch, head
+
+    def cleared(self, launch, head, rows):
+        rows = [dict(r, session_id=launch) if r.get('uuid') else r for r in rows]
+        if rows[0].get('type') == 'user' and 'parentUuid' not in rows[0]:
+            rows[0]['parentUuid'] = head[-1]['uuid']
+        return head + rows
+
+    def queued_turn(self, text='Private queued question', answer='Next: Inspect the sample.'):
+        def new():
+            return str(uuid.uuid4())
+        turn, source, delivery = new(), new(), new()
+        self.source = self.root / (self.agent['session'] + '.jsonl')
+        self.path_patch.stop()
+        self.path_patch = patch.object(server, 'transcript', return_value=self.source)
+        self.path_patch.start()
+        human = dict(promptId=turn, turnPromptId=turn, turnOrigin='human',
+                     turnPosition=dict(promptIndex=4, turnIndex=6))
+        question = dict(type='user', origin=dict(kind='human'), message=dict(role='user', content='Earlier'), **human)
+        queue = dict(type='queue-operation', operation='enqueue', content=text)
+        remove = dict(queue, operation='remove', reason='absorbed_mid_turn', commandUuid=source, deliveryId=delivery)
+        queued = dict(type='attachment', attachment=dict(type='queued_command', prompt=text, source_uuid=source,
+                      delivery_id=delivery, commandMode='prompt', origin=dict(kind='human'), humanTurn=True))
+        tool = dict(type='assistant', message=dict(role='assistant', stop_reason='tool_use',
+                    content=[dict(type='tool_use', name='Read', id='call', input={})]))
+        result = dict(type='user', promptId=turn, message=dict(role='user',
+                      content=[dict(type='tool_result', tool_use_id='call')]))
+        boundary = dict(type='system', subtype='compact_boundary', compactMetadata=dict(trigger='auto'))
+        summary = dict(type='user', isCompactSummary=True, isVisibleInTranscriptOnly=True,
+                       message=dict(role='user', content='Private recap'), **human)
+        recovery = dict(type='user', promptId=turn, isMeta=True, turnCompanion=True, ownNote=True,
+                        message=dict(role='user', content='[Your previous response had no visible output. '
+                                     'Please continue and produce a user-visible response.]'))
+        final = dict(type='assistant', message=dict(role='assistant', stop_reason='end_turn',
+                     content=[dict(type='text', text=answer)]))
+        rows = [question, queue, remove, queued, tool, result, boundary, summary, recovery, final]
+        parent = None
+        for row in rows:
+            row['sessionId'] = self.source.stem
+            if row['type'] != 'queue-operation':
+                row.update(uuid=new(), parentUuid=None if row is boundary else parent)
+                parent = row['uuid']
+        result['sourceToolAssistantUUID'] = tool['uuid']
+        boundary['compactMetadata']['preservedSegment'] = dict(headUuid=tool['uuid'], tailUuid=result['uuid'],
+                                                               anchorUuid=summary['uuid'])
+        return rows
+
+    def test_proceed_recovers_queued_input_across_compaction(self):
+        rows = self.queued_turn('<pasted_content id="sample">\nPrivate question\n</pasted_content id="sample">')
+        rid = self.compacted_snapshot(rows)
+        self.assertIsNotNone(rid)
+        data = server.recent(self.source)
+        self.assertEqual([m['id'] for m in data['messages']], [rows[-1]['uuid']])
+        self.assertNotIn('Earlier', json.dumps(data))
+        self.journal.offer_proceed(self.agent, data)
+        self.assertEqual(data['proceed_id'], rid)
+        away = dict(type='system', subtype='away_summary', isMeta=False, uuid=str(uuid.uuid4()),
+                    parentUuid=rows[-1]['uuid'], content='Private idle recap')
+        rows.insert(1, dict(type='api-request', params='x' * (2 * 1024 * 1024)))
+        self.assertEqual(self.compacted_snapshot(rows + [away]), rid)
+        self.request.update(request_id=rid, text=server.PROCEED_TEXT)
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        later = server.recent(self.source)
+        self.journal.offer_proceed(self.agent, later)
+        self.assertNotIn('proceed_id', later)
+
+    def test_actions_need_only_the_end_of_the_reply(self):
+        """Nothing earlier in the turn, known or unknown, can hide an action."""
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        scope = 'PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main\n\n'
+        for ending, text in [('Next: Inspect the sample.', server.PROCEED_TEXT), (server.RESTART_LINE, server.RESTART_TEXT),
+                             (scope + server.RAISE_PR_LINE, server.RAISE_PR_TEXT)]:
+            with self.subTest(action=text):
+                self.check_end_of_reply(ending, text)
+
+    def check_end_of_reply(self, ending, text):
+        valid = self.queued_turn(answer=ending)
+        offered = self.compacted_snapshot(valid)
+        self.assertIsNotNone(offered)
+        def peer(r):
+            r[3].pop('attachment')
+            r[3].update(type='user', isMeta=True, origin=dict(kind='peer'), message=dict(role='user', content='Private peer note'))
+        for change in [lambda r: None, peer, lambda r: r.pop(1), lambda r: r.pop(2),
+                       lambda r: r.insert(4, dict(type='file-history-delta', data='x')),
+                       lambda r: r.insert(4, dict(type='future-record', value=[1])),
+                       lambda r: r[2].update(sessionId='other'), lambda r: r[6]['compactMetadata'].update(trigger='manual'),
+                       lambda r: r[7].update(summarizedTurnPromptUuids=['a', 'b']), lambda r: r[7].update(turnOrigin='peer'),
+                       lambda r: r[0].update(promptId='other'), lambda r: r.__delitem__(slice(0, 9)),
+                       lambda r: r.append(dict(type='file-history-snapshot')),
+                       lambda r: r.append(dict(type='future-record')),
+                       lambda r: r.extend([r[1], dict(r[1], operation='remove')])]:
+            changed = json.loads(json.dumps(valid))
+            change(changed)
+            with self.subTest(line=change.__code__.co_firstlineno):
+                self.assertEqual(self.compacted_snapshot(changed), offered)
+        # Newer input, work or an unfinished or altered reply still hides it.
+        end = valid[-1]['uuid']
+        def later(**row):
+            return lambda r: r.append(dict(uuid=str(uuid.uuid4()), parentUuid=end, **row))
+        for change in [lambda r: r.append(r[1]), later(type='user', message=dict(role='user', content='New input')),
+                       later(type='user', isMeta=True, message=dict(role='user', content='Private')),
+                       later(type='assistant', message=dict(role='assistant', stop_reason='tool_use', content=[])),
+                       later(type='attachment', attachment=dict(type='queued_command')),
+                       later(type='system', subtype='stop_hook_summary', preventedContinuation=True),
+                       lambda r: r[-1].update(sessionId='other'), lambda r: r[-1].update(isApiErrorMessage=True),
+                       lambda r: r[-1]['message'].update(stop_reason='tool_use')]:
+            changed = json.loads(json.dumps(valid))
+            change(changed)
+            with self.subTest(line=change.__code__.co_firstlineno):
+                self.assertIsNone(self.compacted_snapshot(changed))
+        with self.source.open('a') as stream:
+            stream.write('{"type":"user"')
+        self.assertIsNone(server.follow_up_id(self.agent, server.recent(self.source), text))
+        self.compacted_snapshot(valid + [valid[1]])
+        self.request.update(request_id=offered, text=text)
+        self.assertEqual(self.send()['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+
+    def test_actions_show_whatever_started_the_turn(self):
+        """A person, peer, job or skill may start it; only the reply matters."""
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        scope = 'PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main\n\n'
+        launch, head = self.use_cleared_session()
+        for field, ending in [('restart_id', server.RESTART_LINE), ('proceed_id', 'Next: Check the example.'),
+                              ('raise_pr_id', scope + server.RAISE_PR_LINE)]:
+            job, compacted = self.background_turn(ending, compact=False), self.background_turn(ending)
+            large = json.loads(json.dumps(compacted))
+            large[3]['content'] = 'x' * (2 * 1024 * 1024)
+            peer = [dict(uuid='peer', type='user', isMeta=True, turnOrigin='peer', origin={'kind':'peer'},
+                         message=dict(role='user', content='Private peer request')), dict(job[-2], parentUuid='peer')]
+            pr = [dict(uuid='pr', type='user', message=dict(role='user', content='/pr review 42')), dict(job[-2], parentUuid='pr')]
+            killed = [dict(r, message=dict(r['message'], content=r['message']['content'].replace('completed', 'killed')))
+                      if r['uuid'] == 'notice' else r for r in job]
+            cases = dict(job=job, killed=killed, compacted=compacted, large=large, peer=peer, pr=pr,
+                         silent=self.silent_background_turn(ending),
+                         cleared=self.cleared(launch, head, self.silent_background_turn(ending, compact=True)))
+            for name, rows in cases.items():
+                with self.subTest(field=field, name=name):
+                    self.assertIn(field, self.background_snapshot(rows))
+            newer = dict(uuid='newer', parentUuid='end', type='user', message=dict(role='user', content='New input'))
+            self.assertFalse({'restart_id', 'proceed_id', 'raise_pr_id'} & self.background_snapshot(job + [newer]).keys())
+
+    def test_peer_started_restart_offer_dispatches_once(self):
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        rows = [dict(uuid='peer', type='user', isMeta=True, turnOrigin='peer', message=dict(role='user', content='Private peer request')),
+                dict(uuid='answer', type='assistant', parentUuid='peer', message=dict(role='assistant', stop_reason='end_turn',
+                     content=[dict(type='text', text='Done.\n\n' + server.RESTART_LINE)]))]
+        rid = self.background_snapshot(rows)['restart_id']
+        self.request.update(request_id=rid, text=server.RESTART_TEXT)
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+        self.assertNotIn('restart_id', self.background_snapshot(rows))
+
+    def test_cleared_session_requires_proven_launch_id(self):
+        launch, head = self.use_cleared_session()
+        valid = self.cleared(launch, head, self.background_turn('Next: Check it.', compact=False))
+        def proven(rows):
+            self.source.write_text(''.join(json.dumps({'sessionId':self.source.stem, **r})+'\n' for r in rows))
+            return server._cleared_launch_id(self.source, self.source.stat())
+        self.assertEqual(proven(valid), launch)
+        other = str(uuid.uuid4())
+        (self.root / (other + '.jsonl')).write_text('')
+        def head_row(uid, **change):
+            return [dict(r, **change) if r.get('uuid') == uid else r for r in valid]
+        def command(name, args=''):
+            return dict(role='user', content='<command-name>%s</command-name>\n<command-message>clear</command-message>\n'
+                        '<command-args>%s</command-args>' % (name, args))
+        earlier = dict(uuid='earlier', type='user', parentUuid=None, message=dict(role='user', content='Hello'))
+        cases = dict(
+            not_uuid=[dict(r, session_id='launch') if 'session_id' in r else r for r in valid],
+            no_clear=head_row('clear', message=dict(role='user', content='Hello')),
+            other_command=head_row('clear', message=command('/resume')), arguments=head_row('clear', message=command('/clear', 'x')),
+            assistant_clear=head_row('clear', type='assistant'), hidden_clear=head_row('clear', isMeta=True),
+            foreign_clear=head_row('clear', sessionId=other), before_clear=head_row('caveat', session_id=launch),
+            earlier_input=[earlier] + valid,
+            distant=[dict(type='mode', padding='x' * (1024 * 1024))] + valid)
+        for name, rows in cases.items():
+            with self.subTest(name=name):
+                self.assertIsNone(proven(rows))
+        self.launch_file.unlink()
+        self.assertIsNone(proven(valid))
+        self.launch_file.mkdir()
+        self.assertIsNone(proven(valid))
+
+
+    def test_proceed_reads_pr_context_from_the_reply_not_the_prompt(self):
+        url = 'https://forge.example/team/sample/pull/42'
+        for prompt in ('/pr review 42', 'Review ' + url + ' using the PR skill and a read-only subagent.',
+                       'Use the PR skill to approve ' + url, 'What now?'):
+            for text, shown in [('Next: Inspect the sample.', True),
+                                ('**Status:** Review completed for [PR #42](' + url + ')\n\n**Next:** Approve.', False),
+                                ('```harken-pr-review\n{}\n```\n\nNext: Approve.', False)]:
+                with self.subTest(prompt=prompt, text=text):
+                    self.recommendation(text)
+                    self.source.write_text(self.source.read_text().replace('What now?', prompt))
+                    data = server.recent(self.source)
+                    self.assertEqual(server.proceed_id(self.agent, data) is not None, shown)
+
+    def compacted_skill_turn(self):
+        self.agent['project'] = self.current['cwd'] = str(server.ROOT)
+        self.recommendation(server.RESTART_LINE)
+        rid = self.restart_offer(server.recent(self.source))
+        self.assertIsNotNone(rid)
+        question, answer = map(json.loads, self.source.read_text().splitlines())
+        human = dict(promptId='turn', turnPromptId='turn', turnOrigin='human')
+        question.update(human)
+        call = dict(uuid='call', type='assistant', parentUuid='question',
+                    message=dict(role='assistant', stop_reason='tool_use',
+                                 content=[dict(type='tool_use', name='Skill', id='skill')]))
+        result = dict(uuid='result', type='user', parentUuid='call', promptId='turn', sourceToolAssistantUUID='call',
+                      message=dict(role='user', content=[dict(type='tool_result', tool_use_id='skill')]))
+        note = dict(uuid='note', type='user', parentUuid='result', isMeta=True, turnCompanion=True,
+                    promptId='turn', sourceToolUseID='skill', message=dict(role='user', content='Private note'))
+        body = dict(note, uuid='body', parentUuid='note', message=dict(role='user', content=[dict(type='text', text='Private skill')]))
+        boundary = dict(uuid='boundary', type='system', subtype='compact_boundary', parentUuid=None,
+                        compactMetadata={'trigger':'auto', 'preservedSegment':{'anchorUuid':'summary'}})
+        summary = dict(uuid='summary', type='user', parentUuid='boundary', isCompactSummary=True,
+                       summarizedTurnPromptUuids=['question'], message=dict(content='Private recap'), **human)
+        answer.update(parentUuid='summary')
+        return rid, [question, call, result, note, body, boundary, summary, answer]
+
+    def compacted_snapshot(self, rows, **kwargs):
+        self.source.write_text(''.join(json.dumps({'sessionId':self.source.stem, **row})+'\n' for row in rows))
+        data = server.recent(self.source, **kwargs)
+        self.assertNotIn('Private', json.dumps(data))
+        return (self.restart_offer(data) or server.proceed_id(self.agent, data)
+                or server.follow_up_id(self.agent, data, server.RAISE_PR_TEXT))
+
+    def test_restart_long_compacted_skill_turn_dispatches_once(self):
+        rid, rows = self.compacted_skill_turn()
+        rows[4]['message']['content'][0]['text'] += 'x'*(2*1024*1024)
+        self.assertEqual(self.compacted_snapshot(rows), rid)
+        self.request.update(request_id=rid, text=server.RESTART_TEXT)
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.send()['state'], 'accepted')
+        self.assertEqual(self.dispatches, 1)
+
+    def test_proceed_rechecks_pending_input_after_pacing(self):
+        self.request.update(request_id=self.recommendation(), text=server.PROCEED_TEXT)
+        record = self.journal.send(self.request, [self.agent], input_waiting=lambda thread: thread == self.agent['id'])
+        self.assertEqual(record['state'], 'rejected')
+        self.assertEqual(self.dispatches, 0)
+
+    def test_proceed_once_across_clients_expiry_and_restart(self):
+        rid = self.recommendation()
+        self.assertIsNotNone(rid)
+        self.request.update(request_id=rid, text='Proceed with the suggested next step in your preceding response.')
+        self.dispatch_fails = True
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual([r['state'] for r in pool.map(self.send, [self.request]*2)], ['unknown']*2)
+        with self.journal.connect() as db:
+            db.execute('UPDATE requests SET created_at=1')
+        self.journal = server.SubmissionJournal(self.directory)
+        self.assertEqual(self.send()['state'], 'discarded')
+        self.assertEqual(self.dispatches, 1)
+
     def test_pr_action_metadata_is_receipt_bound_without_changing_prompt(self):
         action={'generation':'c'*32,'version':2,'snapshot_id':'d'*64,'number':42,'action':'review'}
         payload=dict(self.request,pr_action=action)

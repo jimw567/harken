@@ -230,17 +230,21 @@ def records(path, max_bytes=2 * 1024 * 1024):
         if start:
             stream.readline(max_bytes)
         data = stream.read(max_bytes)
-    result = []
+    result, complete_tail = [], True
     for line in data.splitlines(keepends=True):
         if not line.endswith(b'\n') or len(line) > RECORD_LIMIT:
+            complete_tail = False
             continue
         try:
             row = json.loads(line)
         except (ValueError, UnicodeError):
+            complete_tail = False
             continue
         if isinstance(row, dict):
             result.append(row)
-    return result, bool(start)
+        else:
+            complete_tail = False
+    return result, bool(start), complete_tail
 
 
 def history_guard(row):
@@ -343,8 +347,9 @@ def rename_receipt(home, session, text):
 
 
 def recent(path, clean, session=None):
-    rows, bounded = records(path)
+    rows, bounded, complete_tail = records(path)
     messages, seen = [], {}
+    candidate = final = None
     model, model_timestamp, activity = None, None, None
     turn, completed, turn_users = None, None, []
     for row in rows:
@@ -359,11 +364,23 @@ def recent(path, clean, session=None):
         kind = payload.get('type')
         if row.get('type') == 'turn_context' and isinstance(payload.get('model'), str):
             model, model_timestamp = payload['model'], row.get('timestamp')
+        # Completion for capture readiness includes aborts. A follow-up,
+        # however, needs an explicit final answer AND successful turn end.
+        if row.get('type') in ('response_item', 'compacted', 'turn_context') or kind in (
+                'task_started', 'turn_started', 'turn_aborted', 'user_message', 'item_completed', 'error'):
+            candidate = final = None
         if row.get('type') == 'event_msg':
             if kind in ('task_started', 'turn_started'):
                 turn, completed, turn_users = payload.get('turn_id'), None, []
-            elif kind in ('task_complete', 'turn_complete', 'turn_aborted') and payload.get('turn_id') == turn:
-                completed = turn
+            elif kind in ('task_complete', 'turn_complete', 'turn_aborted'):
+                if payload.get('turn_id') == turn:
+                    if (turn and not completed and candidate and kind != 'turn_aborted'
+                            and payload.get('last_agent_message', candidate['text']) == candidate['text']):
+                        final = candidate['id']
+                    completed = turn
+                else:
+                    final = None
+                candidate = None
         item = message(row)
         if item and item['id'] in seen:
             if seen[item['id']] != item:
@@ -371,6 +388,11 @@ def recent(path, clean, session=None):
             continue
         if item:
             seen[item['id']] = dict(item)
+            if (item['role'] == 'assistant' and payload.get('phase') == 'final_answer'
+                    and turn and turn_users and not completed and payload.get('turn_id', turn) == turn
+                    and clean(item['text']) == item['text'] and all(isinstance(block, dict)
+                        and block.get('type') in ('output_text', 'text') for block in payload['content'])):
+                candidate = item
             item['text'] = clean(item['text'])[:64000]
             messages.append(item)
             if item['role'] == 'user' and turn and payload.get('turn_id') == turn:
@@ -398,6 +420,7 @@ def recent(path, clean, session=None):
         if first in protected or fresh:
             selected.extend(group)
     return {'messages': selected, 'model': model, 'model_timestamp': model_timestamp,
+            **({'final_response': final} if complete_tail and final else {}),
             'model_source': 'last-turn-context' if model else None, 'activity': activity,
             'bounded': bounded or len(selected) < len(messages), 'structured_messages': True,
             'turn': {'id': turn, 'complete': bool(turn and turn == completed), 'user_ids': turn_users},

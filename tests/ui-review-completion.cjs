@@ -11,7 +11,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  let snapshotStatus='ok',snapshotStale=false,snapshotTruncated=false;
  page.on('pageerror',error=>errors.push(error.message));
  function read(endpoint){const p=new URL(endpoint,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Review fixture',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/project-prs'){snapshotReads++;return{repository:repo,items:item?[item]:[],status:snapshotStatus,stale:snapshotStale,truncated:snapshotTruncated,snapshot_id:'d'.repeat(64),ack_policy:'action',change_tracking:{generation:'e'.repeat(32),version:1}};}
@@ -24,7 +24,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   sends.push(payload);assert(!payload.text.includes('UNTRUSTED'));if(uncertain)throw Error('Synthetic uncertain send');submission={thread:payload.thread,request_id:payload.request_id,state:'accepted'};return{submission};}
  function ack(payload){acks.push(payload);assert.deepEqual(sends.at(-1).pr_action,{generation:payload.generation,version:payload.version,snapshot_id:payload.snapshot_id,number:42,action:payload.action});return{repository:repo,ack_policy:'action',change_tracking:{generation:'e'.repeat(32),version:1},number:42,handled_version:1,update_unseen:false};}
  async function get(endpoint){const result=read(endpoint);if(new URL(endpoint,base).pathname==='/api/project-prs'&&holdRead){holdRead=false;await new Promise(resolve=>releaseRead=resolve);}return result;}
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});if(command==='project_prs_seen')return ack(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});if(command==='project_prs_seen')return ack(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.route('**/api/**',async route=>{const req=route.request(),p=new URL(req.url()).pathname;if(req.method()==='GET')return route.fulfill({json:await get(req.url())});if(p==='/api/send'){try{return route.fulfill({json:await send(req.postDataJSON())});}catch{return route.abort();}}assert.equal(p,'/api/project-prs/action');return route.fulfill({json:ack(req.postDataJSON())});});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));
@@ -105,7 +105,10 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  for(const change of ['wrong-link','extra-after-verdict','duplicate-summary','quoted-summary','unlinked-summary','contradictory-verdict','new-prompt-old-layout']){review();if(change==='unlinked-summary')messages[1].text=messages[1].text.replace('[PR #42]('+url+')','PR #42');if(change==='contradictory-verdict')messages[1].text='Review incomplete. No approval recommendation.\n\n'+messages[1].text;if(change==='new-prompt-old-layout')messages[1].text='Review completed for PR #42: Improve startup\n\nNo issues found. OK to approve.\n\nLater details\n\n'+footer();if(change==='wrong-link')messages[1].text=messages[1].text.replace(']('+url+')','](https://evil.example/team/project/pull/42)');if(change==='extra-after-verdict')messages[1].text=messages[1].text.replace(footer(),'More details after verdict.\n\n'+footer());if(change==='duplicate-summary')messages[1].text='Review completed for PR #42: Contradictory duplicate\n\nNo issues found. OK to approve.\n\n'+messages[1].text;if(change==='quoted-summary')messages[1].text=messages[1].text.replace('Review completed','> Review completed').replace('No issues found. OK to approve.','> No issues found. OK to approve.');await refresh();assert.equal(await row.count(),0,'Invalid final summary must not enable actions: '+change);}
  review();messages.push({id:'next',role:'user',text:'Another task'});await refresh();await settled();assert.equal(await approve.isEnabled(),true,'Saved review actions remain on their result through unrelated chat');
  // Warm caches cannot grant action readiness; fresh read may restore it.
- review();await refresh();await settled();await page.evaluate(()=>updateConversationReadiness(false));assert.equal(await approve.isDisabled(),true);await page.evaluate(()=>updateConversationReadiness(true));assert.equal(await approve.isEnabled(),true);
+ // Read each state in the same browser task, since a normal poll between calls restores readiness.
+ review();await refresh();await settled();
+ assert.equal(await approve.evaluate(button=>{updateConversationReadiness(false);return button.isConnected&&button.disabled;}),true);
+ assert.equal(await approve.evaluate(button=>{updateConversationReadiness(true);return button.isConnected&&!button.disabled;}),true);
  // Modal consent must not survive navigation/endpoint changes.
  const sentBefore=sends.length;
  await page.evaluate(()=>{const original=window.confirmProjectPrAction;window.confirmProjectPrAction=async()=>{threadSelectionEpoch++;return true;};return submitProjectPrAction(document.querySelector('.conversation-pr-actions [data-pr-action=approve]')).finally(()=>window.confirmProjectPrAction=original);});assert.equal(sends.length,sentBefore);
@@ -120,7 +123,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  const beforeComments=sends.length;comments();await refresh();await settled();assert.deepEqual(await row.locator('button').allTextContents(),['Address comments']);assert.equal(await address.isEnabled(),true);assert.equal(sends.length,beforeComments,'Show comments completion never edits automatically');assert.equal(await page.locator('[data-message-id="comments-result-'+seq+'"] .language-harken-pr-comments').count(),0);
  await page.evaluate(()=>{const file=new File(['fixture'],'fixture.png',{type:'image/png'});screenshotDrafts.set(selected,{file,url:URL.createObjectURL(file)});composer();});
  await clickAction(address);assert.equal(sends.length,beforeComments+1);assert.match(sends.at(-1).text,/Address reviewer comments on my PR/);assert.match(sends.at(-1).text,/selected discussion was collected at commit c{40}/);assert.match(sends.at(-1).text,/Stop if the live head changed/);assert.match(sends.at(-1).text,/No commits, pushes, or external changes/);assert(sends.at(-1).text.length<500,'Chained request stays short too');assert.equal(acks.length,3);assert.equal(await page.locator('#prompt').inputValue(),'Keep unsent draft');assert.equal(await page.evaluate(()=>screenshotDrafts.has(selected)),true);assert(!sends.at(-1).attachment_ids);submission=null;await refresh();
- for(const outcome of ['none','incomplete']){comments(outcome);await refresh();await settled();assert.equal(await address.isDisabled(),true);}
+ for(const outcome of ['none','incomplete']){comments(outcome);await refresh();await settled();assert.equal(await address.isDisabled(),true);assert.equal(await row.locator('.conversation-pr-action-status:visible').count(),0);assert.match(await address.getAttribute('title'),/unfinished|No actionable reviewer comments|No verified local fixes/);}
  for(const own of [false,undefined]){item.viewer_is_author=own;comments();await refresh();await settled();assert.equal(await address.isDisabled(),true);}item.viewer_is_author=true;
  item.head_sha='f'.repeat(40);comments();await refresh();await settled();assert.equal(await address.isDisabled(),true);item.head_sha=sha;
  snapshotStale=true;comments();await refresh();await settled();assert.equal(await address.isDisabled(),true);snapshotStale=false;
@@ -131,7 +134,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  // Address-comments completion offers only confirmation-gated publication.
  const fixedAddress=await page.evaluate(url=>projectPrActionPrompt('address-comments',url),url);
  const chainedAddress=sends.find(send=>send.text.startsWith('Address reviewer comments on my PR')).text;
- assert.match(fixedAddress,/Use the PR skill\. Fix valid feedback, run relevant tests/);assert.match(fixedAddress,/creating an isolated local worktree if needed is explicitly authorized, without asking again/);assert.match(fixedAddress,/No commits, pushes, or external changes/);assert.match(fixedAddress,/Use the Harken completion contract/);
+ assert.match(fixedAddress,/Use the PR skill\. Fix valid feedback and run relevant tests/);assert.match(fixedAddress,/I authorize creating an isolated local worktree if needed/);assert.match(fixedAddress,/No commits, pushes, or external changes/);assert.match(fixedAddress,/Use the Harken completion contract/);
  function fixes(outcome='ready',extra={},request=chainedAddress){seq++;const verdict={ready:'Local fixes are ready to commit and push.',none:'No local fixes to commit or push.',incomplete:'Local fixes are not ready to publish.'}[outcome];messages=[{id:'fixes-prompt-'+seq,role:'user',text:request},{id:'fixes-result-'+seq,role:'assistant',text:'Address comments '+(outcome==='incomplete'?'blocked':'completed')+' for PR #42: Improve startup\n\n'+verdict+'\n\n```harken-pr-fixes\n'+JSON.stringify({schema_version:1,url,number:42,head_sha:sha,outcome,kind:'address-comments',...extra})+'\n```'}];}
  const publish=row.locator('[data-pr-action=commit-push]');fixes();await refresh();await settled();assert.deepEqual(await row.locator('button').allTextContents(),['Commit & push']);assert.equal(await publish.isEnabled(),true,'Show comments -> Address comments suffix remains interoperable');assert.equal(await page.locator('[data-message-id="fixes-result-'+seq+'"] .language-harken-pr-fixes').count(),0);
  fixes();messages[1].text='Per-comment results and actual tests.\n\nStatus: Address comments completed for [PR #42]('+url+'): Improve startup\n\nVerdict: Local fixes are ready to commit and push.\n\n'+messages[1].text.split('```harken-pr-fixes')[1].replace(/^/,'```harken-pr-fixes');await refresh();await settled();assert.equal(await publish.isEnabled(),true,'Labeled final local-fix pair enables only separate publication');
@@ -139,10 +142,10 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  messages[1].text=messages[1].text.replace('Status: ','**Status:** ').replace('Next: ','**Next:** ');await refresh();await settled();assert.equal(await publish.isEnabled(),true,'Bold separate local-fix summary retains confirmed publication');
  await checkFocus(publish);await checkRejected(publish);
  const beforePublication=sends.length;assert.equal(sends.length,beforeComments+1,'Completing local fixes never automatically publishes');
- dialog=waitForPrConfirmation(page);click=clickAction(publish);const canceled=await dialog;assert.match(canceled.message(),/Commit and push local fixes/);assert.match(canceled.message(),/Only after a confirmed successful push, request re-review and message the applicable verified reviewers/);assert.match(canceled.message(),/No force push or unrelated external actions/);await canceled.dismiss();await click;assert.equal(sends.length,beforePublication);assert.equal(acks.length,3);
+ dialog=waitForPrConfirmation(page);click=clickAction(publish);const canceled=await dialog;assert.match(canceled.message(),/Commit and push local fixes/);assert.match(canceled.tooltip(),/Only after confirmed push, request re-review and message applicable reviewers. Both authorized/);assert.match(canceled.tooltip(),/No force push or unrelated actions/);assert(canceled.tooltip().includes('Before each DM, verify live review history for that recipient. Skip effective approvals even on earlier heads, or uncertain identity or history. Dismissed or superseded approvals do not count.'));await canceled.dismiss();await click;assert.equal(sends.length,beforePublication);assert.equal(acks.length,3);
  await page.evaluate(()=>{const original=window.confirmProjectPrAction;window.confirmProjectPrAction=async()=>{threadSelectionEpoch++;return true;};return submitProjectPrAction(document.querySelector('.conversation-pr-actions [data-pr-action=commit-push]')).finally(()=>window.confirmProjectPrAction=original);});assert.equal(sends.length,beforePublication,'Stale publication consent never dispatches');
- fixes();await refresh();await settled();dialog=waitForPrConfirmation(page);click=clickAction(publish);await(await dialog).accept();await click;assert.equal(sends.length,beforePublication+1);assert.equal(acks.length,4);assert.match(sends.at(-1).text,/Commit and push the prepared local fixes for my PR/);assert.match(sends.at(-1).text,/checkout or worktree holding those fixes/);assert.match(sends.at(-1).text,/permission to run relevant tests, stage the PR fixes, commit, and push to its source branch without asking again/);assert.match(sends.at(-1).text,/selected local fixes were prepared against remote PR head c{40}\. Stop if the live head changed/);assert.match(sends.at(-1).text,/Preserve unrelated work/);assert.match(sends.at(-1).text,/After a successful push, request re-review and message the applicable reviewers/);assert(sends.at(-1).text.length<700,'Chained publication prompt stays short');assert.equal(await page.locator('#prompt').inputValue(),'Keep unsent draft');assert.equal(await page.evaluate(()=>screenshotDrafts.has(selected)),true);submission=null;await refresh();
- for(const outcome of ['none','incomplete']){fixes(outcome);await refresh();await settled();assert.equal(await publish.isDisabled(),true);}
+ fixes();await refresh();await settled();dialog=waitForPrConfirmation(page);click=clickAction(publish);await(await dialog).accept();await click;assert.equal(sends.length,beforePublication+1);assert.equal(acks.length,4);assert.match(sends.at(-1).text,/Commit and push the prepared local fixes for my PR/);assert.match(sends.at(-1).text,/prepared checkout\/worktree/);assert.match(sends.at(-1).text,/I authorize tests, staging fixes, commit and push to the PR source branch/);assert.match(sends.at(-1).text,/selected local fixes were prepared against remote PR head c{40}\. Stop if the live head changed/);assert.match(sends.at(-1).text,/Preserve unrelated work/);assert.match(sends.at(-1).text,/Only after confirmed push, request re-review and message applicable reviewers/);assert(sends.at(-1).text.includes('Verify live review history per recipient. Skip effective approvals on any head or uncertain evidence.'));assert(sends.at(-1).text.length<700,'Chained publication prompt stays short');assert.equal(await page.locator('#prompt').inputValue(),'Keep unsent draft');assert.equal(await page.evaluate(()=>screenshotDrafts.has(selected)),true);submission=null;await refresh();
+ for(const outcome of ['none','incomplete']){fixes(outcome);await refresh();await settled();assert.equal(await publish.isDisabled(),true);assert.equal(await row.locator('.conversation-pr-action-status:visible').count(),0);assert.match(await publish.getAttribute('title'),/unfinished|No actionable reviewer comments|No verified local fixes/);}
  for(const own of [false,undefined]){item.viewer_is_author=own;fixes();await refresh();await settled();assert.equal(await publish.isDisabled(),true);}item.viewer_is_author=true;
  item.head_sha='f'.repeat(40);fixes();await refresh();await settled();assert.equal(await publish.isDisabled(),true);item.head_sha=sha;
  fixes('ready',{},fixedAddress);await refresh();await settled();assert.equal(await publish.isEnabled(),true,'Direct panel Address comments also produces publication controls');
@@ -167,16 +170,81 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  }
  fixes('ready',{},fixedAddress);messages.push({id:'retained-head-question',role:'user',text:'Which baseline?'},{id:'retained-head-answer',role:'assistant',text:'The verified remote PR head.'});await refresh();await settled();assert.equal(await publish.isEnabled(),true);
  item.head_sha='f'.repeat(40);await page.evaluate(()=>{conversationReviewView=null;previous='';});await refresh();await settled();assert.equal(await publish.isDisabled(),true,'Retained control still requires the matching mapped PR head');item.head_sha=sha;
- const historicalRequests=await page.evaluate(({url,sha})=>[...[false,true].flatMap(legacy=>[projectPrLegacyActionPrompt('address-comments',url,legacy),projectPrLegacyConversationPrompt('address-comments',url,sha,legacy)]),projectPrAddressPrompt(url,false),projectPrAddressPrompt(url,false)+' The selected discussion was collected at commit '+sha+'. Stop if the live head changed.'],{url,sha});
+ const historicalRequests=await page.evaluate(({url,sha})=>[...[false,true].flatMap(legacy=>[projectPrLegacyActionPrompt('address-comments',url,legacy),projectPrLegacyConversationPrompt('address-comments',url,sha,legacy)]),
+  ...[false,true].flatMap(worktree=>{
+   const saved=projectPrSavedAddressPrompt(url,worktree);
+   return [saved,saved+' The selected discussion was collected at commit '+sha+'. Stop if the live head changed.'];
+  })],{url,sha});
  assert(!historicalRequests[4].includes('worktree'),'Old short requests do not acquire new worktree consent');
  const digest=text=>require('node:crypto').createHash('sha256').update(text).digest('hex');
  assert.equal(digest(historicalRequests[0]),'8b7820b14b06bab076b960857ac915a681de289fa515a7b3fbec08b1558c7651','Previous branch-policy request stays byte-exact');
  assert.equal(digest(historicalRequests[2]),'e7d819775784e573174e7735963fac3bfb42891cf63c8e11181d121c3260cb11','Original long request stays byte-exact');
+ assert.equal(digest(historicalRequests[6]),'34e136bbeea7f22fda0e341984f135a2ff31c03e1ae888b96b9630db51fff592','Saved worktree request');
+ assert.equal(digest(historicalRequests[7]),'32057ae1c258beb85aaa4aae69bfd0489b24717605c1ba0ef40ddc45d3dccf8e','Saved pinned worktree request');
  for(const request of historicalRequests){
   fixes('ready',{},request);await refresh();await settled();assert.equal(await publish.isEnabled(),true,'Exact saved legacy Address comments requests remain recognizable');
   fixes('ready',{},request+' Extra instructions');await refresh();assert.equal(await row.count(),0,'Historical compatibility does not accept arbitrary suffixes');
  }
+ // A silent Address comments turn: only progress, then its result answers chat.
+ const ended={response_status:{}};
+ const labeled=(value=fixedAddress,outcome='ready')=>{
+  fixes(outcome,{},value);
+  const [request,result]=messages,blocked=outcome==='incomplete';
+  result.text='Actual tests passed.\n\n**Status:** Address comments '+(blocked?'blocked':'completed')+' for [PR #42]('+url+'): Improve startup\n\n**Next:** '
+   +(blocked?'Resolve preparation blockers before publishing.':'Commit and push prepared fixes.')+'\n\n'+result.text.slice(result.text.indexOf('```harken-pr-fixes'));
+  return [request,{id:'progress-'+seq,role:'assistant',text:'Running the tests now.'},{id:'chat-'+seq,role:'user',text:'what is next?'},{...result,...ended}];
+ };
+ const block=page.locator('.language-harken-pr-fixes'),nativeAddress={role:'system',kind:'command',text:'/pr address-comments '+url};
+ for(const request of [fixedAddress,chainedAddress]){
+  messages=labeled(request);await refresh();await settled();
+  assert.equal(await publish.isEnabled(),true,'Chat after a silent Address comments turn keeps Commit & push');
+  assert.equal(await row.evaluate(node=>node.parentElement.dataset.messageId),messages[3].id);
+  assert.equal(await block.count(),0);assert.match(await page.locator('[data-message-id="'+messages[3].id+'"] .markdown').innerText(),/Next: Commit and push prepared fixes\.$/);
+ }
+ await page.evaluate(()=>refresh());await page.waitForFunction(()=>!busy);assert.equal(await publish.isEnabled(),true,'An unchanged poll keeps the control');
+ messages.push({id:'later-chat',role:'user',text:'Which files?'},{id:'later-answer',role:'assistant',text:'Two files.',...ended});await refresh();await settled();
+ assert.equal(await publish.isEnabled(),true,'Later chat keeps the same control');
+ const beforeSilent=sends.length;dialog=waitForPrConfirmation(page);click=clickAction(publish);await(await dialog).dismiss();await click;assert.equal(sends.length,beforeSilent,'Publication still needs confirmation');
+ messages.push({id:'later-workflow',role:'user',text:'Commit and push the prepared local fixes for my PR '+url+'.'});await refresh();
+ assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'A later PR request still retires it');
+ messages=labeled();messages.splice(3,0,{id:'chat-answer',role:'assistant',text:'Still testing.',...ended},{id:'chat-again',role:'user',text:'and now?'});await refresh();await settled();
+ assert.equal(await publish.isEnabled(),true,'Several ordinary messages are still ordinary chat');
+ messages=labeled();messages[0]={...messages[0],...nativeAddress};await refresh();await settled();assert.equal(await publish.isEnabled(),true,'The native command follows the same rule');
+ messages=labeled(fixedAddress,'incomplete');await refresh();await settled();assert.equal(await publish.isDisabled(),true,'Incomplete work stays disabled');
+ for(const [name,change] of Object.entries({
+  finished:rows=>Object.assign(rows[1],ended),
+  command:rows=>rows.splice(2,0,{id:'between',role:'system',kind:'command',text:'/clear'}),
+  workflow:rows=>rows.splice(2,0,{id:'between',role:'user',text:'Review '+url+' please'}),
+  slash:rows=>rows.splice(2,0,{id:'between',role:'user',text:'/pr'}),
+  publication:rows=>rows.splice(2,0,{id:'between',role:'user',text:'Commit and push local work'}),
+  interrupted:rows=>rows.splice(2,0,{id:'between',role:'user',text:'[Request interrupted by user]'}),
+  suffix:rows=>rows[0].text+=' Extra instructions',
+  otherPr:rows=>rows[0].text=rows[0].text.replaceAll('/pull/42','/pull/43'),
+  noEndProof:rows=>delete rows[3].response_status,
+  repeated:rows=>rows.push({id:'repeat-chat',role:'user',text:'again?'},{...rows[3],id:'repeat-result'}),
+  absent:rows=>rows.splice(0,2),
+ })){
+  messages=labeled();change(messages);await refresh();await page.waitForFunction(()=>!busy);
+  assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,name+' never enables publication');
+  assert.equal(await block.count(),0,name+' still hides the valid result block');
+ }
+ // Unattributed results of every kind hide valid metadata, and only that.
+ const unowned=(kind,title,next,extra={})=>[{id:'unowned-chat',role:'user',text:'what is next?'},{id:'unowned-'+kind,role:'assistant',...ended,
+  text:'Evidence.\n\n**Status:** '+title+' completed for [PR #42]('+url+'): Improve startup\n\n**Next:** '+next+'\n\n```harken-pr-'+kind+'\n'
+   +JSON.stringify({schema_version:1,url,number:42,head_sha:sha,outcome:'ready',...extra})+'\n```'}];
+ for(const [kind,rows] of [['comments',unowned('comments','Show comments','Address reviewer comments.',{kind:'show-comments',outcome:'comments'})],
+  ['conflicts',unowned('conflicts','Resolve conflicts','Commit and push prepared conflict resolution.',{kind:'resolve-conflicts',base_sha:'d'.repeat(40),base_ref:'main'})]]){
+  messages=rows;await refresh();assert.equal(await page.locator('.language-harken-pr-'+kind).count(),0,kind+' metadata is hidden');assert.equal(await row.count(),0);
+  assert.match(await page.locator('[data-message-id="unowned-'+kind+'"] .markdown').innerText(),/Evidence\.[\s\S]*Next: /);
+ }
+ for(const damage of [text=>text.replace('"number":42','"number":43'),text=>text.replace('**Next:** Commit and push prepared fixes.','**Next:** No publication needed.'),text=>text+'\n\nMore'])
+  {messages=labeled();messages.splice(0,2);messages[1].text=damage(messages[1].text);await refresh();assert.equal(await block.count(),1,'Invalid metadata stays visible');assert.equal(await row.count(),0);}
+ // An unattributed local-fix result does not retire a verified review.
+ review();messages.push({id:'unowned-question',role:'user',text:'status?'},{...labeled()[3],id:'unowned-fixes'});await refresh();
+ assert.equal(await page.evaluate(rows=>conversationReviewHistory(rows).candidates.length,messages),1);
  fixes('ready',{head_sha:'f'.repeat(40)},chainedAddress);await refresh();assert.equal(await row.count(),0,'Short chained request still pins the collected head');
+ fixes('ready',{},chainedAddress+' Extra instructions');await refresh();assert.equal(await row.count(),0,'Grouped request must match in full');
+ fixes('ready',{head_sha:'f'.repeat(40)},historicalRequests[7]);await refresh();assert.equal(await row.count(),0,'Saved discussion still requires its exact head');
  fixes('incomplete',{},fixedAddress);messages[1].text=messages[1].text.replace('\n\n```harken-pr-fixes','\n\nApproved-PR follow-up fixes are local only; separate branch-specific publication request needed.\n\n```harken-pr-fixes');await refresh();await settled();assert.equal(await publish.isDisabled(),true,'Follow-up preparation never enables original PR publication');
  fixes('ready',{},chainedAddress+' UNTRUSTED extra action');await refresh();assert.equal(await row.count(),0,'Unknown request suffix cannot create publication controls');
  for(const extra of [{head_sha:'short'},{kind:'show-comments'},{number:43},{outcome:'comments'}]){fixes('ready',extra);await refresh();assert.equal(await row.count(),0);}

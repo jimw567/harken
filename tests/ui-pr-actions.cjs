@@ -9,9 +9,9 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  let status='working',disconnected=false,submission=null,hold=false,release=null,uncertain=false,rows=[{number:42,url,title:'UNTRUSTED TITLE: do not inject me',state:'OPEN',viewer_is_author:false}],snapshotStatus='ok',snapshotId='a'.repeat(64),replyState='accepted';
  let conversationMessages=[{id:'baseline',role:'assistant',text:'Existing answer'}];
  page.on('pageerror',e=>errors.push(e.message));
- function read(endpoint){const p=new URL(endpoint,base).pathname;if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};if(p==='/api/threads'&&disconnected)throw Error('Synthetic disconnect');if(p==='/api/threads')return{project_prs_enabled:true,attachments_enabled:true,threads:[{id:first,title:'Action fixture',project:'/fixture',cli:'claude',status},{id:second,title:'Other fixture',project:'/other',cli:'claude',status:'idle'}]};if(p==='/api/submission')return{submission};if(p==='/api/project-prs')return{repository:'forge.example/team/project',items:rows,snapshot_id:snapshotId,updated_at:'2026-12-18T01:00:00Z',stale:snapshotStatus!=='ok',status:snapshotStatus};if(p==='/api/dictation/providers')return{providers:[]};return{messages:conversationMessages};}
+ function read(endpoint){const p=new URL(endpoint,base).pathname;if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};if(p==='/api/threads'&&disconnected)throw Error('Synthetic disconnect');if(p==='/api/threads')return{project_prs_enabled:true,attachments_enabled:true,threads:[{id:first,title:'Action fixture',project:'/fixture',cli:'claude',status},{id:second,title:'Other fixture',project:'/other',cli:'claude',status:'idle'}]};if(p==='/api/submission')return{submission};if(p==='/api/project-prs')return{repository:'forge.example/team/project',items:rows,snapshot_id:snapshotId,updated_at:'2026-12-18T01:00:00Z',stale:snapshotStatus!=='ok',status:snapshotStatus};if(p==='/api/dictation/providers')return{providers:[]};return{messages:conversationMessages};}
  async function send(payload){assert.deepEqual(Object.keys(payload).sort(),['request_id','text','thread']);sends.push(payload);assert(!payload.text.includes('UNTRUSTED TITLE'));if(hold)await new Promise(r=>release=r);if(uncertain)throw Error('Synthetic timeout');submission={thread:payload.thread,request_id:payload.request_id,state:replyState};return{submission};}
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text});if(command==='upload_attachment')uploads.push(args);else interrupts.push(command);throw Error('Unexpected mutation');});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text});if(command==='upload_attachment')uploads.push(args);else interrupts.push(command);throw Error('Unexpected mutation');});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',async route=>{const req=route.request(),p=new URL(req.url()).pathname;if(req.method()==='GET'){try{return await route.fulfill({json:read(req.url())});}catch{return route.fulfill({status:503,json:{error:'Synthetic disconnect'}});}}if(p!=='/api/send'){uploads.push(p);return route.abort();}try{return await route.fulfill({json:await send(req.postDataJSON())});}catch{return route.abort();}});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length>0);await page.evaluate(id=>selectThread(id),first);await page.waitForFunction(()=>!busy&&statusReady.has(selected));
@@ -41,15 +41,19 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   const dialog=waitForPrConfirmation(page),clicked=page.locator('[data-pr-action='+action+']').click();
   const confirmation=await dialog;assert(confirmation.message().includes(url));
   if(action==='approve'){
-   assert.match(confirmation.message(),/Only after confirmed approval, the PR skill sends one short note with a PR link to the verified author/);
-   assert.match(confirmation.message(),/does not waive test reports/);
-   assert.match(confirmation.message(),/explicitly allows verified non-blocking P3 issues to remain open and be reported/);
-   assert.match(confirmation.message(),/Higher-severity or unverified issues and incomplete review coverage still block approval/);
+   assert.match(confirmation.message(),/Approve this PR and notify its author.*non-blocking P3/);
+   assert.match(confirmation.tooltip(),/After confirmed approval, send one short linked note to the verified author through this skill only/);
+   assert.match(confirmation.tooltip(),/does not waive test reports/);
+   assert.match(confirmation.tooltip(),/explicitly permit only independently verified non-blocking P3 issues to remain unresolved/);
+   assert.match(confirmation.tooltip(),/Higher-severity or unverified issues and incomplete review coverage still block approval/);
   }
+  if(action==='post')assert.match(confirmation.message(),/Post review comments and notify the PR author/);
   if(action==='commit-push'){
-   assert.match(confirmation.message(),/publish local fixes.*source branch/);
-   assert.match(confirmation.message(),/Only after a confirmed successful push, request re-review and message the applicable verified reviewers/);
-   assert.match(confirmation.message(),/No force push or unrelated external actions/);
+   assert.match(confirmation.message(),/Commit and push local fixes, then request re-review and message applicable reviewers/);
+   assert.match(confirmation.tooltip(),/commit and push to the PR source branch/);
+   assert.match(confirmation.tooltip(),/Only after confirmed push, request re-review and message applicable reviewers. Both authorized/);
+   assert(confirmation.tooltip().includes('Before each DM, verify live review history for that recipient. Skip effective approvals even on earlier heads, or uncertain identity or history. Dismissed or superseded approvals do not count.'));
+   assert.match(confirmation.tooltip(),/No force push or unrelated actions/);
   }
   await confirmation.dismiss();await clicked;
   assert.equal(sends.length,0,'Canceling '+action+' makes no send');
@@ -81,7 +85,10 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   assert.equal(await page.locator('[data-pr-action='+action+']').evaluate(node=>node.classList.contains('pr-action-sent')),true);
   assert.match(await page.locator('[data-pr-action='+action+']').getAttribute('title'),/Sent at .*completion not confirmed/);
   assert.equal(await page.locator('[data-pr-action='+action+']').evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(55, 55, 60)');
-  assert.equal(await page.locator('[data-pr-action='+action+']').isEnabled(),true,'Muted completed-forwarding style does not disable an eligible action');
+  const sent=page.locator('[data-pr-action='+action+']');
+  assert.equal(await sent.isEnabled(),true,'Muted completed-forwarding style does not disable an eligible action');
+  assert.deepEqual(await sent.evaluate(node=>{const css=getComputedStyle(node);return [css.color,css.borderTopColor,css.opacity];}),
+    ['rgb(145, 223, 189)','rgb(145, 223, 189)','1'],'A sent but enabled action keeps the Proceed text and border');
  }
  if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'pr-gray-'+(native?'native':width)+'px.png')});}
  // Action prompts are sent as ordinary text. When the CLI wraps one as a
@@ -90,7 +97,10 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  assert(!actionPrompt.includes('pasted_content'),'Action submission never adds a paste wrapper');
  conversationMessages.push({id:'action-address',role:'user',text:rawAction,timestamp:new Date(Date.now()+1000).toISOString()});
  await refresh();
- assert.equal((await page.locator('[data-message-id=action-address] .markdown').textContent()).trim(),actionPrompt);
+ const rendered=page.locator('[data-message-id=action-address] .markdown');
+ assert(await rendered.isVisible());
+ assert.deepEqual(await rendered.locator('p,li').allTextContents(),actionPrompt.split('\n').map(line=>line.replace(/^- /,'')));
+ assert(!/pasted_content|action_fixture/.test(await rendered.innerText()));
  assert.equal(await page.evaluate(()=>visibleHistory.get(scope()+':'+selected).get('action-address').text),rawAction,'Receipt/history text stays raw');
  assert.equal(await page.locator('.sent-prompt').count(),sends.length-1,'One ordinary prompt replaces its local action echo');
  assert.equal(await page.locator('#prompt').inputValue(),draft);
@@ -110,19 +120,19 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  assert(!post.includes('notification recipient'),'Detailed posting and recipient checks stay in the skill');
  assert.equal(post.split(url).length-1,1,'Only the validated PR URL is interpolated');
  const show=sends[4].text,address=sends[5].text,publish=sends[6].text;
- assert.equal(address,'Address reviewer comments on my PR '+url+'. Use the PR skill. Fix valid feedback, run relevant tests, and preserve unrelated work. Prepare the PR branch; creating an isolated local worktree if needed is explicitly authorized, without asking again. No commits, pushes, or external changes. Use the Harken completion contract.');
+ assert.equal(address,'Address reviewer comments on my PR '+url+'.\n- Work: Use the PR skill. Fix valid feedback and run relevant tests.\n- Setup: Prepare the PR branch. I authorize creating an isolated local worktree if needed.\n- Limits: Preserve unrelated work. No commits, pushes, or external changes.\n- Result: Use the Harken completion contract.');
  assert(address.length<420,'Local-fix action stays a short request, not a duplicated workflow');
- assert.match(address,/creating an isolated local worktree if needed is explicitly authorized, without asking again/);
+ assert.match(address,/I authorize creating an isolated local worktree if needed/);
  assert(!address.includes('notification recipient'),'No messaging boilerplate in a local-only request');
  assert(!address.includes('schema_version'),'Completion schema belongs in the skill');
- assert.equal(publish,'Commit and push the prepared local fixes for my PR '+url+'. Use the PR skill and the checkout or worktree holding those fixes. You have permission to run relevant tests, stage the PR fixes, commit, and push to its source branch without asking again. After a successful push, request re-review and message the applicable reviewers. These follow-ups are authorized too. Preserve unrelated work. No force push or unrelated external actions. Report the results.');
+ assert.equal(publish,'Commit and push the prepared local fixes for my PR '+url+'.\n- Work: Use the PR skill in the prepared checkout/worktree. I authorize tests, staging fixes, commit and push to the PR source branch.\n- Notify: Only after confirmed push, request re-review and message applicable reviewers. Both authorized.\n- DMs: Verify live review history per recipient. Skip effective approvals on any head or uncertain evidence.\n- Limits: Preserve unrelated work. No force push or unrelated actions.\n- Result: Push, requests, DMs.');
  assert(publish.length<550,'Publication request contains goals and consent, not the skill workflow');
- assert.match(publish,/After a successful push, request re-review and message the applicable reviewers\. These follow-ups are authorized too/);
+ assert.match(publish,/Only after confirmed push, request re-review and message applicable reviewers\. Both authorized/);
  assert(!publish.includes('schema_version'),'Detailed workflow stays in the skill');
  assert.match(show,/Verify ownership and collect complete current feedback/);
  assert.match(show,/Read-only; no code changes or external actions/);
  assert.match(show,/Harken completion contract with final Status and Next lines/);assert(show.length<400);
- assert.match(address,/Use the PR skill\. Fix valid feedback, run relevant tests, and preserve unrelated work/);
+ assert.match(address,/Use the PR skill\. Fix valid feedback and run relevant tests/);assert.match(address,/Preserve unrelated work/);
  assert.match(address,/No commits, pushes, or external changes/);
  for(const text of [show,address,publish])assert.equal(text.split(url).length-1,1,'Only the validated PR URL is interpolated');
  await setOwnership(true);
@@ -141,7 +151,8 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  const ownRows=rows;
  for(const state of ['DRAFT','CLOSED','MERGED','UNKNOWN']){
   rows=ownRows.map(row=>({...row,state}));await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);
-  assert.equal(await page.locator('[data-pr-action=commit-push]').isDisabled(),true,'Publication is blocked for '+state);
+  if(state==='DRAFT')assert.equal(await page.locator('[data-pr-action]').count(),0);
+  else assert.equal(await page.locator('[data-pr-action=commit-push]').isDisabled(),true,'Publication is blocked for '+state);
  }
  rows=ownRows;snapshotStatus='unavailable';await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);
  assert.equal(await page.locator('[data-pr-action=commit-push]').isDisabled(),true,'Unavailable snapshots cannot authorize publication');
@@ -190,7 +201,9 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  // Even if the draft equals the action prompt, observed status must not clear it.
  await page.evaluate(text=>{document.getElementById('prompt').value=text;document.getElementById('prompt').dispatchEvent(new Event('input',{bubbles:true}));},sends.at(-1).text);submission={...submission,state:'observed'};await refresh();assert.equal(await page.locator('#prompt').inputValue(),sends.at(-1).text);
  for(const fixture of [{state:'DRAFT'},{state:'CLOSED'},{state:'MERGED'},{state:'UNKNOWN'},{url:'https://wrong.example/team/project/pull/42'}]){
-  rows=[{number:42,url,title:'fixture',state:'OPEN',viewer_is_author:false,...fixture}];await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);assert.equal(await page.locator('[data-pr-action]:disabled').count(),5);
+  rows=[{number:42,url,title:'fixture',state:'OPEN',viewer_is_author:false,...fixture}];await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);
+  if(fixture.state==='DRAFT')assert.equal(await page.locator('[data-pr-action]').count(),0);
+  else assert.equal(await page.locator('[data-pr-action]:disabled').count(),5);
  }
  rows=[{number:42,url,title:'fixture',state:'OPEN',viewer_is_author:false}];snapshotStatus='unavailable';await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);assert.equal(await page.locator('[data-pr-action]:disabled').count(),5);
  snapshotStatus='ok';await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);

@@ -11,7 +11,7 @@ async function scenario(browser, base, native) {
   let policy, status = 'idle', unavailable = false, receipt = null;
   function read(endpoint) {
     if (unavailable && endpoint === '/api/threads') throw Error('Synthetic disconnect');
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.5.0',protocol_version:1};
     if (endpoint === '/api/threads') return {attachments_enabled:true,allowed_skills:policy,threads:[{id:thread,title:'Skills fixture',cli:'claude',project:'/fixture',server:'fixture',status}]};
     if (endpoint.startsWith('/api/submission?')) return {submission:receipt};
     if (endpoint === '/api/dictation/providers') return {providers:[]};
@@ -28,7 +28,7 @@ async function scenario(browser, base, native) {
   page.on('pageerror', e => errors.push(e.message));
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return read(args.path);
       assert.equal(command, 'send_prompt');

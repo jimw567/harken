@@ -2,9 +2,8 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-This describes development 0.4.0, not the published 0.2.3 packages. Harken no
-longer has a future-turn prompt scheduler or an active queue API/UI. Ordinary
-prompts, including prompts with screenshots, are forwarded once directly to the
+Since 0.4.0, Harken no longer has a future-turn prompt scheduler or an active
+queue API/UI. Ordinary prompts, including prompts with screenshots, are forwarded once directly to the
 same CLI whether it is idle/done or working/running. The native CLI decides when
 and how to process the input. Sending while working is not a Harken guarantee
 of a separate future turn, steering, or interruption.
@@ -80,13 +79,12 @@ SQLite journal intact. See [delivery reconciliation](reconciliation.md).
 ## Upgrade From 0.2.x
 
 Existing SQLite queue items, their attachment references, and screenshot files
-are preserved intact, paused and inert. Development 0.4.0 never automatically
+are preserved intact, paused and inert. Harken never automatically
 resends, migrates into the native CLI queue, or deletes that work. There is no
 Resume or drain operation. Review any outstanding work and the original terminal
 before deciding whether to create a new explicit prompt; a new UUID is new work,
 not a safe retry of an uncertain old item.
 
 Authenticated GET and POST `/api/queue` are retired with HTTP 410 Gone. The native
-`queue_action` bridge is removed. Use matching 0.4.x UI/server/native components;
-0.2.x queue clients are incompatible. The public 0.2.3 release remains unchanged
-and still has its old behavior. See [version compatibility](version-compatibility.md).
+`queue_action` bridge is removed. Use matching 0.5.x UI/server/native components;
+0.2.x queue clients are incompatible. See [version compatibility](version-compatibility.md).

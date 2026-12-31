@@ -26,7 +26,7 @@ const root=path.resolve(__dirname,'../ui'),id='a'.repeat(64);
     }
     if(p==='/api/music')return route.fulfill({json:library});
     if(p.startsWith('/api/music/audio/')){audioReads++;assert.equal(url.search,'','Bearer token never appears in media URL');return route.fulfill({body:bytes,contentType:'audio/wav'});}
-    const data=p==='/api/health'?{status:'ok',server_version:'0.4.0',protocol_version:1,music_library:true}:p==='/api/threads'?{threads:[{id,title:'Server music',project:'/fixture',cli:'claude',status:'working'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};
+    const data=p==='/api/health'?{status:'ok',server_version:'0.5.0',protocol_version:1,music_library:true}:p==='/api/threads'?{threads:[{id,title:'Server music',project:'/fixture',cli:'claude',status:'working'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]};
     assert.equal(request.method(),'GET','Music never sends CLI work');return route.fulfill({json:data});
    });
    await page.goto('http://127.0.0.1:'+server.address().port+'/#token=fixture');await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));

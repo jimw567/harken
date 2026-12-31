@@ -20,8 +20,8 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.names = [
-            'harken_server-0.4.0-py3-none-any.whl', 'Harken_0.4.0_x64-setup.exe',
-            'Harken_0.4.0_aarch64.app.zip', 'Harken_0.4.0_x86_64.app.zip',
+            'harken_server-0.5.0-py3-none-any.whl', 'Harken_0.5.0_x64-setup.exe',
+            'Harken_0.5.0_aarch64.app.zip', 'Harken_0.5.0_x86_64.app.zip',
             'harken-source.tar.gz',
         ]
         for name in self.names:
@@ -32,8 +32,8 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_exact_five_assets_are_checksummed_after_source_rename(self):
         before = self.snapshot()
-        result = assets.stage(self.root, '0.4.0', 'v0.4.0')
-        expected = {('harken-0.4.0-source.tar.gz' if k == 'harken-source.tar.gz' else k): v for k, v in before.items()}
+        result = assets.stage(self.root, '0.5.0', 'v0.5.0')
+        expected = {('harken-0.5.0-source.tar.gz' if k == 'harken-source.tar.gz' else k): v for k, v in before.items()}
         self.assertEqual(result, sorted(expected))
         self.assertFalse((self.root / 'harken-source.tar.gz').exists())
         actual = self.snapshot()
@@ -48,12 +48,12 @@ class ReleaseAssetsTests(unittest.TestCase):
                 (self.root / name).unlink()
                 before = self.snapshot()
                 with self.assertRaises(ValueError):
-                    assets.stage(self.root, '0.4.0', 'v0.4.0')
+                    assets.stage(self.root, '0.5.0', 'v0.5.0')
                 self.assertEqual(self.snapshot(), before)
                 (self.root / name).write_bytes(content)
 
     def test_wrong_tags_extra_assets_and_stale_manifest_refuse(self):
-        for version, tag in [('0.4.0', 'v0.4.1'), ('0.4.0', 'v0.4.0-beta'), ('1.0.0', 'v1.0.0'), ('0.4.0/other', 'v0.4.0/other')]:
+        for version, tag in [('0.5.0', 'v0.5.1'), ('0.5.0', 'v0.5.0-beta'), ('1.0.0', 'v1.0.0'), ('0.5.0/other', 'v0.5.0/other')]:
             with self.subTest(tag=tag):
                 before = self.snapshot()
                 with self.assertRaises(ValueError):
@@ -63,7 +63,7 @@ class ReleaseAssetsTests(unittest.TestCase):
             (self.root / name).write_bytes(b'synthetic')
             before = self.snapshot()
             with self.assertRaises(ValueError):
-                assets.stage(self.root, '0.4.0', 'v0.4.0')
+                assets.stage(self.root, '0.5.0', 'v0.5.0')
             self.assertEqual(self.snapshot(), before)
             (self.root / name).unlink()
 
@@ -72,11 +72,11 @@ class ReleaseAssetsTests(unittest.TestCase):
         content = target.read_bytes()
         target.write_bytes(b'')
         with self.assertRaises(ValueError):
-            assets.stage(self.root, '0.4.0', 'v0.4.0')
+            assets.stage(self.root, '0.5.0', 'v0.5.0')
         target.unlink()
         target.mkdir()
         with self.assertRaises(ValueError):
-            assets.stage(self.root, '0.4.0', 'v0.4.0')
+            assets.stage(self.root, '0.5.0', 'v0.5.0')
         target.rmdir()
         if hasattr(__import__('os'), 'symlink'):
             try:
@@ -84,7 +84,7 @@ class ReleaseAssetsTests(unittest.TestCase):
             except OSError:
                 self.skipTest('Symlinks unavailable')
             with self.assertRaises(ValueError):
-                assets.stage(self.root, '0.4.0', 'v0.4.0')
+                assets.stage(self.root, '0.5.0', 'v0.5.0')
             target.unlink()
         target.write_bytes(content)
 
@@ -149,6 +149,23 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertIn('for engine in chromium webkit; do', step)
         self.assertIn('for width in 320 390 430; do', step)
         self.assertIn('grep -q "^PASS: $engine ${width}px " "$TMPDIR/limit-$engine.log"', step)
+
+    def test_every_engine_selectable_suite_runs_in_webkit(self):
+        workflow = (ROOT / '.github/workflows/release-checks.yml').read_text()
+        step = workflow.split('Check action and layout suites in WebKit', 1)[1].split('      - name:', 1)[0]
+        self.assertIn('set -euo pipefail', step)
+        self.assertIn('unset CHROME_BIN', step)
+        self.assertIn('HARKEN_BROWSER=webkit node "tests/ui-$suite.cjs"', step)
+        self.assertNotIn('||', step)
+        listed = step.split('for suite in', 1)[1].split('; do', 1)[0].replace('\\', ' ').split()
+        selectable = {path.stem.removeprefix('ui-') for path in (ROOT / 'tests').glob('ui-*.cjs')
+                      if 'HARKEN_BROWSER' in path.read_text()}
+        # These two have their own step with per-width pass gates.
+        self.assertEqual(sorted(listed), sorted(selectable - {'mobile-voice-flow', 'recording-limit'}))
+        guide = (ROOT / 'docs/release-validation.md').read_text()
+        for suite in selectable:
+            for engine in ('chromium', 'webkit'):
+                self.assertIn(f'HARKEN_BROWSER={engine} node tests/ui-{suite}.cjs', guide)
 
     def test_wheel_continuity_gate_keeps_private_fixtures_outside_runner_home(self):
         workflows = ROOT / '.github/workflows'

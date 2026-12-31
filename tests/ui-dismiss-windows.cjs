@@ -8,7 +8,7 @@ async function scenario(browser,base,width,native=false){
  const page=await context.newPage(),errors=[],writes=[];let assertions=0;
  page.on('pageerror',error=>errors.push(error.message));
  function read(endpoint){const url=new URL(endpoint,base),p=url.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,order_revision:'c'.repeat(32),threads:[{id,number:1,title:'Dismiss fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'},{id:other,number:2,title:'Other fixture',project:'/other',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/project-prs')return{repository:repo,status:'ok',items:[]};
   if(p==='/api/submission')return{submission:null};
@@ -20,7 +20,7 @@ async function scenario(browser,base,width,native=false){
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
   if(command==='native_stt_status'||command==='native_voices')throw Error('Outside synthetic fixture');
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};
   if(command==='connect'||command==='native_stt_discard')return{};
   if(command==='get_json')return read(args.path);
   writes.push(command);throw Error('Unexpected mutation');

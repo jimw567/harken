@@ -2,7 +2,7 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-Development 0.4.0 forwards ordinary prompts once directly to the same live CLI,
+Harken forwards ordinary prompts once directly to the same live CLI,
 including while working/running. The CLI owns when to process them. Harken's
 journal state `accepted`, displayed as **Sent to CLI**, is only Herdr transport
 acknowledgment: it is not proof of native queue insertion, transcript observation,

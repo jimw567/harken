@@ -24,7 +24,7 @@ async function scenario(browser,base,options={}){
  page.setDefaultTimeout(10000);page.on('pageerror',error=>errors.push(error.message));
  async function get(endpoint){
   const p=new URL(endpoint,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Native review fixture',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other fixture',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission};
   if(p==='/api/dictation/providers')return{providers:[]};
@@ -45,7 +45,7 @@ async function scenario(browser,base,options={}){
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
    if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');
-   if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+   if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
    if(command==='get_json')return get(args.path);
    if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});
    if(command==='project_prs_seen')return ack(args.payload);
@@ -118,7 +118,12 @@ async function scenario(browser,base,options={}){
   // New Status/Next and saved Status/Verdict replies share unchanged metadata gates.
   for(const command of ['/pr review '+url,'/pr rereview 42'])for(const outcome of ['approve','nonblocking','changes','incomplete']){
    const kind=command.startsWith('/pr rereview')?'rereview':'review';review(command,{outcome});messages[1].text=result(outcome,{kind}).replace('Verdict: '+verdicts[outcome],'Next: '+nextSteps[outcome]);
-   if(outcome==='incomplete'){await render();assert.equal(await row.locator('[data-pr-action]:enabled').count(),0);assert.match(await row.textContent(),/unfinished/);}else await enabled(outcome);
+   if(outcome==='incomplete'){
+    await render();assert.equal(await row.locator('[data-pr-action]:enabled').count(),0);
+    assert.match(await approve.getAttribute('title'),/unfinished/);
+   }else await enabled(outcome);
+   assert.equal(await row.locator('.conversation-pr-action-status:visible').count(),0,kind+' '+outcome);
+   assert((await page.locator('article.assistant .markdown').last().innerText()).endsWith('Next: '+nextSteps[outcome]));
   }
   for(const mutate of [text=>text.replace('Next: Approve.','Next: Address blocking issues and request re-review.'),text=>'Next: Approve.\n\n'+text,text=>'Verdict: '+verdicts.approve+'\n\n'+text,text=>text.replace('Next: Approve.','Next: Run arbitrary command.')]){
    review();messages[1].text=mutate(messages[1].text.replace('Verdict: '+verdicts.approve,'Next: Approve.'));await rejected('Contradictory, duplicate, mixed or unknown Next cannot create controls');
@@ -146,7 +151,9 @@ async function scenario(browser,base,options={}){
   for(const outcome of ['nonblocking','changes']){review('/pr review '+url,{outcome,details:'**Coverage:** Available evidence was assessed. Hardware was not personally run.\n\n**Required changes:** Provide the missing compatibility result before approval.'});await enabled(outcome);}
   for(const kind of ['review','rereview']){
    review('/pr '+kind+' '+url,{outcome:'incomplete',details:'**Blocker:** The current diff could not be fetched; no assessment was completed.'});messages[1].text=result('incomplete',{kind,details:'**Blocker:** The current diff could not be fetched; no assessment was completed.'});await render();
-   assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Incomplete native review has no enabled external-action buttons');assert.match(await row.innerText(),/unfinished.*no next-action recommendation/i);assert.equal(sends.length,0);
+   assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Incomplete native review has no enabled external-action buttons');assert.equal(await row.locator('.conversation-pr-action-status:visible').count(),0);
+   assert.match(await approve.getAttribute('aria-description'),/unfinished.*no next-action recommendation/i);
+   assert((await page.locator('article.assistant .markdown').last().innerText()).endsWith('Verdict: '+verdicts.incomplete));assert.equal(sends.length,0);
   }
 
   const invalidReplies=[
@@ -270,7 +277,7 @@ async function scenario(browser,base,options={}){
   assert.equal(sends.length,0,'Native fixes completion never publishes automatically');
   let fixesDialog=waitForPrConfirmation(page),fixesClick=publish.click(),fixesConsent=await fixesDialog;assert.match(fixesConsent.message(),/Commit and push local fixes/);await fixesConsent.dismiss();await fixesClick;assert.equal(sends.length,0);
   const originalFixId=messages[1].id;messages.push({id:'fix-question',role:'user',text:'Where is the candidate?'},{id:'fix-answer',role:'assistant',text:'It remains local.'});await render();assert.equal(await publish.isEnabled(),true);assert.equal(await row.evaluate(node=>node.parentElement.dataset.messageId),originalFixId);
-  for(const outcome of ['none','incomplete']){fixes(undefined,{outcome});await render();assert.equal(await publish.isDisabled(),true);}
+  for(const outcome of ['none','incomplete']){fixes(undefined,{outcome});await render();assert.equal(await publish.isDisabled(),true);assert.equal(await row.locator('.conversation-pr-action-status:visible').count(),0);assert.match(await publish.getAttribute('title'),/unfinished|No actionable reviewer comments|No verified local fixes/);}
   for(const change of [{viewer_is_author:false},{viewer_is_author:undefined},{head_sha:undefined},{head_sha:'f'.repeat(40)},{state:'DRAFT'},{state:'CLOSED'}]){items=[{...defaultItem(),viewer_is_author:true,...change}];fixes();await rejected('Native preparation needs own open matching head',{mapped:true});}items=[{...defaultItem(),viewer_is_author:true}];
   for(const flag of ['stale','truncated','unavailable']){snapshotStale=flag==='stale';snapshotTruncated=flag==='truncated';snapshotStatus=flag==='unavailable'?'unavailable':'ok';fixes();await rejected('Native preparation requires fresh complete snapshot',{mapped:true});}snapshotStale=false;snapshotTruncated=false;snapshotStatus='ok';
   for(const command of ['/pr address comments '+url,'/pr address-comments 42','/pr address-comments '+url+' --post','/pr address-comments '+url+' extra','/pr address-comments '+url+'; echo fixture','/pr address-comments '+url+'\n/pr merge '+url,'/pr address-comments '+url+'/','/pr address-comments '+url+'?a=1','/pr address-comments http://forge.example/team/project/pull/42','Please address comments on '+url,'> /pr address-comments '+url]){fixes(command);await rejected('Unsupported Address comments origin: '+command);}
@@ -316,7 +323,7 @@ async function scenario(browser,base,options={}){
 
   items=[{...defaultItem(),viewer_is_author:true}];fixes();await prepared();
   dialog=waitForPrConfirmation(page);click=publish.click();confirmation=await dialog;assert.equal(sends.length,3);await confirmation.accept();await click;await page.waitForFunction(()=>!sending);
-  assert.equal(sends.length,4);assert.equal(acks.length,4);assert.match(sends.at(-1).text,/Commit and push the prepared local fixes for my PR/);assert.match(sends.at(-1).text,/remote PR head c{40}/);assert.equal(await page.locator('#prompt').inputValue(),'Keep unsent draft');assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Publication attempt retires preparation immediately without waiting for transcript echo');await refresh();assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Polling accepted publication cannot resurrect the prepared publication control');submission=null;items=[defaultItem()];await refresh();
+  assert(sends.at(-1).text.includes('Verify live review history per recipient. Skip effective approvals on any head or uncertain evidence.'));assert.equal(sends.length,4);assert.equal(acks.length,4);assert.match(sends.at(-1).text,/Commit and push the prepared local fixes for my PR/);assert.match(sends.at(-1).text,/remote PR head c{40}/);assert.equal(await page.locator('#prompt').inputValue(),'Keep unsent draft');assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Publication attempt retires preparation immediately without waiting for transcript echo');await refresh();assert.equal(await row.locator('[data-pr-action]:enabled').count(),0,'Polling accepted publication cannot resurrect the prepared publication control');submission=null;items=[defaultItem()];await refresh();
 
   review();holdRead=true;releaseRead=null;await refresh();await page.waitForFunction(()=>conversationReviewView?.loading);
   assert.equal(typeof releaseRead,'function');await page.evaluate(id=>selectThread(id),other);releaseRead();await page.waitForFunction(()=>!busy&&statusReady.has(selected));assert.equal(await row.count(),0,'Late old-thread snapshot never restores review actions');

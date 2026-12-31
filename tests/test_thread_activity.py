@@ -19,7 +19,7 @@ _spec.loader.exec_module(activity)
 FIRST = hashlib.sha256(b'first synthetic assistant response').hexdigest()
 SECOND = hashlib.sha256(b'second synthetic assistant response').hexdigest()
 THIRD = hashlib.sha256(b'third synthetic assistant response').hexdigest()
-FIELDS = {'unread_response', 'last_visited_at', 'quiet', 'response_token', 'unread_response_recent'}
+FIELDS = {'unread_response', 'recently_completed', 'last_visited_at', 'quiet', 'response_token', 'unread_response_recent'}
 
 
 def agent(label='one', **changes):
@@ -86,7 +86,7 @@ class ActivityTests(unittest.TestCase):
         for target in [self.agent, agent('two')]:
             result = self.store.observe([target], {})[0]
             self.assertEqual(self.fields(result), dict(unread_response=False, last_visited_at=None,
-                                                       quiet=False, response_token=None, unread_response_recent=False))
+                                                       quiet=False, recently_completed=False, response_token=None, unread_response_recent=False))
             self.assertEqual(self.fields(self.observe(None, target)), self.fields(result))
             self.assertTrue(self.observe(FIRST, target)['unread_response'])
 
@@ -164,6 +164,49 @@ class ActivityTests(unittest.TestCase):
         self.now = 3700
         self.assertTrue(self.observe()['quiet'])
         self.assertEqual(self.observe()['last_visited_at'], 1900)
+
+    def test_external_completion_after_an_old_visit_restarts_quiet(self):
+        evidence, times = {self.agent['id']:FIRST}, {self.agent['id']:100}
+        def poll(): return self.store.observe([self.agent], evidence, times)[0]
+        token = poll()['response_token']
+        self.store.visit(self.agent, token, visited=True)
+        self.now = 20000  # Old visit; a new prompt then arrives outside Harken.
+        before = poll()
+        self.assertEqual((before['quiet'], before['recently_completed']), (True, False))
+        evidence[self.agent['id']] = SECOND; times[self.agent['id']] = 19990
+        done = poll()
+        self.assertEqual((done['quiet'], done['recently_completed']), (False, True))
+        self.assertTrue(done['unread_response_recent'])
+        self.assertEqual(done['last_visited_at'], 100, 'A completion is not a visit')
+        self.now = 21789.999
+        self.assertTrue(poll()['recently_completed'], 'Unchanged polls keep Done')
+        self.now = 21790
+        after = self.other_store().observe([self.agent], evidence, times)[0]
+        self.assertEqual((after['quiet'], after['recently_completed']), (True, False))
+        self.assertTrue(after['unread_response_recent'], 'Quiet does not clear or age the dot')
+        self.store.visit(self.agent, visited=True)
+        returned = poll()
+        self.assertEqual((returned['quiet'], returned['recently_completed']), (False, False), 'Late visit is idle')
+
+    def test_visit_after_completion_extends_the_timer_and_reading_keeps_done(self):
+        self.now = 10000
+        evidence, times = {self.agent['id']:FIRST}, {self.agent['id']:10000}
+        def poll(): return self.store.observe([self.agent], evidence, times)[0]
+        token = poll()['response_token']
+        self.now = 11000
+        read = self.store.visit(self.agent, token, visited=True)
+        self.assertEqual((read['unread_response'], read['recently_completed']), (False, True))
+        self.now = 12799.999
+        self.assertTrue(poll()['recently_completed'])
+        self.now = 12800
+        self.assertTrue(poll()['quiet'])
+
+    def test_old_or_undated_reply_is_never_done(self):
+        self.now = 10000
+        for name, stamp in [('old', 8200), ('undated', None), ('future', 10001)]:
+            target = agent(name)
+            result = self.store.observe([target], {target['id']:FIRST}, {target['id']:stamp})[0]
+            self.assertEqual((result['quiet'], result['recently_completed']), (False, False), name)
 
     def test_response_age_boundary_is_separate_from_quiet_and_visits(self):
         self.now=10000
@@ -268,7 +311,7 @@ class ActivityTests(unittest.TestCase):
         self.now += 50
         reset = self.store.observe([replacement], {})[0]
         self.assertEqual(self.fields(reset), dict(unread_response=False, last_visited_at=None,
-                                                  quiet=False, response_token=None, unread_response_recent=False))
+                                                  quiet=False, recently_completed=False, response_token=None, unread_response_recent=False))
         with self.assertRaises(ValueError):
             self.store.visit(self.agent, first, visited=True)
         new = self.observe(FIRST, replacement)

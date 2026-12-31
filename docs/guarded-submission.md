@@ -2,7 +2,7 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-Status: development 0.4.0, 2026-12-18. Every server starts with coordinated
+Status: updated for 0.5.0. Every server starts with coordinated
 submission available and requires an explicit private durable `--state-dir`
 outside HOME and temporary cleanup. There is no read-only server mode. This does
 not provide atomic safe concurrent terminal/GUI control. The strict guard below
@@ -38,6 +38,54 @@ none is a versioned empty-draft assertion. A Harken lock does not serialize loca
 terminal typing, pane reuse, or other controllers. Avoid concurrent terminal
 input, pane changes, and other controllers during submission.
 
+## Proceed
+
+`Your turn:` and `Authorization required:` never offer Proceed. Both the client
+and server withhold Proceed when an answer has more than one follow-up label
+at the start of a line, even if the last one is `Next:`. Proceed does not grant
+permission to perform an action that requires separate authorization.
+
+Proceed, Restart Harken Server and Raise PR depend only on the end of the
+latest reply: it is the finished last reply of the verified session, ends with
+its single follow-up line, and no newer input or reply follows it, including a
+queued message. What started the turn does not matter: a person, another
+session, a background job, a skill or a turn split by auto-compaction. The
+user's own click, spoken Proceed or confirmation is the consent. A reply that
+contains `harken-pr-` metadata or a `Status:` line belongs to the PR actions
+and never offers these.
+
+For an eligible final `Next:` paragraph, the messages endpoint offers a stable
+application-defined UUIDv8 `proceed_id`. Browser and desktop use it as the
+request ID instead of a random UUIDv4. It is not a credential. The server
+reserves these action IDs for a single fixed plain prompt without attachments
+or PR metadata, and rechecks the current binding, saved answer and idle/done
+state under the dispatch lock. The journal records the ID before forwarding.
+Another client sending the same request gets the existing receipt, even after
+notification expiry. This is not a lock on independent terminal input.
+
+Two permission requests use dedicated confirmation dialogs, never Proceed.
+[Restart Harken Server](follow-up-actions.md#restart-harken-server) uses a
+separate `restart_id` bound to the exact action, answer,
+thread, session and server checkout. The fixed restart request cannot use an
+ordinary ID or a Proceed ID. Confirming submits a request to the CLI, not a
+server management API. No receipt proves that a restart occurred.
+
+[Raise PR](follow-up-actions.md#raise-pr) uses `raise_pr_id` for one literal
+`raise PR` reply. The ID binds the thread, session, project
+and complete final answer, including both repository and branch names. A change
+to either endpoint invalidates the old confirmation. The client also checks
+that both paragraphs are top-level Markdown, not a quote or code example.
+Manually typed messages remain ordinary input. Harken does not check Git state,
+run `/pr raise` or attest that a PR was created. The CLI must verify the
+prepared change, both endpoints and permissions before acting.
+
+After `/clear`, native rows name both the new session and the ID the process
+launched with. Silent-turn notices accept that second ID only when the first
+1 MiB of the transcript opens with the native `/clear` command, before any
+input, reply or launch ID, and the launch session's transcript is in the same
+directory. A linked idle `away_summary` is bookkeeping, not a new answer. It
+never changes the request ID or restores a consumed offer.
+
 ## Acknowledgment, Evidence, and Persistence
 
 `accepted`, shown as **Sent to CLI**, means transport acknowledgment only, not
@@ -46,6 +94,32 @@ ordinary receipts require distinct exact-text records after the saved offsets,
 assigned to older requests first; mismatches and already claimed UUIDs are skipped.
 Commands and unknown outcomes still use first-eligible-user-only evidence.
 Substrings never count; combined or differently recorded input may stay unobserved.
+
+For plain Claude text sends (including Proceed), a separate notice can appear
+under the exact observed prompt: **Delivered. CLI turn ended without a reply or
+recorded tool activity.** It is not an assistant reply, a rejection, or proof
+that nothing happened outside the transcript. It never retries or restores
+Proceed. A later, distinct human prompt starts its own reply group.
+
+This requires two stable reads at least a second apart of the same linked
+human prompt, request bookkeeping, clean stop-hook summary and duration record.
+One recognized native no-output recovery companion may precede the stop.
+Outgoing request snapshots can repeat prior messages and tool results; they
+are not new output. Unknown records still invalidate the check.
+
+A different notice says **Delivered. CLI used tools but ended without a final
+reply.** It requires matched foreground calls and results, including parallel
+results outside the displayed branch, followed by an unanswered request and
+native no-output recovery. For a verified local peer request there is no
+Harken delivery receipt or visible prompt. Only while that turn is current,
+Harken shows **Peer request: CLI used tools but ended without a final reply.**
+It does not display the private request or attach it to a previous prompt.
+Neither notice reports task success, generates a reply or resends anything.
+Busy or input waits, background jobs, errors, interruptions, compaction,
+ambiguous or incomplete evidence do not qualify. Idle and elapsed time are never enough.
+The check uses the current bounded transcript and up to 128 recent matching
+receipts. Other CLI formats, commands, attachments and missing evidence may
+produce no notice. A late answer on the same turn invalidates the notice.
 
 Restoring PR review controls requires an unambiguous match between a review or
 re-review receipt and the saved conversation. Ordinary submissions do not use
@@ -64,8 +138,7 @@ loses durable duplicate protection. See [Reconciliation](reconciliation.md).
 There is no Harken scheduler or queue control. Existing SQLite queue/attachment
 items remain intact, paused and inert, with no automatic resend, migration, or
 deletion. GET/POST `/api/queue` return 410 Gone; native `queue_action` is removed.
-Use matching 0.4.x UI/server/native components, not the unchanged published
-0.2.3 packages. See [CLI-Owned Handling](queue.md).
+Use matching 0.5.x UI/server/native components. See [CLI-Owned Handling](queue.md).
 
 ## Proposed Atomic Backend Contract (Not an Existing API)
 

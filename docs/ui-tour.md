@@ -2,12 +2,11 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-This guide describes the 0.4.0 Beta release candidate. Its screenshots were
-regenerated from the matching 0.4.0 browser UI with synthetic fixtures on
-December 23, 2026, including the current Settings, PR panel and waiting music.
-The published 0.2.3 packages remain unchanged; current behavior requires
-matching 0.4.x UI/server/native components. Release preparation does not mean
-new installers have been published.
+This guide describes Harken 0.5.0. Its screenshots were
+generated from the 0.4.0 browser UI with synthetic fixtures on
+December 23, 2026. The PR screenshots show the earlier layout; the Next Step
+column and filters described below are new in 0.5.0. Current behavior requires
+matching 0.5.x UI/server/native components.
 
 The images use synthetic sessions, conversation text, model labels, and a
 generated example image. No real prompts, credentials, internal hostnames,
@@ -20,7 +19,7 @@ real-device audio/network validation.
 Numbered, searchable threads stay beside the conversation. Responses support
 Markdown, code, links, timestamps, and per-response Read aloud controls. The
 composer grows when a draft needs more room. Sidebar status can include a compact
-background-shell count: `idle1`, `working2`, `quiet1`, or `blocked1`. No suffix
+background-shell count: `idle1`, `done1`, `working2`, `quiet1`, or `blocked1`. No suffix
 means no current count is available, not proof that every background job ended.
 This is a best-effort Claude CLI footer hint, separate from the unread-response
 dot, and never changes input, voice, or music readiness. Hover/accessibility text
@@ -221,12 +220,19 @@ stay intact, paused and inert with no automatic resend, migration, or deletion. 
 
 ## Automatic and Pinned Thread Names
 
-Threads default to **Auto**, following the current native terminal title delivered
-by Herdr. Harken does not generate titles or make additional model calls. Native
-CLI title updates follow that CLI's own timing; Harken shows them on its normal
-thread refresh. When no live Claude title is available, saved session metadata
-is a fallback, not a promise of a continuously updating topic. Codex titles follow
-its available native title; Harken does not add a separate title generator.
+Threads default to **Auto**. A new temporary Herdr title replaces the native
+terminal title. A later native title change takes over even before the temporary
+title expires. Clearing or expiring the temporary title restores the current
+native title. Status changes and unchanged polls do not affect the choice.
+
+Harken compares title values on thread refresh, not timestamps. A
+temporary title already present when a thread is first seen, including after a
+server restart, is used until it clears or the native title changes. It may be
+outdated if the tool that set it does not clear it. A new session in the same
+pane keeps its native title instead. When both change in one refresh, their
+order is unknown and the native title wins. When neither
+live title is available, Claude sessions can fall back to saved session metadata.
+Harken does not generate titles or make additional model calls.
 
 To keep Claude Code's automatic topic title even after using `/rename` or
 `--name`, set `"terminalTitleFromRename": false` in your Claude Code settings.
@@ -236,7 +242,7 @@ See the [Claude Code settings reference](https://code.claude.com/docs/en/setting
 
 For a fixed Harken label, open **Settings > Session > Thread name**, choose
 **Pinned**, enter up to 120 UTF-8 bytes of printable text, and select **Save name**.
-Choose **Auto** and save to follow the native title again. Preferences are shared
+Choose **Auto** and save to follow automatic title changes again. Preferences are shared
 through the same server's private state directory and survive Harken restarts;
 they do not rename native sessions, send prompts, clear unread state, or change
 thread IDs, numbers, order, history, drafts, or routing. A changed session binding
@@ -267,8 +273,11 @@ or unconfirmed actions leave it open. Forwarding a prompt does not mean the PR
 action has completed. Desktop and other browser layouts keep their existing panel
 behavior.
 
-When the producer supplies extra **My Review** context, hover the short label
-(such as `RE-REVIEW R3`) or click/tap it to open the explanation. Keyboard users
+**Review** shows the review status. **Next Step** shows what the producer
+recommends for you, not a button to perform it. Use **All**, **Needs Me**,
+**Mine** or **Reviewing** to filter the same snapshot. Drafts have no actions.
+Hover or expand **Next Step** for Created, My Review history and other steps.
+A dash means no current recommendation was supplied, not that work is done. Keyboard users
 can focus the disclosure and press Enter/Space. Explicit timestamps, including
 `Last reviewed ... UTC`, display in the viewing device's local timezone in both
 tooltips and expanded details. Full timestamp Created/Updated labels do too;
@@ -277,7 +286,7 @@ candidate timestamps also use device-local time. Stored values and comparisons
 are never changed. Raw conversation text and code are not rewritten.
 The producer owns round, request,
 thread-count and last-review meanings; Harken never derives them from the label.
-Old snapshots without details stay unchanged, and opening details sends no action.
+Opening details sends no action.
 
 A producer-verified approval with no follow-ups is green; an approval with
 non-blocking follow-ups is yellow. The short qualifier distinguishes the cases
@@ -294,8 +303,10 @@ failures, changed heads, ownership changes and terminal PR state also explain
 disabled controls. Temporary snapshot failures retry automatically without
 sending an action. **Show newer result** navigates to a newer retained assessment.
 
-Each PR confirmation opens at the top of its message, even if you scrolled
-through the previous one. Confirmations appear just above the action button
+Hover over an enabled PR action for the full request and its limits. The
+confirmation shows the action, exact PR URL and relevant target details, not
+the whole prompt. It opens at the top even if you scrolled through the previous
+one. Confirmations appear just above the action button
 when room permits. With insufficient space,
 they flip below the button or stay within the visible viewport. The dialog
 repositions with scrolling/keyboard/viewport changes, and scrolls long consent
@@ -307,8 +318,8 @@ invalidates consent. Confirmation still forwards only the scoped prompt; it does
 not prove the requested external operation completed. Drafts remain unchanged.
 Generated requests that authorize edits or external actions stay in conversation
 history and out of the composer's Up/Down recall list. Use the current PR
-controls for a new request. **Resolve conversations** shows and forwards the
-selected source SHA so the CLI can stop if the head changes.
+controls for a new request. **Resolve conversations** forwards
+no commit hash. The CLI checks each conversation against the live PR when it runs.
 
 ![Synthetic phone-width browser conversation](images/mobile-conversation.png)
 
@@ -407,10 +418,10 @@ context is persisted. Storage denial falls back to in-page behavior. Desktop
 restoration waits for a verified connection; phone full-screen views still require
 an explicit opening after reload, and accepted iPhone actions return to chat.
 The entire table fits the pane;
-values wrap fully, including Review and My Review statuses. Each PR's actions
+values wrap fully, including Review and Next Step. Each PR's actions
 occupy their own full-width row below its data. Phones open a
 full-screen scrolling project view, in portrait or landscape. Each card shows
-all delivered fields and direct action buttons with full labels that wrap as
+the same columns and applicable direct action buttons with full labels that wrap as
 needed. Your PRs show Show comments, Address comments, Commit & push, Request
 re-review, optional conversation cleanup, and Merge last; other
 PRs show Review, Re-review, conditional Resolve conflicts, Post comments,
@@ -447,8 +458,7 @@ through that exact project's panel, not all repository merges. Entries show link
 title, author, base and merge time; they have no action buttons or update marks
 and do not increase the open-PR count. Entries expire after 72 hours even when
 cached data is shown. Missing legacy history creates no inferred list.
-There is no
-Details toggle, Actions menu, or pagination. Text wraps without hiding metadata,
+There is no Actions menu or pagination. Text wraps without clipping,
 and Close stays available while scrolling through long lists. Close returns
 to the conversation with its draft intact. Settings > Data connectors is setup
 and handoff help only. Refreshing reads delivered data, never starts a collector
@@ -466,7 +476,7 @@ writes require their own confirmation and the CLI's available skills/tools.
 
 ## Screenshot Provenance
 
-The 0.4.0 candidate images were generated by `tests/docs-screenshots.cjs`, which serves repository UI
+The 0.4.0 images were generated by `tests/docs-screenshots.cjs`, which serves repository UI
 files locally, intercepts every API response, rejects mutations and external
 requests, verifies the token field is empty, and captures only synthetic data.
 The example pasted image is drawn in memory. PNGs contain no EXIF/comment data.

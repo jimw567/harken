@@ -10,18 +10,18 @@ async function scenario(browser,base,native,mobile=false){
  page.on('pageerror',error=>errors.push(error.message));
  const read=url=>{
   const parsed=new URL(url,base),p=parsed.pathname;
-  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{order_revision:'1'.repeat(32),threads:fixtures};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false,model:'Test'}]};
   if(p==='/api/models')return{options:[]};
   assert.equal(p,'/api/messages');
   const id=parsed.searchParams.get('thread');
-  return{messages:Array.from({length:40},(_,i)=>({id:id+'-message-'+i,role:i%2?'assistant':'user',text:'Thread '+id+' message '+i+'\n\n'+('Synthetic conversation text for scroll testing. '.repeat(20))+(i===39?'\n\nLatest response revision '+revision:'')}))};
+  return{messages:Array.from({length:40},(_,i)=>({id:id+'-message-'+i,role:i%2?'assistant':'user',text:'Thread '+id+' message '+i+'\n\n'+('Synthetic conversation text for scroll testing. '.repeat(50))+(i===39?'\n\nLatest response revision '+revision:'')}))};
  };
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.5.0',protocol_version:1};
    if(command==='connect')return{};
    assert.equal(command,'get_json');return read(args.path);
   });
@@ -40,7 +40,7 @@ async function scenario(browser,base,native,mobile=false){
   window.scrollCommits=[];
   new MutationObserver(()=>{
    const view=document.getElementById('messages');
-   if(view.querySelectorAll('article').length===40)window.scrollCommits.push({thread:selected,gap:view.scrollHeight-view.clientHeight-view.scrollTop,follow:followConversation});
+   if(view.querySelectorAll('article').length===20)window.scrollCommits.push({thread:selected,gap:view.scrollHeight-view.clientHeight-view.scrollTop,follow:followConversation});
   }).observe(document.getElementById('messages'),{childList:true});
  });
  async function choose(index){
@@ -96,10 +96,10 @@ async function scenario(browser,base,native,mobile=false){
  await page.locator('#prompt').fill('Keep this local draft');
  // Keyboard switching must take the same instant path.
  await page.keyboard.press('Alt+Shift+Digit1');
- await page.waitForFunction(()=>!busy&&selected==='scroll-10'&&document.querySelectorAll('#messages article').length===40);
+ await page.waitForFunction(()=>!busy&&selected==='scroll-10'&&document.querySelectorAll('#messages article').length===20&&visibleHistory.get(scope()+':'+selected).size===40);
  assert((await metrics()).gap<=2);
  await page.keyboard.press('Alt+q');
- await page.waitForFunction(()=>!busy&&selected==='scroll-0'&&document.querySelectorAll('#messages article').length===40);
+ await page.waitForFunction(()=>!busy&&selected==='scroll-0'&&document.querySelectorAll('#messages article').length===20&&visibleHistory.get(scope()+':'+selected).size===40);
  assert.equal(await page.locator('#prompt').inputValue(),'Keep this local draft');
  assert((await metrics()).gap<=2);
  // Background refresh must preserve a user's scrollback instead of snapping down.

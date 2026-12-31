@@ -13,8 +13,8 @@ async function scenario(browser,base,{saved=null,blockedStorage=false,native=fal
   document.execCommand=command=>{if(command!=='copy')return false;if(window.fixtureCopyMode!=='success')return false;window.fixtureCopies.push(document.activeElement.value);return true;};
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{if(window.fixtureCopyMode==='blocked')throw Error('Clipboard denied');window.fixtureCopies.push(text);}}});
  },{saved,blockedStorage});
- const read=endpoint=>new URL(endpoint,base).pathname==='/api/health'?{server_version:'0.4.0',protocol_version:1}:new URL(endpoint,base).pathname==='/api/threads'?{threads:[]}:{};
- if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='app_info')return{version:'0.4.0',protocol_version:1};if(c==='get_json')return read(a.path);throw Error('Unused native operation');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
+ const read=endpoint=>new URL(endpoint,base).pathname==='/api/health'?{server_version:'0.5.0',protocol_version:1}:new URL(endpoint,base).pathname==='/api/threads'?{threads:[]}:{};
+ if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='app_info')return{version:'0.5.0',protocol_version:1};if(c==='get_json')return read(a.path);throw Error('Unused native operation');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
  await page.route('**/api/**',r=>r.request().method()==='GET'?r.fulfill({json:read(r.request().url())}):r.abort());
  async function selectedText(outside=false){return page.evaluate(outside=>{const node=document.createElement('p');node.textContent='Synthetic selected conversation';(outside?document.body:document.getElementById('messages')).append(node);const range=document.createRange();range.selectNodeContents(node);getSelection().removeAllRanges();getSelection().addRange(range);document.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));return node.textContent;},outside);}
  try{

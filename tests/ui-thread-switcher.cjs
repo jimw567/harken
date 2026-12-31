@@ -23,7 +23,7 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,number:i+1,
     const errors=[]; page.on('pageerror',e=>errors.push(e.message));
     let live = [...fixtures], revision='1'.repeat(32);
     await page.route('**/api/**',route=>{
-      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.4.0',protocol_version:1}});
+      if (new URL(route.request().url()).pathname === '/api/health') return route.fulfill({json:{status:'ok',server_version:'0.5.0',protocol_version:1}});
       assert.equal(route.request().method(),'GET');
       const url = new URL(route.request().url());
       if(url.pathname==='/api/threads') return route.fulfill({json:{order_revision:revision,threads:live}});
@@ -103,8 +103,8 @@ const fixtures = Array.from({length:14}, (_, i) => ({id:'session-'+i,number:i+1,
       await desktopPage.addInitScript(({fixtures,mac})=>{
         if(mac) Object.defineProperty(navigator,'platform',{value:'MacIntel'});
         window.__TAURI__={core:{invoke:async(command,args)=>{
-          if(command==='app_info') return {version:'0.4.0',protocol_version:1};
-        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.4.0',protocol_version:1};
+          if(command==='app_info') return {version:'0.5.0',protocol_version:1};
+        if(command==='get_json' && args.path==='/api/health') return {server_version:'0.5.0',protocol_version:1};
         if(command==='get_json') return args.path==='/api/threads'?{order_revision:'1'.repeat(32),threads:fixtures}:args.path.startsWith('/api/submission?')?{submission:null}:{providers:[],messages:[]};
           if(!['connect','disconnect'].includes(command)) throw Error('Unexpected command');
         }}};

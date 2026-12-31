@@ -11,7 +11,7 @@ async function scenario(browser,base,{width=1280,native=false}={}){
  const reference={source:sourceId,path:source.path,revision,line:100,label:'src/example.py:100'};
  const text='See `src/example.py:100` and src/not-supplied.py:23.\n\n```python\ndef hello():\n    return "world <img src=x>"\n```\n\n'+'Some explanation.\n\n'.repeat(70);
  function read(endpoint){const url=new URL(endpoint,base),p=url.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Code fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'},{id:other,title:'Other fixture',project:'/other',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/messages')return{messages:url.searchParams.get('thread')===other?[{id:'other',role:'assistant',text:'Other response.'}]:[{id:'answer',role:'assistant',text,code_references:[reference]}]};
   if(p==='/api/project-prs')return{repository:repo,status:'ok',stale:false,truncated:false,snapshot_id:'e'.repeat(64),items:[{number:42,url:'https://'+repo+'/pull/42',title:'Synthetic PR',state:'OPEN',head_sha:revision,viewer_is_author:false,code_sources:[{...reference,id:sourceId}]}]};
@@ -20,7 +20,7 @@ async function scenario(browser,base,{width=1280,native=false}={}){
   if(p==='/api/submission')return{submission:null};if(p==='/api/dictation/providers')return{providers:[]};return{};
  }
  async function get(endpoint){if(slow&&new URL(endpoint,base).pathname==='/api/code'){slow=false;await new Promise(resolve=>release=resolve);}return read(endpoint);}
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);writes.push(command);throw Error('No mutation');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);writes.push(command);throw Error('No mutation');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.addInitScript(()=>{window.copiedCode=null;Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copiedCode=text;}}});});
  await page.route('**/api/**',async route=>{if(route.request().method()!=='GET'){writes.push(route.request().url());return route.abort();}return route.fulfill({json:await get(route.request().url())});});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}

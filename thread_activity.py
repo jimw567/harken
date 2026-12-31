@@ -20,6 +20,10 @@ visit, and only the current bound token acknowledges a response. None never
 acknowledges. Tokens belong with the exact /messages snapshot rendered by the
 client; listing callers should omit them. No raw session or response is stored.
 
+Quiet starts 30 minutes after the later of the last visit and the latest response.
+Until then recently_completed marks a thread whose response started that period or
+came less than 30 minutes before the last visit. Callers show it only when ready.
+
 Identical polls have no writes except an hourly last-observed heartbeat. Rows
 not observed for 30 days are purged, at most daily per Store, on observation.
 """
@@ -133,9 +137,15 @@ class Store:
 
     @staticmethod
     def _fields(row, now):
-        visited = row['last_visited_at']
+        visited, response = row['last_visited_at'], row['response_at']
+        active = row['first_seen'] if visited is None else visited
+        if response is not None:
+            # A finished reply restarts the timer wherever its prompt came from.
+            active = max(active, response)
+        quiet = now - active >= QUIET_SECONDS
         return dict(unread_response=bool(row['unread_response']), last_visited_at=visited,
-                    quiet=now - (row['first_seen'] if visited is None else visited) >= QUIET_SECONDS,
+                    quiet=quiet,
+                    recently_completed=not quiet and response is not None and active - response < QUIET_SECONDS,
                     unread_response_recent=bool(row['unread_response'] and row['response_at'] is not None
                         and 0 <= now - row['response_at'] < RECENT_RESPONSE_SECONDS),
                     response_token=row['response_token'])

@@ -8,6 +8,10 @@ UI, and native desktop apps.
 
 - **Voice-first interaction:** dictate prompts, hear responses read aloud, or use
   opt-in hands-free mode.
+- **Contextual actions:** click or say **Proceed** for a suggested
+  next step. **Raise PR** for a prepared change and **Restart Harken Server**
+  in the server checkout require separate confirmation. None sends your draft.
+  [Try the buttons, configure Claude Code or Codex, and test new actions](docs/follow-up-actions.md).
 - **Copy and paste screenshots:** copy a screenshot to your clipboard and paste
   it directly into the composer, preview it, and send it with your prompt. Image
   file selection is also available.
@@ -42,23 +46,17 @@ Project PRs panel open alongside it:
 ![Pasted synthetic screenshot preview in the composer](docs/images/screenshot-paste.png)
 
 Both screenshots use synthetic data, not real sessions. The Project PRs image
-shows the development 0.4.0 web UI. The screenshot-paste image is from the
-0.4.0 Beta candidate. See the [illustrated guide](docs/ui-tour.md) for phone
+shows the 0.4.0 web UI, before the **Next Step** column. The screenshot-paste
+image is also from 0.4.0. See the [illustrated guide](docs/ui-tour.md) for phone
 layouts, thread switching, connection settings, voice controls, waiting music,
 and project PR panels. These browser captures do not establish behavior on
 physical devices or in native apps.
 
-## Development 0.4.0 and Published Beta
+## Versions
 
-This checkout documents development **0.4.0**, a breaking API change requiring
-matching **0.4.x UI, server, and native client** components. The public **0.2.3**
-packages linked below remain old and unmodified; installing them does not provide
-the architecture described here. No 0.4.0 release download is published here.
-
-**0.4.0 Beta release preparation is draft, not a readiness or publication claim.**
-Read the [draft release notes and 0.2.3 migration](docs/releases/0.4.0.md) and
-[release preparation gates](docs/releasing.md). Final-main tests and native CI
-packaging remain pending; the published 0.2.3 downloads below are unchanged.
+This checkout is **0.5.0 Beta**. The server, UI and desktop app must all use
+**0.5.x**. See [what changed and how to upgrade](docs/releases/0.5.0.md).
+Published packages are on the [releases page](https://github.com/jimw567/harken/releases).
 
 Harken connects mobile and desktop browsers and native Windows and macOS apps to
 existing Herdr-hosted coding sessions. It does not start a replacement agent.
@@ -81,8 +79,8 @@ Upgrading from TCP? Follow [transport migration](SECURITY.md#transport-migration
 **before stopping the old server**. Disable old forwards and proxy upstreams first.
 
 The server requires Linux, Python 3.10+, compatible Herdr metadata, and an
-existing session. For development 0.4.0 use this source checkout and matching
-rebuilt clients. Use Herdr 0.9.5 or a compatible [private prompt socket](docs/integration-findings.md). Install
+existing session. To run 0.5.0 from source, use this checkout and matching
+clients. Use Herdr 0.9.5 or a compatible [private prompt socket](docs/integration-findings.md). Install
 into your preferred Python environment, then start it explicitly:
 
 ```sh
@@ -96,12 +94,12 @@ outside HOME and temporary cleanup. Every server startup requires `--state-dir`;
 there is no default location or read-only server mode. See the storage guidance
 below before starting.
 
-The unchanged **0.2.3 beta** wheel and unsigned Windows installer remain on the
-[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.2.3). To install
-that old server instead, use the following URL only with matching 0.2.x clients:
+The published **0.4.0 Beta** server, Windows installer and macOS apps are on its
+[GitHub release](https://github.com/jimw567/harken/releases/tag/v0.4.0). To install
+that server instead, use the following URL only with matching 0.4.x clients:
 
 ```sh
-python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
+python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.4.0/harken_server-0.4.0-py3-none-any.whl
 ```
 
 Windows runs the desktop client, not the Linux session host. The unsigned
@@ -115,16 +113,16 @@ downloads; startup never downloads them automatically.
 
 ## macOS desktop app
 
-The 0.4.0 release workflow prepares separate native app ZIPs, not a universal
-binary or DMG. These are expected asset names, **not available downloads**:
+Each release provides separate native app ZIPs, not a universal binary or DMG.
+For 0.5.0 the file names are:
 
-- Apple Silicon (ARM64): `Harken_0.4.0_aarch64.app.zip`.
-- Intel (x86_64): `Harken_0.4.0_x86_64.app.zip`. The bundled on-device Whisper
+- Apple Silicon (ARM64): `Harken_0.5.0_aarch64.app.zip`.
+- Intel (x86_64): `Harken_0.5.0_x86_64.app.zip`. The bundled on-device Whisper
   backend requires AVX2, FMA, F16C, and BMI2. The macOS version alone does not
   establish CPU compatibility. If your Mac lacks these features, use the browser
   client instead of relying on this desktop build.
 
-Once published, choose the architecture shown in About This Mac, verify the
+Once your version is on the releases page, choose the architecture shown in About This Mac, verify the
 release's `SHA256SUMS.txt`, unzip, and move `Harken.app` to Applications. The app
 is ad-hoc signed, not Developer ID signed or notarized; Gatekeeper may block first
 launch. If you trust the verified download, follow Apple's standard

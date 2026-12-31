@@ -64,7 +64,7 @@ or interrupts an agent. The composer shows a timer while recording, then
 transcription finishes, fails or is canceled, even with Settings closed.
 The transcript appends only when the original thread is still selected and
 editable; otherwise review it under Voice settings and results. No automatic
-Send action occurs. In development 0.4.0 there is no Harken scheduler or queue;
+Send action occurs. There is no Harken scheduler or queue;
 an explicit Send forwards ordinary input once even while working/running, and
 the native CLI owns when to process it. Closing settings does not stop the mic.
 

@@ -12,13 +12,18 @@ async function scenario(browser,base,native){
  messages.find(m=>m.id==='u3').timestamp=new Date(now-24*hour).toISOString();
  page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(now=>{Date.now=()=>now;},now);
- const read=url=>{const p=new URL(url,base).pathname;if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};if(p==='/api/threads')return{threads:[{id:'retention',title:'Retention fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};if(p==='/api/submission')return{submission:null};if(p==='/api/dictation/providers')return{providers:[]};if(p==='/api/models')return{options:[]};return{messages};};
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
+ const read=url=>{const p=new URL(url,base).pathname;if(p==='/api/health')return{status:'ok',server_version:'0.5.0',protocol_version:1};if(p==='/api/threads')return{threads:[{id:'retention',title:'Retention fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};if(p==='/api/submission')return{submission:null};if(p==='/api/dictation/providers')return{providers:[]};if(p==='/api/models')return{options:[]};return{messages};};
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>{window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}};});}
  await page.route('**/api/**',route=>{if(route.request().method()!=='GET'){mutations.push(route.request().url());return route.abort();}return route.fulfill({json:read(route.request().url())});});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.locator('button.thread').click();await page.waitForFunction(()=>!busy&&document.querySelectorAll('#messages article').length>0);
  const ids=()=>page.evaluate(()=>[...visibleHistory.get(scope()+':'+selected).keys()]);
  let retained=await ids();assert.equal(retained.length,22*4);assert(retained.includes('u2')&&retained.includes('u3'));assert(!retained.includes('u0')&&!retained.includes('u1')&&!retained.includes('u4'));
+ assert.equal(await page.locator('#messages article.user').count(),5);
+ for(const count of [40,60,80,88]){
+  await page.locator('#messages').evaluate(view=>{view.scrollTop=0;});
+  await page.waitForFunction(n=>document.querySelectorAll('#messages article').length===n,count);
+ }
  assert.equal(await page.locator('#messages article.user').count(),22);
  await page.locator('#prompt').fill('Unsent draft must remain');
  // Seed obsolete and protected readback entries, plus a delivery record.

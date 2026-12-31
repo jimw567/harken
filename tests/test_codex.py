@@ -388,6 +388,101 @@ class CodexStructuredTests(unittest.TestCase):
         return dict(type='response_item',timestamp='2026-12-20T20:00:01Z',payload=dict(type='message',id=uid,role='assistant',
             phase='final_answer',content=[dict(type='output_text',text=text)]))
 
+    def test_display_only_endings_never_offer_proceed(self):
+        for text in ('Your turn: Reload the page.', 'Authorization required: Reply restart.',
+                     'Your turn: Reload the page.\n\nNext: Test.'):
+            self.write(dict(type='session_meta', payload={'id': self.sid}),
+                       dict(type='event_msg', payload=dict(type='task_started', turn_id='turn')),
+                       self.user('u', 'Question'), self.answer('a', text),
+                       dict(type='event_msg', payload=dict(type='task_complete', turn_id='turn', last_agent_message=text)))
+            result = adapter.recent(self.path, server.display_text, self.sid)
+            self.assertEqual(result['messages'][-1]['text'], text)
+            self.assertEqual(result['final_response'], result['messages'][-1]['id'])
+            self.assertIsNone(server.proceed_id(self.agent, result), text)
+
+    def raise_pr_offer(self, journal):
+        result = adapter.recent(self.path, server.display_text, self.sid)
+        journal.offer_proceed(self.agent, result)
+        self.assertFalse({'proceed_id', 'restart_id'} & result.keys())
+        return result.get('raise_pr_id')
+
+    def prepared_pr(self):
+        journal = server.SubmissionJournal(Path(self.temp.name)/'state')
+        text = 'PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main\n\n' + server.RAISE_PR_LINE
+        self.append(dict(type='event_msg', payload=dict(type='task_started', turn_id='turn')),
+                    self.user('u', 'Prepare the change.'), self.answer('a', text))
+        self.assertIsNone(self.raise_pr_offer(journal))
+        self.append(dict(type='event_msg', payload=dict(type='task_complete', turn_id='turn', last_agent_message=text)))
+        rid = self.raise_pr_offer(journal)
+        self.assertIsNotNone(rid)
+        return journal, dict(thread=self.agent['id'], request_id=rid, text='raise PR')
+
+    def test_raise_pr_only_for_current_completed_turn(self):
+        journal, payload = self.prepared_pr()
+        self.append(dict(type='event_msg', payload=dict(type='task_started', turn_id='new')))
+        self.assertIsNone(self.raise_pr_offer(journal))
+        self.append(dict(type='event_msg', payload=dict(type='turn_aborted', turn_id='new')))
+        self.assertIsNone(self.raise_pr_offer(journal))
+        with patch.object(adapter, 'verified', return_value=self.current), patch.object(adapter, 'ready'), patch.object(server, 'run') as run:
+            self.assertEqual(journal.send(payload, [self.agent])['state'], 'rejected')
+            run.assert_not_called()
+
+    def test_raise_pr_dispatches_only_the_literal_reply_once(self):
+        journal, payload = self.prepared_pr()
+        with patch.object(adapter, 'verified', return_value=self.current), patch.object(adapter, 'ready') as ready, patch.object(server, 'run') as run:
+            for _ in range(2):
+                self.assertEqual(journal.send(payload, [self.agent])['state'], 'accepted')
+            ready.assert_called_once_with(run, self.agent, busy=False)
+            run.assert_called_once_with('--session', 'fixture', 'agent', 'prompt', 'w1:p1', 'raise PR')
+        self.assertIsNone(self.raise_pr_offer(journal))
+
+    def test_restart_only_for_completed_answer_in_server_checkout(self):
+        journal = server.SubmissionJournal(Path(self.temp.name)/'state')
+        def offer():
+            result = adapter.recent(self.path, server.display_text, self.sid)
+            journal.offer_proceed(self.agent, result)
+            self.assertNotIn('proceed_id', result)
+            return result.get('restart_id')
+        self.write(dict(type='session_meta', payload={'id':self.sid}),
+                   dict(type='event_msg', payload=dict(type='task_started', turn_id='turn')),
+                   self.user('u','Question'), self.answer('a', server.RESTART_LINE))
+        self.agent['project'] = str(server.ROOT)
+        self.assertIsNone(offer())
+        self.append(dict(type='event_msg', payload=dict(type='task_complete', turn_id='turn', last_agent_message=server.RESTART_LINE)))
+        rid = offer()
+        self.assertIsNotNone(rid)
+        self.agent['project'] = str(server.ROOT / 'other')
+        self.assertIsNone(offer())
+        self.agent['project'] = str(server.ROOT)
+        payload = dict(thread=self.agent['id'], request_id=rid, text=server.RESTART_TEXT)
+        with patch.object(server.codex_adapter, 'verified', return_value=self.current), patch.object(server.codex_adapter, 'ready') as ready, patch.object(server, 'run') as run:
+            self.assertEqual(journal.send(payload, [self.agent])['state'], 'accepted')
+            ready.assert_called_once_with(run, self.agent, busy=False)
+            run.assert_called_once_with('--session', 'fixture', 'agent', 'prompt', 'w1:p1', payload['text'])
+        self.assertIsNone(offer())
+
+    def test_proceed_only_for_successful_final_answer_in_current_turn(self):
+        text = 'Next: Check the sample.'
+        def current():
+            return server.proceed_id(self.agent, adapter.recent(self.path, server.display_text, self.sid))
+        for phase, end in [('commentary','task_complete'), (None,'task_complete'), ('final_answer','turn_aborted'),
+                           ('final_answer','task_complete')]:
+            answer = self.answer('a', text)
+            answer['payload']['phase'] = phase
+            self.write(dict(type='session_meta',payload={'id':self.sid}),
+                       dict(type='event_msg', payload=dict(type='task_started', turn_id='turn')), self.user('u','Question'), answer)
+            self.assertIsNone(current())
+            self.append(dict(type='event_msg', payload=dict(type=end, turn_id='turn', last_agent_message=text)))
+            self.assertEqual(current() is not None, phase == 'final_answer' and end == 'task_complete')
+        journal = server.SubmissionJournal(Path(self.temp.name)/'state')
+        payload = dict(thread=self.agent['id'], request_id=current(), text='Proceed with the suggested next step in your preceding response.')
+        with patch.object(server.codex_adapter, 'verified', return_value=self.current), patch.object(server.codex_adapter, 'ready') as ready, patch.object(server, 'run') as run:
+            self.assertEqual(journal.send(payload, [self.agent])['state'], 'accepted')
+            ready.assert_called_once_with(run, self.agent, busy=False)
+            run.assert_called_once_with('--session', 'fixture', 'agent', 'prompt', 'w1:p1', payload['text'])
+        self.append(dict(type='event_msg', payload=dict(type='task_started', turn_id='another')))
+        self.assertIsNone(current())
+
     def test_exact_rollout_metadata_ambiguity_symlink_and_wrong_id_rejected(self):
         self.assertEqual(adapter.transcript(self.sid,self.home),self.path.resolve())
         self.write(dict(type='session_meta',payload={'id':str(uuid.uuid4())}))

@@ -5,12 +5,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const root=path.resolve(__dirname,'../ui'),first='a'.repeat(64),second='b'.repeat(64),one='1'.repeat(64),two='2'.repeat(64);
 async function scenario(browser,base,{native=false,width=1280}={}){
  const context=await browser.newContext({viewport:{width,height:900}}),pages=[],errors=[],unexpected=[],posts=[];
- const state={unread:true,token:one,quiet:false,visited:null,recent:true};
+ const state={unread:true,token:one,quiet:false,visited:null,recent:true,status:'done',completed:undefined};
  let holdMessages=false,releaseMessages=null,enabled=true,hidden=false;
- const rows=()=>[{id:first,number:1,title:'Response fixture',project:'/fixture',cli:'claude',server:'fixture',status:'done',unread_response:state.unread,unread_response_recent:state.recent,quiet:state.quiet,last_visited_at:state.visited},
+ const rows=()=>[{id:first,number:1,title:'Response fixture',project:'/fixture',cli:'claude',server:'fixture',status:state.status,recently_completed:state.completed,unread_response:state.unread,unread_response_recent:state.recent,quiet:state.quiet,last_visited_at:state.visited},
  {id:second,number:2,title:'Quiet fixture',project:'/fixture-two',cli:'claude',server:'fixture',status:'idle',unread_response:false,quiet:true}];
  async function read(endpoint){const url=new URL(endpoint,base),p=url.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:rows(),thread_activity_enabled:enabled};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[]};
@@ -29,7 +29,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  }
  async function page(){
   const p=await context.newPage();pages.push(p);p.on('pageerror',error=>errors.push(error.message));
-  if(native){await p.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Not configured');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='thread_activity')return post(args.payload);unexpected.push(command);throw Error('Unexpected mutation');});await p.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+  if(native){await p.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Not configured');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='thread_activity')return post(args.payload);unexpected.push(command);throw Error('Unexpected mutation');});await p.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
   await p.route('**/api/**',async route=>{const req=route.request(),url=new URL(req.url());if(req.method()==='GET')return route.fulfill({json:await read(url.href)});if(url.pathname==='/api/thread-activity')return route.fulfill({json:await post(req.postDataJSON())});unexpected.push(url.pathname);return route.abort();});
   await p.goto(base+'/#token=fixture');if(native){await p.locator('#ssh-target').fill('fixture.example');await p.locator('#server-token').fill('fixture');await p.locator('#connect-button').click();}
   await p.waitForFunction(()=>threads.length===2&&!busy);return p;
@@ -50,6 +50,21 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  assert.equal(await firstState.evaluate(node=>getComputedStyle(node,'::before').backgroundColor),'rgb(255, 230, 0)','Unknown age stays yellow, never falsely recent');
  state.recent=true;await refresh(p);
  assert.equal(await secondState.evaluate(node=>getComputedStyle(node,'::before').content),'none','No dot at all for read threads');
+ // Work started outside Harken: Working, then Done at once, then Quiet.
+ Object.assign(state,{status:'working',quiet:true,unread:false});await refresh(p);
+ assert.equal(await firstState.textContent(),'working');
+ Object.assign(state,{status:'done',quiet:false,completed:true,unread:true});
+ for(let poll=0;poll<2;poll++){await refresh(p);assert.equal(await firstState.textContent(),'done');}
+ assert.equal(await firstState.getAttribute('data-unread-age'),'recent');
+ assert.match(await firstState.getAttribute('aria-label'),/^done, Unread response - less than 2 hours old/);
+ state.unread=false;await refresh(p);
+ assert.equal(await firstState.textContent(),'done','Reading the reply keeps Done');
+ assert.equal(await firstState.evaluate(node=>getComputedStyle(node,'::before').content),'none');
+ Object.assign(state,{quiet:true,completed:false,unread:true});await refresh(p);
+ assert.equal(await firstState.textContent(),'quiet');
+ assert.equal(await firstState.getAttribute('data-unread-age'),'recent','Quiet does not clear or age the dot');
+ Object.assign(state,{quiet:false,completed:undefined});await refresh(p);
+ assert.equal(await firstState.textContent(),'idle');
  assert.equal(posts.length,0,'Listing never counts as a visit');
  if(width<=650){await p.locator('#sidebar-toggle').click();await p.screenshot({path:path.join(process.env.TMPDIR||os.tmpdir(),'thread-activity-sidebar.png')});await p.locator('#sidebar-close').click();}
  await p.evaluate(()=>{threads[0].status='running';threads[0].background_shells=2;threads[1].status='blocked';navigation();});

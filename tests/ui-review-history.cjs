@@ -17,7 +17,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(10000);
  async function get(endpoint){
   const parsed=new URL(endpoint,base),p=parsed.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Review fixture',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other fixture',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};
   if(p==='/api/project-prs'){
@@ -31,7 +31,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  if(native){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
    if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');
-   if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);
+   if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return get(args.path);
    if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});
    if(command==='project_prs_seen')return ack(args.payload);unexpected.push(command);throw Error('Unexpected native action');
   });
@@ -172,6 +172,9 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   assert.equal(await buttons(fresh[1].id).locator('[data-pr-action]:enabled').count(),0,'Attempt retires old review controls, not proof of posting');
   assert.equal(await page.locator('#prompt').inputValue(),'Keep my unsent draft');submission=null;messages.push({id:'saved-post-attempt',role:'user',text:sends[0].text},{id:'saved-post-answer',role:'assistant',text:'The requested posting result is reported here.'},...unrelated(5));await refresh();
   assert.equal(await buttons(fresh[1].id).locator('[data-pr-action]:enabled').count(),0);assert.equal(await article(fresh[1].id).locator('.language-harken-pr-review').count(),0,'No raw footer resurrection after posting and chat');
+  // Bring the older PR back into the DOM via the same scroll as a reader.
+  await page.locator('#messages').evaluate(view=>{view.scrollTop=0;});
+  await article(second[1].id).waitFor({state:'attached'});
   assert.equal(await buttons(second[1].id).locator('[data-pr-action=post]').isEnabled(),true,'Posting one PR cannot retire another PR');
 
   // A native terminal posting attempt also retires same-PR actions conservatively.

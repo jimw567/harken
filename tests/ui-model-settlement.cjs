@@ -12,7 +12,7 @@ async function scenario(browser,base,width,native,cli){
  page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{const original=window.setInterval;window.setInterval=(fn,...args)=>fn.name==='refresh'?0:original(fn,...args);});
  async function read(endpoint){const u=new URL(endpoint,base),p=u.pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,title:'Model request fixture',project,server:'fixture',pane:'p1',cli,status:'idle',codex_send:true,capabilities:{structured_messages:true,change_model:true,commands:[]}},{id:other,title:'Other thread',project:'/other',server:'fixture',pane:'p2',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission:u.searchParams.get('thread')===id?submission:null};
   if(p==='/api/models')return{options:[{model:'fixture-old',label:'Old model'},{model:'fixture-next',label:'Next model'}]};
@@ -34,7 +34,7 @@ async function scenario(browser,base,width,native,cli){
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{
   if(c==='native_stt_status'||c==='native_voices')throw Error('Outside fixture');
-  if(c==='app_info')return{version:'0.4.0',protocol_version:1};if(c==='connect')return{};
+  if(c==='app_info')return{version:'0.5.0',protocol_version:1};if(c==='connect')return{};
   if(c==='get_json')return read(a.path);
   if(c==='model_select')return write({thread:a.thread,request_id:a.requestId,model:a.model});
   if(c==='disconnect')return{};

@@ -25,15 +25,37 @@ function installFixture(id) {
     const {pathname, searchParams} = new URL(url, location.href);
     const request = `${options.method || 'GET'} ${pathname}`;
     switch (request) {
-      case 'GET /api/health': return json({status: 'ok', protocol_version: 1, server_version: '0.4.0'});
+      case 'GET /api/health': return json({status: 'ok', protocol_version: 1, server_version: '0.5.0'});
       case 'GET /api/threads': return json({threads: [{id, number: 1, title: 'Fixture', project: '/fixture',
         server: 'main', cli: 'claude', status: submission && !fixture.answer ? 'working' : 'idle'}]});
       case 'GET /api/models': return json({options: []});
       case 'GET /api/dictation/providers': return json({providers: [
         {id: 'local', configured: true, local: true, has_cost: false, model: 'fixture'},
       ]});
-      case 'GET /api/submission': await delay(135); return json({submission});
+      case 'GET /api/submission':
+        await delay(135);
+        // The first prompt is observed as soon as its saved answer arrives,
+        // before hands-free starts recording and pins the next enabled button.
+        if (fixture.step && fixture.answer && submission?.state === 'accepted') {
+          submission = {...submission,state:'observed',observed_uuid:'echo'};
+        }
+        return json({submission});
       case 'GET /api/messages': {
+        if (fixture.step) {
+          if (fixture.hold && !searchParams.has('revision')) await new Promise(resolve => { fixture.release = resolve; });
+          if (fixture.step.id === 'second') {
+            // The latest recommendation survived compaction; its prompt is no
+            // longer in the fresh transcript, including at spoken preflight.
+            return json({messages:[fixture.step], proceed_id:fixture.proceedId, final_response:'second',
+              revision:'second'});
+          }
+          const rows = messages.concat(fixture.step);
+          if (fixture.step.id === 'raise') return json({messages:rows, final_response:'raise',
+            raise_pr_id:'00000000-0000-8000-8000-000000000005', revision:'raise'});
+          if (fixture.step.id === 'restart') return json({messages:rows, final_response:'restart',
+            restart_id:'00000000-0000-8000-8000-000000000004', revision:'restart'});
+          return json({messages: rows, proceed_id: fixture.proceedId, revision: rows.at(-1).id});
+        }
         // Keep the receipt and history reads separated by several paint frames.
         await delay(400);
         const revision = fixture.answer ? 'b'.repeat(64) : id;
@@ -61,6 +83,11 @@ function installFixture(id) {
         const body = JSON.parse(options.body);
         fixture.sends.push(body);
         submission = {thread: id, request_id: body.request_id, state: 'accepted'};
+        if (fixture.silent) {
+          submission = {...submission, state:'observed', observed_uuid:'quiet'};
+          fixture.step.push({role:'user',id:'quiet',text:body.text,silent_turn:true});
+          fixture.proceedId = null;
+        }
         return json({submission});
       }
     }
@@ -252,7 +279,107 @@ async function checkRotation(page, width) {
   await draft.blur();
 }
 
-async function scenario(browser, width) {
+async function proceedScenario(page) {
+  const draft = page.locator('#prompt'), mic = page.locator('#dict-record');
+  const proceed = page.getByRole('button', {name:'Proceed', exact:true});
+  const recording = () => page.locator('#dict-record.recording').waitFor();
+  const phrase = async text => {
+    await recording();
+    await page.evaluate(() => { vadVoice = 150; dictStop(); });
+    await page.waitForFunction(() => Boolean(fixture.reply));
+    await page.evaluate(value => fixture.reply(value), text);
+  };
+  const first = '00000000-0000-8000-8000-000000000001';
+  for (const [id, text] of [['user-step','Your turn: Reload the page.'],
+      ['permission','Authorization required: Reply restart to restart the service.'],
+      ['raise','PR scope: forge.example/dev/sample:topic -> forge.example/team/sample:main\n\n' +
+        'Authorization required: Reply "raise PR" to commit, push and raise the prepared PR against the specified fork using the PR skill.'],
+      ['restart','Authorization required: Reply rhs to restart the Harken backend with its existing settings.']]) {
+    await page.evaluate(step => { fixture.step = step; }, {id, role:'assistant', text});
+    const row = page.locator(`article[data-message-id="${id}"]`);
+    await row.locator('.markdown strong').waitFor();
+    if (id==='restart') await row.getByRole('button',{name:'Restart Harken Server',exact:true}).waitFor();
+    if (id==='raise') await row.getByRole('button',{name:'Raise PR',exact:true}).waitFor();
+    assert.equal(await proceed.count(),0);
+    await row.getByRole('button',{name:'Read aloud'}).click();
+    // Paragraphs in the rendered Markdown are separated by one newline.
+    await page.waitForFunction(value => fixture.speech.at(-1) === value && !speaking, text.replace('\n\n', '\n'));
+    await page.locator('#handsfree').tap(); await phrase('Proceed'); await recording();
+    assert(await page.locator('#pr-confirm-dialog').isHidden());
+    assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
+    assert.equal(await draft.inputValue(),'');
+    await page.locator('#handsfree').tap();
+    await page.waitForFunction(() => !handsfree && !dictPending && !voiceCuePending);
+  }
+  await page.evaluate(id => {
+    fixture.proceedId = id;
+    fixture.step = {id:'first',role:'assistant',text:'Next: Inspect the sample.'};
+  }, first);
+  await proceed.waitFor();
+  await mic.tap(); await recording(); await mic.tap();
+  await page.waitForFunction(() => Boolean(fixture.reply));
+  await page.evaluate(() => fixture.reply('Proceed'));
+  await page.waitForFunction(() => document.querySelector('#prompt').value === 'Proceed' && !dictPending && !voiceCuePending);
+  await page.locator('#handsfree').tap();
+  for (const text of ['Please proceed', 'How should we proceed?', 'Next']) await phrase(text);
+  await recording();
+  const expected = 'Proceed\nPlease proceed\nHow should we proceed?\nNext';
+  assert.equal(await draft.inputValue(),expected);
+  assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
+  // Replace the recommendation while a clip is being transcribed. Same text,
+  // different turn: not an authorization for the replacement.
+  await page.evaluate(() => { vadVoice = 150; dictStop(); });
+  await page.waitForFunction(() => Boolean(fixture.reply));
+  await page.evaluate(() => { fixture.step.id='second'; fixture.proceedId=fixture.proceedId.slice(0,-1)+'2'; });
+  await page.locator('article[data-message-id="second"] .proceed-action').waitFor();
+  await page.evaluate(() => fixture.reply('Proceed.'));
+  await recording();
+  assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
+  assert.equal(await draft.inputValue(),expected);
+  await page.evaluate(() => { fixture.hold = true; });
+  await phrase('Proceed');
+  await page.waitForFunction(() => Boolean(fixture.release));
+  await page.locator('#handsfree').tap();
+  await page.evaluate(() => { fixture.hold = false; fixture.release(); });
+  await page.waitForFunction(() => !dictPending && !resultCheck && !handsfree);
+  assert.deepEqual(await page.evaluate(() => fixture.sends),[]);
+  await page.locator('#handsfree').tap(); await phrase('Proceed.');
+  await page.waitForFunction(() => fixture.speech.includes('Over and out'));
+  const body = {thread, request_id:first.slice(0,-1)+'2', text:'Proceed with the suggested next step in your preceding response.'};
+  assert.deepEqual(await page.evaluate(() => fixture.sends),[body]);
+  assert.equal(await draft.inputValue(),expected);
+  assert.equal(await page.locator('#recording-progress').isVisible(),false);
+  await page.evaluate(() => {
+    fixture.answer = 'Next: Compare the results.';
+    fixture.step = [{...fixture.step}, {id:'echo',role:'user',text:fixture.sends[0].text},
+      {id:'next',role:'assistant',text:fixture.answer}];
+    fixture.proceedId=fixture.proceedId.slice(0,-1)+'3';
+  });
+  await page.waitForFunction(() => Boolean(fixture.finishReading));
+  assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Next: Compare the results.');
+  await page.evaluate(() => fixture.finishReading()); await recording();
+  assert.equal(await draft.inputValue(),expected);
+  assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Draft ready');
+  assert.equal(await page.evaluate(() => fixture.speech.filter(t => t === 'Over and out').length), 1);
+  assert.equal(await page.evaluate(() => fixture.sends.length),1);
+  // The next request ends entirely between idle polls. No new assistant
+  // signature or busy sample can release hands-free for this one.
+  await page.evaluate(() => { fixture.silent = true; });
+  await page.waitForFunction(() => document.querySelector('.proceed-action button:enabled'));
+  if (page.viewportSize().width === 390) await proceed.click();
+  else await phrase('Proceed.');
+  await page.waitForFunction(() => fixture.sends.length === 2);
+  assert.deepEqual(await page.evaluate(() => fixture.sends[1]), {...body,request_id:first.slice(0,-1)+'3'});
+  await page.locator('article[data-message-id="quiet"] .silent-turn').waitFor();
+  await recording();
+  assert.equal(await draft.inputValue(),expected);
+  assert.equal(await proceed.count(),0);
+  assert.equal(await page.evaluate(() => fixture.sends.length),2);
+  assert.equal(await page.evaluate(() => fixture.speech.at(-1)), 'Draft ready');
+  await mic.tap();
+}
+
+async function scenario(browser, width, proceedOnly = false) {
   const page = await browser.newPage({viewport: {width, height: 844}, isMobile: true, hasTouch: true, deviceScaleFactor: 3});
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -274,8 +401,22 @@ async function scenario(browser, width) {
   });
   await page.addInitScript(installFixture, thread);
   await page.goto('https://fixture.invalid/#token=synthetic');
+  await page.locator('#messages article[data-message-id="m31"]').waitFor();
+  assert.equal(await page.locator('#messages article').count(),20);
+  // Let the initial bottom-follow frame finish before the simulated scroll up.
+  await page.locator('#messages').evaluate(async view => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    view.scrollTop = 0;
+  });
   await page.locator('#messages article').nth(31).waitFor();
+  await page.locator('#messages').evaluate(view => { view.scrollTop = view.scrollHeight; view.dispatchEvent(new Event('scroll')); });
   assert.equal(await page.evaluate(() => innerWidth), width);
+  if (proceedOnly) {
+    await proceedScenario(page);
+    assert.deepEqual([...errors, ...await page.evaluate(() => fixture.errors)], []);
+    await page.close(); console.log(`PASS: Proceed ${engine} ${width}px voice, late results, cancellation and readback`);
+    return;
+  }
   await checkRotation(page, width);
   const mic = page.locator('#dict-record'), draft = page.locator('#prompt');
   const timer = page.locator('#recording-progress'), progress = page.locator('.composer #transcription-progress');
@@ -298,7 +439,7 @@ async function scenario(browser, width) {
   await draft.fill('Original');
   for (const autoStop of [true, false]) {
     if (!autoStop) await draft.fill('');
-    await mic.click();
+    await mic.tap();
     await mic.locator('.dict-stop').waitFor();
     await recording(autoStop ? 'Original' : '', false);
     assert.equal(await mic.getAttribute('aria-label'), 'Stop recording and transcribe');
@@ -306,7 +447,7 @@ async function scenario(browser, width) {
     if (autoStop) {
       await page.evaluate(() => { fixture.offset = 30000; });
     } else {
-      await mic.click();
+      await mic.tap();
     }
     await page.waitForFunction(() => Boolean(fixture.reply));
     await page.evaluate(() => { fixture.offset = 0; });
@@ -317,7 +458,7 @@ async function scenario(browser, width) {
     console.log(engine, width, autoStop ? 'auto-stop' : 'manual stop', result);
     assert.equal(await draft.inputValue(), autoStop ? 'Original' : '');
     if (autoStop) {
-      await mic.click();
+      await mic.tap();
       assert.equal(await progress.isVisible(), false, 'Cancel must not wait for the provider');
     }
     await page.evaluate(text => fixture.reply(text), autoStop ? 'Late result' : 'Review this');
@@ -328,7 +469,7 @@ async function scenario(browser, width) {
   assert.equal(await page.locator('#voice-feedback').isVisible(), false);
   const edited = 'Review this change.';
   await draft.fill(edited);
-  await page.locator('#handsfree').click();
+  await page.locator('#handsfree').tap();
   await ready.filter({hasText: /^Draft ready/}).waitFor();
   assert.equal(await draft.inputValue(), edited);
   // Use the real speech/pause detector and recorder restart. The startup hint
@@ -379,7 +520,7 @@ async function scenario(browser, width) {
   await recording(expected, true);
   await say('Next');
   await say('One more phrase.');
-  await mic.click();
+  await mic.tap();
   await timer.waitFor({state: 'hidden'});
   assert.equal(await draft.inputValue(), expected, 'Stop must preserve the entire unsent draft');
   const state = await page.evaluate(() => ({clips: fixture.clips, sends: fixture.sends, speech: fixture.speech, errors: fixture.errors}));
@@ -395,6 +536,7 @@ async function scenario(browser, width) {
 (async () => {
   const browser = await playwright[engine].launch({headless: true});
   try {
+    for (const width of [320, 390, 430]) await scenario(browser, width, true);
     for (const width of [320, 390, 430]) await scenario(browser, width);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

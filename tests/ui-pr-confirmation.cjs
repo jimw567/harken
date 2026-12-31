@@ -12,9 +12,9 @@ async function scenario(browser,base,width,native=false){
   policy_sha256:'a'.repeat(64),evidence_sha256:'f'.repeat(64),executor:{state:'SUPPORTED',reasons:[]},
   required_approvals:1,qualifying_approvals:1,conversation_required:false,unresolved:0};
  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',()=>{throw Error('PR action used a browser-native dialog');});
- function read(endpoint){const p=new URL(endpoint,base).pathname;if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Fixture',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other',project:'/other',cli:'claude',status:'idle'}]};if(p==='/api/project-prs')return data;if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};return{messages:[]};}
+ function read(endpoint){const p=new URL(endpoint,base).pathname;if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};if(p==='/api/threads')return{project_prs_enabled:true,threads:[{id,title:'Fixture',project:'/fixture',cli:'claude',status:'idle'},{id:other,title:'Other',project:'/other',cli:'claude',status:'idle'}]};if(p==='/api/project-prs')return data;if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};return{messages:[]};}
  function send(payload){sends.push(payload);submission={thread:id,request_id:payload.request_id,state:'accepted'};return{submission};}
- if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='native_stt_status'||c==='native_voices')throw Error('Outside fixture');if(c==='app_info')return{version:'0.4.0',protocol_version:1};if(c==='connect')return{};if(c==='get_json')return read(a.path);if(c==='send_prompt')return send({thread:a.thread,request_id:a.requestId,text:a.text});throw Error('Unexpected mutation '+c);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(c,a)=>{if(c==='native_stt_status'||c==='native_voices')throw Error('Outside fixture');if(c==='app_info')return{version:'0.5.0',protocol_version:1};if(c==='connect')return{};if(c==='get_json')return read(a.path);if(c==='send_prompt')return send({thread:a.thread,request_id:a.requestId,text:a.text});throw Error('Unexpected mutation '+c);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(c,a)=>window.fixtureInvoke(c,a)}});}
  await page.route('**/api/**',r=>{if(r.request().method()==='GET')return r.fulfill({json:read(r.request().url())});assert.equal(new URL(r.request().url()).pathname,'/api/send');return r.fulfill({json:send(r.request().postDataJSON())});});
  try{
   await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));await page.locator('#prompt').fill('Keep the unsent draft');await page.evaluate(()=>{const file=new File(['fixture'],'fixture.png',{type:'image/png'});screenshotDrafts.set(selected,{file,url:URL.createObjectURL(file)});composer();});
@@ -22,18 +22,23 @@ async function scenario(browser,base,width,native=false){
   const dialog=page.locator('#pr-confirm-dialog'),confirm=page.locator('#pr-confirm-accept'),cancel=page.locator('#pr-confirm-cancel');
   async function open(){await page.locator('[data-pr-action=merge]').click();await dialog.waitFor({state:'visible'});assert.equal(await dialog.evaluate(n=>n.matches(':modal')),true);assert.equal(await page.evaluate(()=>document.activeElement.id),'pr-confirm-cancel');assert.equal(sends.length,0);}
   async function geometry(){await page.waitForFunction(()=>{positionPrConfirmation();const d=prConfirmDialog.getBoundingClientRect();return d.y>=15&&d.bottom<=innerHeight-15;});const g=await page.evaluate(()=>{const d=prConfirmDialog.getBoundingClientRect(),a=currentProjectPrButton(pendingPrConfirmation.button).getBoundingClientRect(),b=$('pr-confirm-accept').getBoundingClientRect();return{placement:prConfirmDialog.dataset.placement,d:{x:d.x,y:d.y,right:d.right,bottom:d.bottom,height:d.height},a:{top:a.top,bottom:a.bottom},b:{top:b.top,bottom:b.bottom},w:innerWidth,h:innerHeight};});assert(g.d.x>=15&&g.d.right<=g.w-15);assert(g.d.y>=15&&g.d.bottom<=g.h-15);assert(g.b.bottom<=g.d.bottom&&g.b.top>=g.d.y);if(g.placement==='above-action')assert(Math.abs(g.d.bottom-(g.a.top-12))<=1,'Dialog ends just above the action button');if(g.placement==='below-action')assert(Math.abs(g.d.y-(g.a.bottom+12))<=1,'Insufficient space flips below the same button');return g;}
-  await open();await geometry();if(process.env.CONFIRM_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.CONFIRM_SCREENSHOT_DIR,'confirmation-'+(native?'native':width)+'.png')});assert.match(await page.locator('#pr-confirm-message').textContent(),/one real forge merge/);assert.equal(await page.locator('#pr-confirm-message a').count(),0,'Consent is literal text');
+  await open();await geometry();if(process.env.CONFIRM_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.CONFIRM_SCREENSHOT_DIR,'confirmation-'+(native?'native':width)+'.png')});assert.equal(await page.locator('#pr-confirm-message').innerText(),`Merge this PR? The source branch may be auto-deleted.\n${url}\nTarget branch: main\nSelected source head: ${head}`);assert.equal(await page.locator('#pr-confirm-message a').count(),0,'Consent is literal text');
   await cancel.click();
   if(width===320){
    await page.setViewportSize({width,height:568});
-   await open();
-   const message=page.locator('#pr-confirm-message');
-   assert(await message.evaluate(n=>{n.scrollTop=n.scrollHeight;return n.scrollTop>0;}));
-   await cancel.click();
    const original=structuredClone(data.items[0]);
    async function replaceRow(row){
     data.items[0]=row;await page.locator('#project-prs-refresh').click();await page.waitForFunction(()=>!projectPrsRequest);
    }
+   // Normal consent now fits. Exercise scroll reset with a long valid target.
+   // Wide glyphs overflow with either engine's font metrics.
+   const target='release/'+'W'.repeat(192);
+   await replaceRow({...original,merge_readiness:{...original.merge_readiness,base_ref:target}});
+   await open();
+   const message=page.locator('#pr-confirm-message');
+   assert((await message.innerText()).includes(target));
+   assert(await message.evaluate(n=>{n.scrollTop=n.scrollHeight;return n.scrollTop>0;}));
+   await cancel.click();
    await replaceRow({...original,number:43,url:url.replace('/42','/43'),merge_readiness:{...original.merge_readiness,base_ref:'release'}});
    await open();
    assert.match(await message.innerText(),/pull\/43\nTarget branch: release/);

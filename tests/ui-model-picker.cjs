@@ -12,7 +12,7 @@ async function scenario(browser,base,{width=1280,height=900,native=false,cli='cl
  page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(()=>{const original=setInterval;window.setInterval=(fn,...args)=>fn.name==='refresh'?0:original(fn,...args);});
  async function read(endpoint){const url=new URL(endpoint,base),route=url.pathname;
-  if(route==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(route==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(route==='/api/threads')return{threads:[{id,title:'Picker fixture',project,server:'fixture',pane:'p1',cli,status,codex_send:true,capabilities:{structured_messages:true,change_model:true}},{id:other,title:'Other thread',project:'/workspace/other',server:'fixture',pane:'p2',cli,status:'idle',codex_send:true,capabilities:{structured_messages:true,change_model:true}}]};
   if(route==='/api/models'){
    if(catalogMode==='failure')throw Error('Synthetic missing catalog');
@@ -29,7 +29,7 @@ async function scenario(browser,base,{width=1280,height=900,native=false,cli='cl
   return{submission};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect'||command==='disconnect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect'||command==='disconnect')return{};
   if(command==='get_json')return read(args.path);
   if(command==='model_select')return write({thread:args.thread,model:args.model,request_id:args.requestId});
   if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');

@@ -13,7 +13,7 @@ jobs:
   test:
     # Playwright 1.58.2 supports Ubuntu 24.04, not 26.04.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -61,6 +61,26 @@ jobs:
               grep -q "^PASS: $engine ${width}px " "$TMPDIR/$engine.log"
               grep -q "^PASS: $engine ${width}px " "$TMPDIR/limit-$engine.log"
             done
+          done
+      - name: Check action and layout suites in WebKit
+        run: |
+          set -euo pipefail
+          unset CHROME_BIN
+          # The next step runs these same suites in Chromium.
+          for suite in \
+            composer-arrows \
+            pr-confirmation \
+            pr-next-step \
+            pr-prompts \
+            pr-revalidation \
+            proceed \
+            prompt-tint \
+            raise-pr \
+            restart-action \
+            sidebar-focus \
+            silent-turn \
+            thread-window; do
+            HARKEN_BROWSER=webkit node "tests/ui-$suite.cjs"
           done
       - name: Check all scripts and run remaining Chromium suites
         run: |

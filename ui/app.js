@@ -167,7 +167,7 @@ let nativeProvider = null;
 let nativeRecorder = false;
 let connectionGeneration = 0;
 // Release identity of these bundled UI assets; checked against package metadata in tests.
-const UI_VERSION = '0.4.0', PROTOCOL_VERSION = 1;
+const UI_VERSION = '0.5.0', PROTOCOL_VERSION = 1;
 $('release-label').textContent = `Beta v${UI_VERSION}`;
 // Strict SemVer, including valid optional prerelease/build identifiers. Compare
 // canonical decimal components as strings to avoid numeric precision loss.
@@ -524,7 +524,7 @@ function sidebarStatus(thread) {
   if (thread.status === 'blocked') return 'blocked';
   if (!['idle','done'].includes(thread.status)) return 'unknown';
   if (sidebarLoopStatus(thread)?.pending) return 'looping';
-  return thread.quiet === true ? 'quiet' : 'idle';
+  return thread.quiet === true ? 'quiet' : thread.recently_completed === true ? 'done' : 'idle';
 }
 function sidebarBackgroundShells(thread) {
   return Number.isSafeInteger(thread.background_shells) && thread.background_shells > 0 && thread.background_shells <= 999 ? thread.background_shells : 0;
@@ -790,6 +790,7 @@ let followConversation = true;
     const rewrapped = width !== view.clientWidth;
     width = view.clientWidth; height = view.clientHeight;
     if (followConversation) {
+      fillHistoryViewport(view);
       view.scrollTop = view.scrollHeight;
     } else if (rewrapped && anchor?.row.parentElement === view) {
       const box = anchor.row.getBoundingClientRect();
@@ -807,6 +808,7 @@ let followConversation = true;
   view.addEventListener('scroll', () => {
     if (reposition() || view.scrollTop === resizedTop) return;
     resizedTop = null;
+    if (view.scrollTop <= 80 && view.scrollTop < view.scrollHeight - view.clientHeight - 1) prependHistory(view);
     followConversation = view.scrollHeight - view.scrollTop - view.clientHeight < 100;
     anchor = null;
     if (followConversation) return;
@@ -935,8 +937,34 @@ projectPrsToggle.setAttribute('aria-controls', 'project-prs-panel'); projectPrsT
 projectPrsToggle.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>';
 $('settings-trigger').before(projectPrsToggle);
 const projectPrsDialog = document.createElement('dialog'); projectPrsDialog.id = 'project-prs-dialog'; projectPrsDialog.setAttribute('aria-labelledby', 'project-prs-title');
-projectPrsDialog.innerHTML = '<div class="settings-header"><div class="project-prs-heading"><h2 id="project-prs-title">Project PRs</h2><span id="project-prs-project"></span></div><div class="project-prs-header-actions"><button id="project-prs-reset-width" type="button" title="Split chat and data equally">Reset width</button><button id="project-prs-close" type="button" aria-label="Close Project PRs" autofocus>Close</button></div></div><div class="project-prs-body"><div id="project-prs-summary"><span id="project-prs-count"></span><span id="project-prs-repo"></span><span id="project-prs-freshness"></span></div><p id="project-prs-status" role="status"></p><div id="project-prs-table-scroll" tabindex="0" role="region" aria-label="Project pull requests table"><table id="project-prs-table"><thead><tr><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Base</th><th scope="col">State</th><th scope="col">Review</th><th scope="col">My Review</th><th scope="col">CI</th><th scope="col">Created</th><th scope="col">Updated</th></tr></thead><tbody id="project-prs-items"></tbody></table></div><button id="project-prs-refresh" type="button">Refresh snapshot</button></div>';
+projectPrsDialog.innerHTML = '<div class="settings-header"><div class="project-prs-heading"><h2 id="project-prs-title">Project PRs</h2><span id="project-prs-project"></span></div><div class="project-prs-header-actions"><button id="project-prs-reset-width" type="button" title="Split chat and data equally">Reset width</button><button id="project-prs-close" type="button" aria-label="Close Project PRs" autofocus>Close</button></div></div><div class="project-prs-body"><div id="project-prs-summary"><span id="project-prs-count"></span><span id="project-prs-repo"></span><span id="project-prs-freshness"></span></div><p id="project-prs-status" role="status"></p><div id="project-prs-table-scroll" tabindex="0" role="region" aria-label="Project pull requests table"><table id="project-prs-table"><thead><tr><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Base</th><th scope="col">State</th><th scope="col">Review</th><th scope="col">CI</th><th scope="col">Next Step</th><th scope="col">Updated</th></tr></thead><tbody id="project-prs-items"></tbody></table></div><button id="project-prs-refresh" type="button">Refresh snapshot</button></div>';
 document.body.append(projectPrsDialog);
+const projectPrFilters = document.createElement('div');
+projectPrFilters.id = 'project-prs-filters';
+projectPrFilters.setAttribute('role','group');
+projectPrFilters.setAttribute('aria-label','Filter pull requests');
+$('project-prs-summary').after(projectPrFilters);
+for (const [value,label] of [['all','All'],['needs','Needs Me'],['mine','Mine'],['reviewing','Reviewing']]) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.value = value; button.textContent = label;
+  button.setAttribute('aria-pressed', String(value === 'all'));
+  button.onclick = () => filterProjectPrs(value);
+  projectPrFilters.append(button);
+}
+// Keep the paired action rows and their original guarded contexts intact.
+function filterProjectPrs(value = projectPrFilters.querySelector('[aria-pressed=true]').value) {
+  for (const button of projectPrFilters.children) button.setAttribute('aria-pressed', String(value === button.value));
+  let count = 0;
+  const list = $('project-prs-items');
+  for (const row of list.querySelectorAll('.project-pr-data-row')) {
+    const show = value === 'all' || (value === 'needs' ? row.dataset.needsMe === 'true' : row.dataset.role === value);
+    row.hidden = row.nextElementSibling.hidden = !show;
+    if (show) count++;
+  }
+  for (const row of list.querySelectorAll('.project-pr-recent-heading,.project-pr-merged-row')) row.hidden = value !== 'all';
+  const total = $('project-prs-count');
+  if (total.dataset.total) total.textContent = (value === 'all' ? '' : count + ' of ') + total.dataset.total;
+}
 const projectPrsDock = document.createElement('section'); projectPrsDock.id = 'project-prs-panel'; projectPrsDock.hidden = true;
 projectPrsDock.setAttribute('role','complementary'); projectPrsDock.setAttribute('aria-labelledby','project-prs-title');
 document.body.append(projectPrsDock);
@@ -1095,6 +1123,7 @@ function projectPrsIsOpen() { return projectPrsSideOpen || projectPrsDialog.open
 function resetProjectPrsData() {
   clearProjectPrsRequest(); projectPrsThread = null; projectPrsViewedSnapshot = null;
   $('project-prs-items').replaceChildren(); $('project-prs-refresh').disabled = false;
+  delete $('project-prs-count').dataset.total; filterProjectPrs('all');
   for (const id of ['count', 'repo', 'freshness', 'status']) {
     $('project-prs-' + id).textContent = ''; $('project-prs-' + id).removeAttribute('title');
   }
@@ -1210,18 +1239,38 @@ function renderProjectTitle(cell, title, links) {
     cell.append(link);
   }
 }
+// The external PR skill enforces this message-only gate, never the cached panel.
+const reviewerDMRule = 'Verify live review history per recipient. Skip effective approvals on any head or uncertain evidence.';
+const reviewerDMConsent = 'Before each DM, verify live review history for that recipient. Skip effective approvals even on earlier heads, or uncertain identity or history. Dismissed or superseded approvals do not count.';
 function projectPrActionPrompt(action, url, legacyReview = false) {
   if (['review','rereview'].includes(action) && !legacyReview) return projectPrReviewPrompt(action,url);
   if (action === 'show-comments' && !legacyReview) return projectPrShowCommentsPrompt(url);
   if (action === 'approve') return 'Use the PR skill to approve ' + url + '.\n- Work: Complete any missing current-head review and verify my feedback. Approve only with complete coverage. After confirmed approval, send one short linked note to the verified author through this skill only. Both actions authorized. No separate send or uncertain retry.\n- Limits: I explicitly permit only independently verified non-blocking P3 issues to remain unresolved; blocking or unreviewed work may not. Pin the reviewed SHA; stop if the live head moved.\n- Result: Actual approval, accepted limitations and notification outcomes, then Status and Next lines.';
   if (action === 'post') return 'Use the PR skill to post comments for ' + url + '.\n- Work: Revalidate/deduplicate this conversation\'s verified, unposted review findings. Post inline, or in the review summary where no honest inline location exists. After confirmed posting, message the verified author. These actions are authorized without asking again.\n- Limits: No new review, code changes or unrelated actions.\n- Result: Actual posting/notification outcomes, then Status and Next lines.';
-  if (action === 'request-rereview') return 'Use the PR skill request-rereview workflow for my PR ' + url + '.\n- Work: Verify ownership and the current head, then request re-review from eligible human reviewers whose effective review still requests changes. These requests are authorized without asking again.\n- Notify: After a confirmed or verified already-pending request, optionally send one short linked DM using an available configured messaging skill and independently verified recipient. This notification is authorized, but missing messaging support or identity verification must not block the forge request; report it as skipped.\n- Limits: Skip duplicate requests and reviewers who already reviewed this head. No code changes, commits, pushes, comments, review dismissal, conversation resolution, approval, merge, skill installation or unrelated actions.\n- Result: Per-reviewer request and notification outcomes, then Status and Next lines.';
+  if (action === 'request-rereview') return 'Use the PR skill request-rereview workflow for my PR ' + url + '.\n- Work: Verify ownership and the current head, then request re-review from eligible human reviewers whose effective review still requests changes. These requests are authorized without asking again.\n- Notify: After a confirmed or verified already-pending request, optionally send one short linked DM using an available configured messaging skill and independently verified recipient. This notification is authorized, but missing messaging support or identity verification must not block the forge request; report it as skipped.\n- DMs: ' + reviewerDMRule + '\n- Limits: Skip duplicate requests and reviewers who already reviewed this head. No code changes, commits, pushes, comments, review dismissal, conversation resolution, approval, merge, skill installation or unrelated actions.\n- Result: Per-reviewer request and notification outcomes, then Status and Next lines.';
   if (action === 'merge') return 'Use the PR skill to merge PR ' + url + '.\n- Work: Verify live identity, normal merge permission, required approvals/checks, branch policies and mergeability; merge once only if all gates pass. This merge is authorized without asking again.\n- Limits: Require --head and --target-ref in both merge phases; stop if either pin is unsupported or mismatched. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes or unrelated actions.\n- Result: Actual merge outcome, then Status and Next lines.';
-  if (action === 'resolve-conflicts') return projectPrActionTask(action,url)
-    .replace('These local steps are authorized without asking again.', 'Select an already-authorized, compatible, available runner and stage/test the exact candidate there when needed. These steps are authorized without asking again.')
-    .replace('No commit, push, PR merge, or remote write.', 'No commit, push, PR merge, or forge write.');
-  if (action === 'address-comments' && !legacyReview) return projectPrAddressPrompt(url);
-  if (['approve','post','commit-push','resolve-comments','resolve-conflicts'].includes(action)) return projectPrActionTask(action,url);
+  if (action === 'address-comments' && !legacyReview) return 'Address reviewer comments on my PR ' + url + '.'
+    + '\n- Work: Use the PR skill. Fix valid feedback and run relevant tests.'
+    + '\n- Setup: Prepare the PR branch. I authorize creating an isolated local worktree if needed.'
+    + '\n- Limits: Preserve unrelated work. No commits, pushes, or external changes.'
+    + '\n- Result: Use the Harken completion contract.';
+  if (action === 'commit-push') return 'Commit and push the prepared local fixes for my PR ' + url + '.'
+    + '\n- Work: Use the PR skill in the prepared checkout/worktree. I authorize tests, staging fixes, commit and push to the PR source branch.'
+    + '\n- Notify: Only after confirmed push, request re-review and message applicable reviewers. Both authorized.'
+    + '\n- DMs: ' + reviewerDMRule
+    + '\n- Limits: Preserve unrelated work. No force push or unrelated actions.'
+    + '\n- Result: Push, requests, DMs.';
+  if (action === 'resolve-comments') return 'Use the PR skill resolve-comments workflow for my approved PR ' + url + '.'
+    + '\n- Work: Fetch the latest PR data, commits and complete discussion now. Verify each whole eligible thread against that live head. I authorize resolving only fully addressed threads.'
+    + '\n- Check: Recheck ownership, approval, head and discussion before each write.'
+    + '\n- Limits: No edits, commits, pushes, comments, messages, approval or merge.'
+    + '\n- Result: Resolved/skipped/blocked.';
+  if (action === 'resolve-conflicts') return 'Resolve merge conflicts for ' + url + ' using the PR skill.'
+    + '\n- Work: Verify PR/source access, fetch verified refs, create isolated scratch worktrees as needed, resolve/stage conflicts, and test.'
+    + '\n- Tests: Select an already-authorized, compatible, available runner and stage/test the exact candidate there when needed. These steps are authorized without asking again.'
+    + '\n- Target: Use the directly fetched live target tip; keep the source head pinned. Retry target-only movement up to twice in fresh worktrees, preserving prior work.'
+    + '\n- Limits: Preserve unrelated work and normal security checks. No commit, push, PR merge, or forge write.'
+    + '\n- Result: Use the Harken completion contract and report the actual base SHA used.';
   return projectPrLegacyActionPrompt(action, url, legacyReview);
 }
 function projectPrShowCommentsPrompt(url, legacyVerdict = false) {
@@ -1230,7 +1279,8 @@ function projectPrShowCommentsPrompt(url, legacyVerdict = false) {
 function projectPrReviewPrompt(action, url, legacyVerdict = false) {
   return (action === 'rereview' ? 'Re-review ' : 'Review ') + url + ' using the PR skill and a read-only subagent.\n- Work: ' + (action === 'rereview' ? 'Verify prior feedback and assess only subsequent changes plus relevant validation evidence.' : 'Assess current changes and relevant validation evidence.') + '\n- Limits: No code changes or external actions, including thread resolution.\n- Result: Use the Harken completion contract with final Status and ' + (legacyVerdict ? 'Verdict' : 'Next') + ' lines.';
 }
-function projectPrAddressPrompt(url, prepareWorktree = true) {
+// The two saved prose versions differ in worktree consent. Never send either.
+function projectPrSavedAddressPrompt(url, prepareWorktree) {
   const preparation = prepareWorktree ? ' Prepare the PR branch; creating an isolated local worktree if needed is explicitly authorized, without asking again.' : '';
   return 'Address reviewer comments on my PR ' + url + '. Use the PR skill. Fix valid feedback, run relevant tests, and preserve unrelated work.' + preparation + ' No commits, pushes, or external changes. Use the Harken completion contract.';
 }
@@ -1269,24 +1319,33 @@ function projectPrActionOwnershipBlock(context, action) {
   if (typeof context.viewerIsAuthor !== 'boolean') return 'PR ownership is unknown. Ask the snapshot producer to include viewer_is_author.';
   return own !== context.viewerIsAuthor ? (own ? 'This action is for your own PRs.' : 'Review, approval, and posting review comments are not available on your own PRs.') : null;
 }
+// These outcomes are already shown in the result. Keep them on disabled
+// buttons, separate from operational problems that need a visible notice.
+const prOutcomeBlocks = {
+  incomplete:'The requested PR work is unfinished; no next-action recommendation was established.',
+  comments:'No actionable reviewer comments were reported.',
+  fixes:'No verified local fixes are ready to publish.',
+  approval:'The review does not recommend approval.'
+};
 function projectPrActionBlock(context, action) {
   const thread = threads.find(item => item.id === selected);
   if (context.source === 'conversation') {
     const reviewView = [...conversationReviewViews.values()].find(view => view.context === context);
     if (reviewView?.candidate.continuityReason) return reviewView.candidate.continuityReason;
     if (conversationReviewRetired.has(reviewView?.key)) return 'A later PR action was requested; completion is not confirmed. Earlier actions are disabled to prevent replay.';
-    if (!reviewView || reviewView.loading
+    if (!reviewView || reviewView.loading || conversationReviewView?.revision !== projectPrRevision
         || !conversationReviewVerified || context.selectionEpoch !== threadSelectionEpoch
         || !(context.review?.kind === 'show-comments' ? ['address-comments'] : ['address-comments','resolve-conflicts'].includes(context.review?.kind) ? ['commit-push'] : ['approve','post','rereview']).includes(action)) return 'PR completion view changed. Wait for fresh verification.';
     if (reviewView.mappingReason) return reviewView.mappingReason;
-    if (!context.review || context.review.outcome === 'incomplete') return 'The requested PR work is unfinished; no next-action recommendation was established.';
-    if (action === 'address-comments' && context.review.outcome !== 'comments') return 'No actionable reviewer comments were reported.';
-    if (action === 'commit-push' && context.review.outcome !== 'ready') return 'No verified local fixes are ready to publish.';
-    if (action === 'approve' && !['approve','nonblocking'].includes(context.review.outcome)) return 'The review does not recommend approval.';
+    if (!context.review || context.review.outcome === 'incomplete') return prOutcomeBlocks.incomplete;
+    if (action === 'address-comments' && context.review.outcome !== 'comments') return prOutcomeBlocks.comments;
+    if (action === 'commit-push' && context.review.outcome !== 'ready') return prOutcomeBlocks.fixes;
+    if (action === 'approve' && !['approve','nonblocking'].includes(context.review.outcome)) return prOutcomeBlocks.approval;
     if ((['review','rereview'].includes(context.review?.kind) || context.headSha) && context.headSha !== context.assessedHeadSha) return 'The delivered PR head does not match this assessment. The CLI must verify the current head before acting.';
     if (context.state === 'MERGED' || context.state === 'CLOSED') return 'PR is '+context.state.toLowerCase()+'. Historical actions are disabled.';
     if (context.status !== 'ok' || context.stale !== false || context.truncated !== false) return 'A fresh complete project snapshot is required.';
   } else if (!projectPrsIsOpen() || projectPrsRequest || context.epoch !== projectPrsEpoch) return 'Project view changed. Refresh the snapshot before acting.';
+  else if (projectPrsViewedSnapshot?.invalidated) return projectPrsViewedSnapshot.invalidated;
   if (!projectPrsEnabled || context.thread !== selected || context.generation !== connectionGeneration || context.endpoint !== scope()
       || context.project !== thread?.project) return 'Project view changed. Refresh the snapshot before acting.';
   if (!supportsThreadAction('project_pr_actions', thread)) return 'PR actions are unavailable for this session.';
@@ -1312,14 +1371,19 @@ function projectPrActionBlock(context, action) {
     if (reason) return reason;
   }
   if (action === 'resolve-comments') {
-    const value = context.resolution;
-    if (context.status !== 'ok' || context.stale !== false || context.truncated !== false) return 'Resolve conversations requires a fresh complete snapshot.';
-    if (!value || !value.complete || value.head_sha !== context.headSha) return 'Current-head conversation resolution metadata is unavailable or incomplete.';
-    if (value.review_decision !== 'APPROVED') return 'Resolve conversations is available only after the PR is approved.';
-    if (!value.unresolved) return 'No unresolved reviewer conversations remain.';
-    if (!value.can_resolve) return 'Permission to resolve the outstanding conversations is unverified.';
+    const reason = projectPrResolutionBlock(context);
+    if (reason) return reason;
   }
   return submissionBlockReason(projectPrActionPrompt(action,context.url)) || null;
+}
+function projectPrResolutionBlock(context) {
+  const value = context.resolution;
+  if (context.status !== 'ok' || context.stale !== false || context.truncated !== false) return 'Resolve conversations requires a fresh complete snapshot.';
+  if (!value || !value.complete || value.head_sha !== context.headSha) return 'Current-head conversation resolution metadata is unavailable or incomplete.';
+  if (value.review_decision !== 'APPROVED') return 'Resolve conversations is available only after the PR is approved.';
+  if (!value.unresolved) return 'No unresolved reviewer conversations remain.';
+  if (!value.can_resolve) return 'Permission to resolve the outstanding conversations is unverified.';
+  return null;
 }
 const projectPrCounts = new Map(); // Delivered snapshot sizes, never a live forge query.
 const projectPrActivity = new Map(); // Per-browser convenience, never PR status.
@@ -1349,6 +1413,20 @@ function markProjectPrAction(context, action) {
   try { localStorage.setItem(entry.key, JSON.stringify({snapshot:entry.snapshot, actions:entry.actions})); } catch {}
   updateProjectPrActions();
 }
+// The tooltip retains the exact request and any extra consent details. Only
+// the action, material effects and target belong in the accidental-click guard.
+function projectPrActionDetails(button) {
+  switch (button.dataset.prAction) {
+    case 'approve': return 'Higher-severity or unverified issues and incomplete review coverage still block approval. Approval does not waive test reports.';
+    case 'request-rereview': return reviewerDMConsent + ' No particular messaging provider is required.';
+    case 'commit-push': return button.prContext.review?.kind === 'resolve-conflicts'
+      ? 'Normal merge commit only. No force push, PR merge, messages, or unrelated external actions.' : reviewerDMConsent;
+    case 'resolve-comments': return 'Outdated or approved alone is not proof. Unverified or disputed conversations remain open.';
+    case 'resolve-conflicts': return 'A required test without a permitted runner stays blocked. Publication needs separate confirmation.';
+    case 'merge': return 'One real forge merge only. No notifications.';
+    default: return '';
+  }
+}
 function updateProjectPrActions() {
   // Conversation controls rebuild one result at a time. Validate only after
   // that synchronous batch finishes, not while a sibling is temporarily absent.
@@ -1359,10 +1437,11 @@ function updateProjectPrActions() {
     button.disabled = Boolean(reason);
     const at = button.prContext.activity?.actions[button.prContext.number + ':' + button.dataset.prAction];
     button.classList.toggle('pr-action-sent', Boolean(at));
-    const mergeReason = button.dataset.prAction === 'merge' && reason ? reason : '';
-    button.setAttribute('aria-description', [mergeReason, at ? 'Prompt sent to CLI; action completion not confirmed.' : ''].filter(Boolean).join(' '));
+    button.setAttribute('aria-description', [reason, at ? 'Prompt sent to CLI; action completion not confirmed.' : ''].filter(Boolean).join(' '));
     const sent = at ? ' - Sent at ' + new Date(at).toLocaleString() + ' (prompt forwarded; completion not confirmed)' : '';
-    button.title = (reason ? button.prLabel + ': ' + reason : button.prLabel + ' - ' + button.prPrompt) + sent;
+    const details = reason ? '' : projectPrActionDetails(button);
+    button.title = (reason ? button.prLabel + ': ' + reason : button.prLabel + ' - ' + button.prPrompt)
+      + (details ? '\n' + details : '') + sent;
   }
 }
 // Browser-native confirms cannot be anchored to the action. This modal owns
@@ -1392,6 +1471,7 @@ function finishPrConfirmation(accepted = false) {
   const result = accepted === true && pending.valid();
   if (prConfirmDialog.open) prConfirmDialog.close();
   prConfirmDialog.style.visibility = '';
+  if (pending.button.dataset.followUpId) updateResultButtons();
   const opener = currentProjectPrButton(pending.button);
   if (opener && !opener.closest('dialog:not([open])')) opener.focus({preventScroll:true});
   else restoreNavigationFocus($('settings-trigger'));
@@ -1433,8 +1513,12 @@ function confirmProjectPrAction(message, button) {
     return Boolean(current && current.prContext === context && current.dataset.prAction === action && current.prPrompt === prompt
       && projectPrConsentKey(context,action,prompt) === consent && !projectPrActionBlock(context,action));
   };
-  if (!valid()) return Promise.resolve(false);
+  return confirmThreadAction('Confirm PR action', message, button, valid);
+}
+function confirmThreadAction(title, message, button, valid) {
+  if (pendingPrConfirmation || !valid()) return Promise.resolve(false);
   blurMobileComposer();
+  $('pr-confirm-title').textContent = title;
   $('pr-confirm-message').textContent = message;
   prConfirmDialog.style.visibility = 'hidden';
   return new Promise(resolve => {
@@ -1450,7 +1534,7 @@ function confirmProjectPrAction(message, button) {
 }
 dismissWindows.register('pr-confirmation',{element:prConfirmDialog,isOpen:()=>prConfirmDialog.open,close:()=>finishPrConfirmation(false)});
 $('pr-confirm-cancel').onclick = () => finishPrConfirmation(false);
-$('pr-confirm-accept').onclick = () => finishPrConfirmation(true);
+$('pr-confirm-accept').onclick = event => { if (event.isTrusted) finishPrConfirmation(true); };
 prConfirmDialog.addEventListener('close',()=>{if(!prConfirmDialog.open)finishPrConfirmation(false);});
 prConfirmDialog.addEventListener('keydown',event=>{
   if(event.key!=='Tab'||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return;
@@ -1473,12 +1557,12 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)finishPrCon
 function projectPrMergePrompt({url, headSha, readiness}) {
   const target = readiness?.base_ref;
   if (typeof headSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha) || !validProjectPrBaseRef(target)) return null;
-  return projectPrActionPrompt('merge', url) + '\nSelected source head: ' + headSha + '. Target branch: '
+  return projectPrActionPrompt('merge', url) + '\n- Selected source head: ' + headSha + '. Target branch: '
     + JSON.stringify(target) + '. Stop if the live head or target branch changed.';
 }
 function projectPrPinnedPrompt(action, url, head) {
   return typeof head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)
-    ? projectPrActionPrompt(action, url) + '\nSelected source head: ' + head + '. Stop if the live head changed.' : null;
+    ? projectPrActionPrompt(action, url) + '\n- Selected source head: ' + head + '. Stop if the live head changed.' : null;
 }
 async function submitProjectPrAction(button) {
   const context = button.prContext, prompt = button.prPrompt;
@@ -1496,28 +1580,31 @@ async function submitProjectPrAction(button) {
   }
   if (button.dataset.prAction === 'merge') {
     if (prompt !== projectPrMergePrompt(context)) return;
-    if (!await confirmProjectPrAction('Merge this PR into its target branch?\n\n' + context.url + '\nTarget branch: ' + context.readiness.base_ref + '\nSelected source head: ' + context.headSha + '\n\nThis authorizes one real forge merge after the PR skill verifies live identity, normal merge permission, required approvals/checks, branch policies and mergeability. Stop if the head or target branch changed or any gate is unknown or unmet. Repository-configured source-branch auto-deletion is allowed. No bypass, auto-merge, queue, explicit branch deletion, settings changes, notifications or unrelated actions. Your draft stays unchanged.', button)) return;
+    if (!await confirmProjectPrAction('Merge this PR? The source branch may be auto-deleted.\n' + context.url + '\nTarget branch: ' + context.readiness.base_ref + '\nSelected source head: ' + context.headSha, button)) return;
     if (!stillCurrent() || prompt !== projectPrMergePrompt(context)) return;
   }
   if (button.dataset.prAction === 'request-rereview') {
     if (prompt !== projectPrPinnedPrompt(selectedAction,context.url,context.headSha)) return;
-    if (!await confirmProjectPrAction('Request re-review on this PR?\n\n' + context.url + '\nSelected source head: ' + context.headSha + '\n\nThis authorizes forge review requests to eligible changes-requesting human reviewers after live ownership, head, review-history and permission checks. Already-pending requests and reviewers who already reviewed this head are skipped. Optionally send one short linked DM per eligible reviewer through an available configured messaging skill with verified identity; no messaging support means notification skipped, not a failed review request. No particular messaging provider is required. No code changes, commit, push, comments, review dismissal, conversation resolution, approval, merge or skill installation. Your draft stays unchanged.',button)) return;
+    if (!await confirmProjectPrAction('Request re-review? Eligible reviewers may receive a message.\n' + context.url + '\nSelected source head: ' + context.headSha, button)) return;
     if (!stillCurrent() || prompt !== projectPrPinnedPrompt(selectedAction,context.url,context.headSha)) return;
   }
   if (button.dataset.prAction === 'resolve-conflicts') {
-    if (!await confirmProjectPrAction('Prepare local conflict resolution?\n\n' + context.url + '\n\nAuthorize PR/source-access checks, verified-ref fetches, isolated scratch worktrees if needed, conflict resolution/staging, and relevant tests. Select an already-authorized, compatible, available runner and stage/test the exact candidate there when needed; a required test without a permitted runner stays blocked. Use the live target-branch tip with at most two target-only refresh retries, preserving prior work. Keep the source head pinned and normal security checks active. No commit, push, PR merge, or forge write; publication needs separate confirmation. Your draft stays unchanged.', button)) return;
+    if (!await confirmProjectPrAction('Prepare conflict resolution and tests? No push or merge.\n' + context.url, button)) return;
     if (!stillCurrent()) return;
   }
   if (['approve','post','commit-push','resolve-comments'].includes(button.dataset.prAction)) {
     const commitPush = button.dataset.prAction === 'commit-push', resolve = button.dataset.prAction === 'resolve-comments';
-    const action = resolve ? 'Resolve verified addressed conversations on this approved PR' : commitPush ? (context.review?.kind === 'resolve-conflicts' ? 'Commit and push this prepared conflict resolution' : 'Commit and push local fixes for this PR, request re-review, and message applicable reviewers') : button.dataset.prAction === 'approve' ? 'Approve this PR and notify its author' : 'Post review comments and notify the PR author';
     const conflict = commitPush && context.review?.kind === 'resolve-conflicts';
-    const effect = conflict ? 'This commits the prepared conflict resolution as a normal merge commit and pushes to the verified PR source branch, including another author\'s branch only with live write permission. The CLI must recheck the exact source head, directly fetched live target tip, candidate and tests. Target movement requires fresh preparation, not publication. No force push, PR merge, messages, or unrelated external actions. Your draft stays unchanged.' : resolve ? 'This changes review-thread state on the forge. The CLI must verify approval is still valid and each selected conversation is actually addressed at the unchanged current head. Outdated or approved alone is not proof. Unverified or disputed conversations remain open. No code changes, commit, push, replies, messages, or merge. Your draft stays unchanged.' : commitPush ? 'This asks the current CLI to commit and publish local fixes to this PR\'s source branch after verifying ownership, checkout, change scope, destination, and tests. Only after a confirmed successful push, request re-review and message the applicable verified reviewers. No force push or unrelated external actions. Your draft stays unchanged.' : button.dataset.prAction === 'approve' ? 'This explicitly allows verified non-blocking P3 issues to remain open and be reported. Higher-severity or unverified issues and incomplete review coverage still block approval. Only after confirmed approval, the PR skill sends one short note with a PR link to the verified author. This does not waive test reports. Your draft stays unchanged.' : 'This sends a request to the current CLI to make external GitHub and messaging changes. Your draft stays unchanged.';
-    if (resolve && prompt !== projectPrPinnedPrompt(selectedAction,context.url,context.headSha)) return;
-    const pin = resolve ? '\nSelected source head: ' + context.headSha : '';
-    if (!await confirmProjectPrAction(action + '?\n\n' + context.url + pin + '\n\n' + effect, button)) return;
+    const action = resolve ? 'Resolve verified addressed conversations on this approved PR?'
+      : conflict ? 'Commit and push the prepared conflict resolution to the PR source branch?'
+      : commitPush ? 'Commit and push local fixes, then request re-review and message applicable reviewers?'
+      : selectedAction === 'approve' ? 'Approve this PR and notify its author? Verified non-blocking P3 issues may remain open.'
+      : 'Post review comments and notify the PR author?';
+    // The CLI reads and pins the live head itself. A snapshot SHA may already be old.
+    if (resolve && prompt !== projectPrActionPrompt(selectedAction,context.url)) return;
+    if (!await confirmProjectPrAction(action + '\n' + context.url, button)) return;
     // Confirmation may outlive a snapshot/thread refresh; never use stale consent.
-    if (!stillCurrent() || (resolve && prompt !== projectPrPinnedPrompt(selectedAction,context.url,context.headSha))) return;
+    if (!stillCurrent() || (resolve && prompt !== projectPrActionPrompt(selectedAction,context.url))) return;
   }
   // The shared composer path sends fixed text without touching the draft/image.
   // A row title, producer field, or arbitrary command never becomes a prompt.
@@ -1556,18 +1643,55 @@ let conversationReviewView = null, conversationReviewVerified = false;
 const unverifiedReviewOrigin = 'Action origin unavailable: the originating review request cannot be verified; no mutation is permitted.';
 const conversationReviewViews = new Map(), conversationReviewRetired = new Map();
 let conversationReviewBatchKey = '';
+// Exact export identity and freshness are independent of attention versions.
+let projectPrRevision = null, projectPrReadSequence = 0, projectPrRevisionSequence = 0;
+function projectPrRevisionOf(snapshot) {
+  return JSON.stringify(projectPrSections(snapshot).map(section=>[section.snapshot_id, section.status]));
+}
+function observeProjectPrRevision(revision, sequence) {
+  if (sequence < projectPrRevisionSequence || revision === projectPrRevision) return;
+  projectPrRevisionSequence = sequence;
+  projectPrRevision = revision;
+  // Invalidate the old consent immediately, even while messages are slow. The
+  // open table stays put until explicit Refresh; don't swap rows under a tap.
+  if (conversationReviewView) conversationReviewView.needsRead = true;
+  checkProjectPrPanelRevision();
+  updateProjectPrActions();
+}
+function checkProjectPrPanelRevision() {
+  const panel = projectPrsViewedSnapshot;
+  if (!panel || projectPrRevision === null) return;
+  const status = $('project-prs-status');
+  if (panel.revision === projectPrRevision) {
+    // The exact export these rows show is current again, for example after a brief outage.
+    if (!panel.invalidated) return;
+    if (status.textContent === panel.invalidated) status.textContent = panel.statusText;
+    panel.invalidated = null; return;
+  }
+  if (panel.invalidated) return;
+  panel.statusText = status.textContent;
+  panel.invalidated = 'PR snapshot changed. Refresh the snapshot before acting.';
+  status.textContent = panel.invalidated;
+}
 function conversationReviewDisplayCandidate(message) {
   // Recognize only the complete, exact review grammar. Without a proven origin
   // this is presentation only, never a reason to look backward for consent.
   if (message?.role !== 'assistant' || typeof message.text !== 'string') return null;
-  const footer = marked.lexer(transcriptDisplayText(message)).filter(token => token.type !== 'space').at(-1);
-  if (footer?.type !== 'code' || footer.lang !== 'harken-pr-review' || footer.text.length > 2048) return null;
+  const source = transcriptDisplayText(message);
+  // The required fence language contains this literal even with escaped
+  // punctuation. Avoid a full Markdown parse of every ordinary retained reply.
+  if (!source.includes('harken') || (!source.includes('```') && !source.includes('~~~'))) return null;
+  const footer = marked.lexer(source).filter(token => token.type !== 'space').at(-1);
+  const kinds = {'harken-pr-review':['review','rereview'],'harken-pr-fixes':['address-comments'],
+    'harken-pr-comments':['show-comments'],'harken-pr-conflicts':['resolve-conflicts']}[footer?.lang];
+  if (footer?.type !== 'code' || !kinds || footer.text.length > 2048) return null;
   let value; try { value = JSON.parse(footer.text); } catch { return null; }
-  if (!value || !['review','rereview'].includes(value.kind) || typeof value.url !== 'string') return null;
+  if (!value || !kinds.includes(value.kind) || typeof value.url !== 'string') return null;
   // This synthetic parse validates presentation grammar only. It must neither
   // inherit nor satisfy a real receipt-origin proof, and can never grant actions.
   const displayMessage={...message};delete displayMessage.harken_pr_origin;
-  const candidate = conversationPrCompletionCandidate([{id:'display-only-origin',role:'user',text:projectPrReviewPrompt(value.kind,value.url)},displayMessage]);
+  const candidate = conversationPrCompletionCandidate([{id:'display-only-origin',role:'user',text:value.kind === 'resolve-conflicts' ? projectPrConflictPrompt(value.url,value)
+    : kinds.length > 1 ? projectPrReviewPrompt(value.kind,value.url) : projectPrActionPrompt(value.kind,value.url)},displayMessage]);
   return candidate?.labeled ? {...candidate,displayOnly:true} : null;
 }
 function conversationReviewBoundary(message) {
@@ -1671,7 +1795,7 @@ function conversationReviewHistory(messages, attempts = [], currentMessages = me
     }
     if (candidate) displays.set(message.id,candidate);
     const review = candidate && !candidate.displayOnly && ['review','rereview'].includes(candidate.review.kind) ? candidate : null;
-    const displayOnly = candidate?.displayOnly ? candidate : review ? null : conversationReviewDisplayCandidate(message);
+    const displayOnly = candidate ? (candidate.displayOnly ? candidate : null) : conversationReviewDisplayCandidate(message);
     if (displayOnly) {
       displays.set(message.id,displayOnly);
       const result = displayOnly.review, prior = active.get(result.url);
@@ -1683,7 +1807,7 @@ function conversationReviewHistory(messages, attempts = [], currentMessages = me
         && position.get(prior.messageId) < index
         && prior.review.kind === result.kind && prior.review.number === result.number
         && prior.headSha === result.reviewed_sha && prior.review.outcome === result.outcome;
-      if (prior && !duplicate) retire(result.url,prior,'Superseded: a later result has an unverified origin. Verify the latest work before acting.');
+      if (prior && !duplicate && ['review','rereview'].includes(result.kind)) retire(result.url,prior,'Superseded: a later result has an unverified origin. Verify the latest work before acting.');
     }
     if (review) { const prior=active.get(review.review.url);if(prior&&prior.messageId!==review.messageId)retire(review.review.url,prior,'Superseded by the newer verified review below.'); active.set(review.review.url,review); }
   }
@@ -1749,6 +1873,32 @@ function conversationReviewHistory(messages, attempts = [], currentMessages = me
       :retired.get(candidate.messageId)||'Superseded: this result is no longer the active PR assessment.'}));
   return {displays,candidates:[...active.values()],controls};
 }
+function conversationPrRequest(message) {
+  return Boolean(conversationReviewBoundary(message)) || (message.role === 'user'
+    && /^(?:\/pr$|Address reviewer comments on my PR |Resolve merge conflicts for |Commit and push |Use the PR skill to |Review https:\/\/|Re-review https:\/\/)/.test(transcriptDisplayText(message).trim()));
+}
+function silentAddressPrompt(messages, message) {
+  // The Address comments turn can end without prose, so its result answers the
+  // next ordinary chat message instead. Look back only over such chat, and only
+  // when saved turn endings show that the request itself never got an answer.
+  if (message.response_status === undefined || !message.text.includes('```harken-pr-fixes')) return null;
+  let chat = null;
+  for (let index = messages.length - 2; index >= 0; index--) {
+    const row = messages[index];
+    if (row.role === 'assistant') {
+      if (row.text?.includes('```harken-pr-fixes')) return null;
+      continue;
+    }
+    if (!conversationPrRequest(row)) {
+      if (row.role !== 'user' || row.kind || /^(?:\/|\[Request interrupted)/.test(transcriptDisplayText(row).trim())) return null;
+      chat = index; continue;
+    }
+    const address = nativePrRequest(row)?.kind === 'address-comments'
+      || (row.role === 'user' && transcriptDisplayText(row).trim().startsWith('Address reviewer comments on my PR '));
+    return address && chat !== null && messages.slice(index + 1,chat).every(reply => reply.response_status === undefined) ? row : null;
+  }
+  return null;
+}
 function conversationReviewCandidate(messages) {
   const current = conversationPrCompletionCandidate(messages);
   if (current) return current;
@@ -1757,9 +1907,7 @@ function conversationReviewCandidate(messages) {
   // Any subsequent PR workflow request or command retires that preparation.
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (conversationReviewBoundary(message)
-        || (message.role === 'user' && transcriptDisplayText(message).trim() === '/pr')) return null;
-    if (message.role === 'user' && /^(?:Address reviewer comments on my PR |Resolve merge conflicts for |Commit and push |Use the PR skill to |Review https:\/\/|Re-review https:\/\/)/.test(transcriptDisplayText(message).trim())) return null;
+    if (conversationPrRequest(message)) return null;
     if (message.role !== 'assistant' || !/(?:```harken-pr-fixes|```harken-pr-conflicts)/.test(message.text || '')) continue;
     const candidate = conversationPrCompletionCandidate(messages.slice(0, index + 1));
     // Never skip a newer invalid/incomplete result to revive an older ready one.
@@ -1815,6 +1963,7 @@ function conversationPrCompletionCandidate(messages) {
   for (let index = messages.length - 2; index >= 0; index--) {
     if (messages[index].kind === 'command' || messages[index].role === 'user') { prompt = messages[index]; break; }
   }
+  prompt = silentAddressPrompt(messages,message) || prompt;
   if (!prompt || typeof prompt.id !== 'string' || !prompt.id || typeof message.id !== 'string' || !message.id
       || messages.filter(row => row.id === prompt.id).length !== 1 || messages.filter(row => row.id === message.id).length !== 1) return null;
   if (nativePrRequest(prompt)) {
@@ -1844,8 +1993,10 @@ function conversationPrCompletionCandidate(messages) {
       && !(kind === 'show-comments' && request === projectPrShowCommentsPrompt(target[2],true))
       && !(['review','rereview'].includes(kind) && request === projectPrReviewPrompt(kind,target[2],true))
       && !(['review','rereview','show-comments'].includes(kind) && [false,true].some(legacy => request === projectPrLegacyActionPrompt(kind,target[2],legacy)))
-      && !(kind === 'address-comments' && (request === projectPrAddressPrompt(target[2],false)
-        || (discussionHead && request === projectPrAddressPrompt(target[2],false) + ' The selected discussion was collected at commit ' + discussionHead + '. Stop if the live head changed.')))
+      && !(kind === 'address-comments' && [false,true].some(worktree => {
+        const saved = projectPrSavedAddressPrompt(target[2],worktree);
+        return request === saved || (discussionHead && request === saved + ' The selected discussion was collected at commit ' + discussionHead + '. Stop if the live head changed.');
+      }))
       && !(kind === 'address-comments' && [false,true].some(legacy => request === projectPrLegacyActionPrompt(kind,target[2],legacy)
         || (discussionHead && request === projectPrLegacyConversationPrompt(kind,target[2],discussionHead,legacy))))
       && !(discussionHead && request === projectPrConversationPrompt(kind,target[2],discussionHead))) return null;
@@ -1958,14 +2109,26 @@ function conversationPrFinalPair(allTokens, tokens, body, review, heading, legac
   }
   return null;
 }
-function projectPrConflictPrompt(url, value, legacyLocal = false) {
-  return (legacyLocal ? projectPrActionTask('resolve-conflicts',url) : projectPrActionPrompt('resolve-conflicts',url)) + '\nSelected source head: ' + value.head_sha + '. Target branch: ' + JSON.stringify(value.base_ref) + '. Stop on source movement or PR retargeting.';
+function projectPrConflictPrompt(url, value) {
+  return projectPrActionPrompt('resolve-conflicts',url) + '\n- Selected source head: ' + value.head_sha + '. Target branch: ' + JSON.stringify(value.base_ref) + '. Stop on source movement or PR retargeting.';
+}
+// Both live-target predecessors allowed target refresh, but only one allowed a runner.
+function projectPrSavedConflictPrompt(url, value, runner) {
+  const local = projectPrActionTask('resolve-conflicts',url);
+  const task = runner ? local
+    .replace('These local steps are authorized without asking again.', 'Select an already-authorized, compatible, available runner and stage/test the exact candidate there when needed. These steps are authorized without asking again.')
+    .replace('No commit, push, PR merge, or remote write.', 'No commit, push, PR merge, or forge write.') : local;
+  return task + '\nSelected source head: ' + value.head_sha + '. Target branch: ' + JSON.stringify(value.base_ref) + '. Stop on source movement or PR retargeting.';
 }
 function projectPrLegacyConflictPrompt(url, value) {
   return 'Resolve merge conflicts for ' + url + ' against its current base using the PR skill. Preserve intended changes and unrelated work, and run relevant tests. Creating an isolated local worktree if needed is authorized. No commits, pushes, or external changes. Use the Harken completion contract. The selected PR head is ' + value.head_sha + ' and base ' + JSON.stringify(value.base_ref) + ' is commit ' + value.base_sha + '. Stop if either changed.';
 }
 function projectPrConflictPublicationPrompt(url, review) {
-  return 'Commit and push the prepared conflict resolution for PR ' + url + '. Use the PR skill and prepared checkout or worktree. You have permission to run relevant tests, stage the resolution, create the merge commit, and push to the verified PR source branch without asking again, including another author\'s branch only with verified write access. Preserve unrelated work. No force push or other external actions. Report the results. The prepared PR head is ' + review.head_sha + ' and base ' + JSON.stringify(review.base_ref) + ' is commit ' + review.base_sha + '. Directly fetch and verify the live target tip. Stop if either ref or the PR target changed; do not refresh the resolution during publication.';
+  return 'Commit and push the prepared conflict resolution for PR ' + url + '.'
+    + '\n- Work: Use the PR skill and prepared checkout or worktree. You have permission to run relevant tests, stage the resolution, create the merge commit, and push to the verified PR source branch without asking again, including another author\'s branch only with verified write access.'
+    + '\n- Limits: Preserve unrelated work. No force push or other external actions.'
+    + '\n- Result: Report test, commit and push outcomes.'
+    + '\n- Pin: The prepared PR head is ' + review.head_sha + ' and base ' + JSON.stringify(review.base_ref) + ' is commit ' + review.base_sha + '. Directly fetch and verify the live target tip. Stop if either ref or the PR target changed; do not refresh the resolution during publication.';
 }
 function conversationConflictCandidate(message, prompt, request) {
   const target = /^Resolve merge conflicts for (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/([1-9][0-9]{0,9})) /.exec(request);
@@ -1981,11 +2144,13 @@ function conversationConflictCandidate(message, prompt, request) {
   if (!review || Array.isArray(review) || Object.keys(review).sort().join(',') !== 'base_ref,base_sha,head_sha,kind,number,outcome,schema_version,url'
       || review.schema_version !== 1 || review.url !== target[1] || review.number !== number || review.kind !== 'resolve-conflicts'
       || !['ready','none','incomplete'].includes(review.outcome)
-      || !projectPrMergeStatus({state:'OPEN',head_sha:review.head_sha,merge_status:{state:'CONFLICTING',head_sha:review.head_sha,base_sha:review.base_sha,base_ref:review.base_ref,can_update:null}})
-      || (![false,true].some(legacy => request === projectPrConflictPrompt(target[1],review,legacy)) && request !== projectPrLegacyConflictPrompt(target[1],review))) return null;
+      || !projectPrMergeStatus({state:'OPEN',head_sha:review.head_sha,merge_status:{state:'CONFLICTING',head_sha:review.head_sha,base_sha:review.base_sha,base_ref:review.base_ref,can_update:null}})) return null;
+  const liveTarget = request === projectPrConflictPrompt(target[1],review)
+    || [false,true].some(runner => request === projectPrSavedConflictPrompt(target[1],review,runner));
+  if (!liveTarget && request !== projectPrLegacyConflictPrompt(target[1],review)) return null;
   const verdict = {ready:'Local conflict resolution is ready to commit and push.',none:'No local conflict resolution to publish.',incomplete:'Local conflict resolution is not ready to publish.'}[review.outcome];
   const labeled = conversationPrFinalPair(marked.lexer(text),tokens,text.slice(0,text.length-footer.raw.length).trimEnd(),review,'Resolve conflicts',verdict);
-  if (labeled) return {messageId:message.id,promptId:prompt.id,review,headSha:review.head_sha,repository,liveTarget:[false,true].some(legacy => request === projectPrConflictPrompt(target[1],review,legacy)),text:labeled,labeled:true};
+  if (labeled) return {messageId:message.id,promptId:prompt.id,review,headSha:review.head_sha,repository,liveTarget,text:labeled,labeled:true};
   const prose = tokens.slice(0,-1), lines = prose.flatMap(token => token.type === 'paragraph' ? token.text.split('\n') : []);
   if (prose[0]?.type !== 'paragraph') return null;
   const opening = prose[0].text.split('\n');
@@ -1994,12 +2159,12 @@ function conversationConflictCandidate(message, prompt, request) {
   if (!headline.test(opening[0]) || opening[1] !== verdict
       || lines.filter(line => /^Resolve conflicts (?:completed|partial|blocked) for /.test(line)).length !== 1
       || lines.some(line => Object.values({ready:'Local conflict resolution is ready to commit and push.',none:'No local conflict resolution to publish.',incomplete:'Local conflict resolution is not ready to publish.'}).includes(line) && line !== verdict)) return null;
-  return {messageId:message.id,promptId:prompt.id,review,headSha:review.head_sha,repository,liveTarget:[false,true].some(legacy => request === projectPrConflictPrompt(target[1],review,legacy)),text:text.slice(0,text.length-footer.raw.length).trimEnd()};
+  return {messageId:message.id,promptId:prompt.id,review,headSha:review.head_sha,repository,liveTarget,text:text.slice(0,text.length-footer.raw.length).trimEnd()};
 }
 function projectPrConversationPrompt(action, url, head, legacyPrompt = false) {
-  if (['approve','post'].includes(action)) return projectPrActionPrompt(action,url) + ' The selected review context is commit ' + head + '. Verify that review and stop if the live head changed.';
-  if (action === 'address-comments' && !legacyPrompt) return projectPrActionPrompt(action,url) + ' The selected discussion was collected at commit ' + head + '. Stop if the live head changed.';
-  if (action === 'commit-push') return projectPrActionPrompt(action,url) + ' The selected local fixes were prepared against remote PR head ' + head + '. Stop if the live head changed.';
+  if (['approve','post'].includes(action)) return projectPrActionPrompt(action,url) + '\n- Pin: The selected review context is commit ' + head + '. Verify that review and stop if the live head changed.';
+  if (action === 'address-comments' && !legacyPrompt) return projectPrActionPrompt(action,url) + '\n- Pin: The selected discussion was collected at commit ' + head + '. Stop if the live head changed.';
+  if (action === 'commit-push') return projectPrActionPrompt(action,url) + '\n- Pin: The selected local fixes were prepared against remote PR head ' + head + '. Stop if the live head changed.';
   return projectPrLegacyConversationPrompt(action,url,head,legacyPrompt);
 }
 function projectPrLegacyConversationPrompt(action, url, head, legacyPrompt = false) {
@@ -2031,9 +2196,12 @@ function updateConversationReviewAction(view) {
   row.prContext = view.context; row.prReason = reason;
   row.replaceChildren();
   row.removeAttribute('aria-description');
-  if (reason) {
+  const approvalBlock = !reason && ['review','rereview'].includes(view.candidate.review.kind)
+    ? projectPrActionBlock(view.context,'approve') : null;
+  const notice = reason || approvalBlock;
+  if (notice && !Object.values(prOutcomeBlocks).includes(notice)) {
     const note = document.createElement('small');
-    note.className = 'conversation-pr-action-status'; note.textContent = reason;
+    note.className = 'conversation-pr-action-status'; note.textContent = notice;
     if (view.candidate.displayOnly && reason === unverifiedReviewOrigin) {
       // Keep the diagnostic and disabled-button titles without a visible banner.
       note.hidden = true;
@@ -2049,8 +2217,9 @@ function updateConversationReviewAction(view) {
       };
       row.append(newer);
     }
-    row.dataset.state = view.candidate.displayOnly ? 'unverified' : view.candidate.continuityReason || conversationReviewRetired.has(view.key) ? 'superseded' : 'disabled';
-  } else row.dataset.state = 'active';
+  }
+  row.dataset.state = !reason ? 'active' : view.candidate.displayOnly ? 'unverified'
+    : view.candidate.continuityReason || conversationReviewRetired.has(view.key) ? 'superseded' : 'disabled';
   const review = view.candidate.review, comments = review.kind === 'show-comments', conflicts = review.kind === 'resolve-conflicts', fixes = review.kind === 'address-comments' || conflicts;
   const actions = fixes ? [['commit-push','Commit & push']] : comments ? [['address-comments','Address comments']] : view.candidate.labeled ? [['rereview','Re-review'],['post','Post comments'],['approve','Approve']] : [['post','Post comments'],['approve','Approve']];
   for (const [action,label] of actions) {
@@ -2072,7 +2241,7 @@ function conversationReviewPlaceholder(view) {
     repository:candidate.repository,url:review.url,number:review.number,state:'UNKNOWN',status:'unavailable',stale:true,truncated:true,
     viewerIsAuthor:null,prAction:null,activity:null};
 }
-function prepareConversationReview(id, candidates, verified) {
+function prepareConversationReview(id, candidates, verified, panelRead = null) {
   conversationReviewVerified = verified;
   if (!Array.isArray(candidates)) candidates = candidates ? [candidates] : [];
   if (!projectPrsEnabled) candidates = [];
@@ -2081,10 +2250,11 @@ function prepareConversationReview(id, candidates, verified) {
   // Retry only a failed mapped read, on a later verified conversation refresh.
   // A new assessment or selection gets its own initial read and retry budget.
   const previousBatch = conversationReviewBatchKey === key ? conversationReviewView : null;
-  const retry = previousBatch?.retry;
-  if (previousBatch) {
+  const changed = previousBatch && previousBatch.revision !== projectPrRevision;
+  const retry = !changed && !panelRead && previousBatch?.retry;
+  if (previousBatch && !panelRead) {
     const due = retry && Date.now() >= retry.at;
-    if (!verified || (!due && ![...conversationReviewViews.values()].some(view => view.needsRead))) return;
+    if (!verified || (!changed && !due && ![...conversationReviewViews.values()].some(view => view.needsRead))) return;
   }
   conversationReviewBatchKey = key; conversationReviewViews.clear();
   const views = candidates.map(candidate => {
@@ -2095,10 +2265,12 @@ function prepareConversationReview(id, candidates, verified) {
     view.context=conversationReviewPlaceholder(view);
     conversationReviewViews.set(candidate.messageId,view); return view;
   });
-  conversationReviewView = views.at(-1) || null; // Compatibility alias, not an authorization gate.
+  const batch = conversationReviewView = views.at(-1) || null;
+  if (!batch) return;
+  batch.revision = projectPrRevision;
   if (!verified || !views.some(view=>!view.candidate.continuityReason)) return;
-  const batch = conversationReviewView;
-  const current = () => conversationReviewView === batch && selected === id && batch.selectionEpoch === threadSelectionEpoch
+  batch.sequence = panelRead?.sequence ?? ++projectPrReadSequence;
+  const current = () => conversationReviewView === batch && batch.revision === projectPrRevision && selected === id && batch.selectionEpoch === threadSelectionEpoch
     && batch.generation === connectionGeneration && batch.endpoint === scope() && batch.project === threads.find(thread => thread.id === id)?.project;
   const unavailable = () => {
     if (!current()) return;
@@ -2109,9 +2281,15 @@ function prepareConversationReview(id, candidates, verified) {
     if (count < 3) batch.retry = {count:count + 1, at:Date.now() + 3000 * 2 ** count};
   };
   // One exact mapped read for the entire result set, never one query per result.
-  void api('/api/project-prs?thread=' + encodeURIComponent(id)).then(snapshot => {
+  const read = panelRead ? Promise.resolve(panelRead.data) : api('/api/project-prs?thread=' + encodeURIComponent(id));
+  void read.then(snapshot => {
     if (!current()) return;
     if (snapshot?.status === 'unavailable') { unavailable(); return; }
+    if (projectPrRevision !== null) {
+      observeProjectPrRevision(projectPrRevisionOf(snapshot),batch.sequence);
+      batch.revision = projectPrRevision;
+      batch.needsRead = false;
+    }
     const sections = projectPrSections(snapshot);
     for (const view of views) {
       const candidate=view.candidate,review=candidate.review;
@@ -2170,85 +2348,64 @@ function localizeDisplayTimestamps(value) {
     part.replace(/(^|[^A-Za-z0-9_./:?=+%-])(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z| ?UTC| ?GMT|[+-]\d{2}:\d{2}))(?=$|[^A-Za-z0-9_./:+%-]|\.(?![A-Za-z0-9_]))/gi,
       (match,prefix,stamp)=>prefix+projectPrLocalTimestamp(stamp))).join('');
 }
-// A display glossary, not a review classifier. Never use these strings for
-// ownership, highlights, eligibility, head verification or request provenance.
-function myReviewHelp(label, tooltip, item, snapshot) {
-  const status = [];
-  let next = 'Check your review history on the PR.';
-  const match = /^(RE-REVIEW|APPROVED|REVIEWED|(?:REPLIED|WAITING|RESOLVED) (0|[1-9]\d{0,4})\/([1-9]\d{0,4}))(?: R([2-9]|[1-9]\d{1,4}))?$/.exec(label);
-  const round = match?.[4], count = match && `${match[2]}/${match[3]}`;
-  const state = match ? match[1].split(' ')[0] : ['REQUESTED', '-', '?'].includes(label) ? label : '';
-  const validCount = !match?.[2] || (state === 'RESOLVED' ? match[2] === match[3]
-    : state === 'WAITING' ? Number(match[2]) < Number(match[3])
-    : Number(match[2]) > 0 && Number(match[2]) <= Number(match[3]));
-  const facts = tooltip && tooltip !== label ? tooltip.split(/\. (?=[A-Z0-9])/)
-    .map((text, i, parts) => i < parts.length - 1 ? text + '.' : text) : [];
-  const newer = facts.some(f => /^Latest commit timestamp is newer than your (last review|approval)\.$/.test(f));
-  const replies = facts.some(f => /^\d+\/\d+ of your open threads have an author reply awaiting your follow-up\.$/.test(f));
-  switch (validCount ? state : '') {
-    case 'REQUESTED':
-      status.push('Your first review is requested.'); next = 'Review the PR.'; break;
-    case 'RE-REVIEW':
-      status.push(round ? `Review round ${round} requested.` : 'Another review is requested.');
-      next = 'Re-review the latest changes.'; break;
-    case 'REPLIED':
-      status.push(`The author replied in ${count} of your open threads.`);
-      next = "Check the author's replies against the code."; break;
-    case 'WAITING':
-      status.push(`${count} of your threads resolved.`, 'The remaining threads await the author.');
-      next = 'Wait for the author to respond.'; break;
-    case 'RESOLVED':
-      status.push(`${count} of your threads resolved.`, 'Resolution does not verify a fix.');
-      next = 'Verify the changes against your comments.'; break;
-    case 'REVIEWED':
-      status.push('You reviewed without starting inline threads.', 'No direct review request is pending.');
-      next = newer ? 'Check the changes since your review.' : 'No action needed unless asked to review again.'; break;
-    case 'APPROVED':
-      status.push('Your last verdict was approval.');
-      next = replies ? "Check the author's replies." : newer ? 'Check the latest changes.' : 'Check whether the latest commit was covered.'; break;
-    case '-':
-      status.push(item.viewer_is_author === true ? 'This is your PR.' : 'No personal review status reported.');
-      next = item.viewer_is_author === true ? 'Check the overall Review column.' : 'Check the PR if you expected a request.'; break;
-    case '?':
-      status.push('Review history is unavailable or incomplete.'); break;
-    default:
-      if (!facts.length) return null;
-  }
-  if (round && state !== 'RE-REVIEW' && validCount) status.push(`${round} completed review rounds.`);
-  for (const fact of facts) {
-    // Keep additional producer facts literal, without repeating the label's counts.
-    if (status.includes(fact) || (state === 'RE-REVIEW' && fact === 'Direct review request pending.')
-        || (state === 'APPROVED' && fact === 'Last verdict: approved.')
-        || (state === 'REPLIED' && fact === `${count} of your open threads have an author reply awaiting your follow-up.`)
-        || (state === 'WAITING' && fact === `${Number(match[3])-Number(match[2])} of your open threads await the author.`)
-        || (state === 'REVIEWED' && fact === '0/0 of your threads resolved.')) continue;
-    if (state === 'RE-REVIEW' && round && fact.startsWith(`Round ${round} requested; `)) {
-      status.push(fact.slice(fact.indexOf('; ') + 2));
-    } else status.push(fact);
-  }
-  if (snapshot.stale || snapshot.status !== 'ok') {
-    status.push('This snapshot may be out of date.'); next = 'Check the current status on the PR.';
-  }
-  return {status, next};
+function projectPrRole(item) {
+  if (item.viewer_is_author === true && item.viewer_is_reviewer === undefined) return 'mine';
+  if (item.viewer_is_author !== false) return '';
+  if (item.viewer_is_reviewer === undefined) return 'other';
+  return item.viewer_is_reviewer === true && item.state === 'OPEN' && typeof item.head_sha === 'string'
+    && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(item.head_sha) ? 'reviewing' : '';
 }
-let myReviewDisclosureId = 0;
-function myReviewDisclosure(content, label, item, help) {
-  const {status, next} = help;
+function projectPrNextStep(item, data, role) {
+  const step = item.next_step, at = explicitDisplayInstant(data.updated_at)?.getTime(), now = Date.now();
+  const text = (value, limit) => typeof value === 'string' && [...value].length <= limit && projectPrText(value,limit);
+  if (data.status !== 'ok' || data.stale !== false || data.truncated !== false || item.state !== 'OPEN'
+      || !role || !step || Object.keys(step).sort().join(',') !== 'detail,head_sha,label,needs_me,role,secondary'
+      || step.role !== role || typeof step.needs_me !== 'boolean' || !text(item.base,100) || !text(item.author,100)
+      || typeof item.head_sha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(item.head_sha)
+      || step.head_sha !== item.head_sha || !text(step.label,100) || typeof step.detail !== 'string'
+      || [...step.detail].length > 2000 || !Array.isArray(step.secondary) || step.secondary.length > 16
+      || !step.secondary.every(label => text(label,100)) || !Number.isSafeInteger(item.next_step_expires_at)
+      || !(at <= now && now < item.next_step_expires_at*1000 && item.next_step_expires_at*1000 <= at+7200000)) return null;
+  return step;
+}
+let projectPrDisclosureId = 0;
+function projectPrDisclosure(content, item, step) {
   const button = document.createElement('button'); button.type = 'button'; button.className = 'project-my-review-toggle';
-  button.textContent = label; button.setAttribute('aria-label', `My Review details: ${label} for PR #${item.number}`);
-  button.title = ['Status', ...status.map(line => '- ' + line), '', 'Next', next].join('\n');
-  // Use the full width below the data row, not the narrow status column.
   const panel = document.createElement('div'); panel.className = 'project-my-review-explanation';
-  panel.id = 'my-review-' + ++myReviewDisclosureId; panel.hidden = true;
+  panel.id = 'pr-details-' + ++projectPrDisclosureId; panel.hidden = true;
   button.setAttribute('aria-controls', panel.id); button.setAttribute('aria-expanded', 'false');
-  const heading = document.createElement('div'); heading.textContent = 'Status';
-  const list = document.createElement('ul');
-  for (const line of status) { const li = document.createElement('li'); li.textContent = line; list.append(li); }
-  const nextHeading = document.createElement('div'); nextHeading.textContent = 'Next';
-  const step = document.createElement('span'); step.textContent = next;
-  panel.append(heading, list, nextHeading, step);
   button.onclick = () => { panel.hidden = !panel.hidden; button.setAttribute('aria-expanded', String(!panel.hidden)); };
   content.replaceChildren(button);
+  // No status-to-action mapping: a legacy review label is history, not an instruction.
+  const review = projectPrText(item.my_review,100) || '-';
+  const history = localizeDisplayTimestamps(projectPrText(item.my_review_tooltip,2000));
+  const created = projectPrLocalTimestamp(projectPrText(item.created,80)) || '-';
+  function show(current) {
+    const label = current ? localizeDisplayTimestamps(projectPrText(current.label,100)) : '-';
+    const lines = [];
+    if (current) {
+      const detail = localizeDisplayTimestamps(projectPrText(current.detail,2000));
+      if (detail && detail !== label) lines.push(detail);
+      for (const other of current.secondary) lines.push(localizeDisplayTimestamps(projectPrText(other,100)));
+    }
+    lines.push('My Review: ' + review);
+    if (history && history !== review) lines.push(history);
+    lines.push('Created: ' + created);
+    button.textContent = label; button.title = lines.join('\n');
+    button.setAttribute('aria-label', 'PR #' + item.number + ' details' + (current ? ': ' + label : ''));
+    panel.replaceChildren(...lines.map(text => { const line = document.createElement('p'); line.textContent = text; return line; }));
+  }
+  show(step);
+  if (step) {
+    button.expireNextStep = () => {
+      show(null); button.closest('tr').dataset.needsMe = 'false';
+      if (Array.isArray(item.attention_fields)) {
+        content.classList.remove('project-field-updated');
+        content.removeAttribute('aria-description'); button.removeAttribute('aria-description');
+      }
+    };
+    projectPrReportExpiry(button, item.next_step_expires_at*1000);
+  }
   return panel;
 }
 function projectPrMergeStatus(item) {
@@ -2280,11 +2437,6 @@ function projectPrResolution(item) {
       || (value.can_resolve && (!value.complete || !value.unresolved || item.viewer_is_author !== true || value.review_decision !== 'APPROVED'))) return null;
   return value;
 }
-function projectPrResolutionText(value) {
-  if (!value.complete) return 'Conversations: incomplete';
-  return value.unresolved + ' unresolved' + (value.outdated ? ' (' + value.outdated + ' outdated)' : '')
-    + ' | Resolution: ' + (value.required === true ? 'required' : value.required === false ? 'optional' : 'unknown');
-}
 function projectPrReviewFollowup(item) {
   const value = item?.review_followup;
   if (item?.state !== 'OPEN' || value?.state !== 'AWAITING_REREVIEW'
@@ -2308,17 +2460,15 @@ function expireProjectPrRecentRows() {
   if(expires.length)projectPrRecentExpiry=setTimeout(expireProjectPrRecentRows,Math.min(2147483647,Math.max(1,Math.min(...expires)-now)));
 }
 function expireProjectPrReports() {
-  let expired = false;
+  let expired = false, stepsExpired = false;
   for(const note of document.querySelectorAll('[data-pr-report-expires]')){
     if(Date.now()<Number(note.dataset.prReportExpires))continue;
     delete note.dataset.prReportExpires;
-    if(note.classList.contains('project-pr-readiness')){
+    if (note.expireNextStep) {
+      note.expireNextStep(); stepsExpired = true;
+    } else if(note.dataset.prAction === 'merge'){
       expired = true;
       note.prContext.readiness = null;
-      note.dataset.state='UNKNOWN';
-      note.querySelector('summary').textContent='Merge: expired | Executor: unknown';
-      note.querySelector('.project-pr-readiness-reasons')?.remove();
-      note.removeAttribute('open');
     }else{
       delete note.dataset.approvalPresentation;
       note.dataset.approvalClassification='unknown';
@@ -2333,6 +2483,7 @@ function expireProjectPrReports() {
       }
     }
   }
+  if (stepsExpired) filterProjectPrs();
   if (expired) updateProjectPrActions();
 }
 function projectPrReportExpiry(node, expires){
@@ -2363,6 +2514,7 @@ function projectPrReadiness(item, snapshot) {
       || !['SUPPORTED','UNSUPPORTED','UNKNOWN'].includes(value.executor.state)) return null;
   return value;
 }
+const mergeReadinessUnavailable = 'Current-head merge readiness is unavailable.';
 function projectPrMergeBlock(context) {
   if (context.status !== 'ok' || context.stale !== false || context.truncated !== false) return 'Merge requires a fresh complete snapshot.';
   if (!context.url || projectPrUrl(context.url,context.repository,context.number) !== context.url) return 'A valid PR URL is required.';
@@ -2370,7 +2522,7 @@ function projectPrMergeBlock(context) {
   if (!sha(context.headSha)) return 'A full selected PR head is required for merge.';
   const status = context.mergeStatus, report = context.readiness;
   if (status?.state === 'CONFLICTING') return 'Resolve merge conflicts before merging the PR.';
-  if (!report || report.head_sha !== context.headSha) return 'Current-head merge readiness is unavailable.';
+  if (!report || report.head_sha !== context.headSha) return mergeReadinessUnavailable;
   if (Date.now() < Date.parse(report.checked_at) || Date.now() >= Date.parse(report.expires_at)) return 'Merge readiness expired. Refresh the snapshot.';
   if (report.state !== 'ELIGIBLE') return 'Merge is ' + report.state.toLowerCase() + '. ' + localizeDisplayTimestamps(report.reasons[0]);
   if (report.executor.state !== 'SUPPORTED') return 'Merge executor is ' + report.executor.state.toLowerCase() + '. ' + localizeDisplayTimestamps(report.executor.reasons[0] || '');
@@ -2427,10 +2579,10 @@ function appendProjectPrRecentlyMerged(list,data) {
   const rows=projectPrRecentlyMerged(data);
   if(!rows.length)return;
   const heading=document.createElement('tr');heading.className='project-pr-recent-heading';
-  const label=document.createElement('td');label.colSpan=10;label.textContent='Recently merged PRs (last 3 days)';heading.append(label);list.append(heading);
+  const label=document.createElement('td');label.colSpan=9;label.textContent='Recently merged PRs (last 3 days)';heading.append(label);list.append(heading);
   for(const item of rows){
     const row=document.createElement('tr');row.className='project-pr-merged-row';row.dataset.prRepository=data.repository;row.dataset.mergedAt=String(Date.parse(item.merged_at));row.prRecentHeading=heading;
-    const cell=document.createElement('td');cell.colSpan=10;
+    const cell=document.createElement('td');cell.colSpan=9;
     const title=document.createElement('div'),link=document.createElement('a');link.textContent='#'+item.number;
     externalLink(link,item.url,()=>{if(link.isConnected)$('project-prs-status').textContent='Could not open the PR link.';});
     title.append(link,document.createTextNode(' '+item.title));
@@ -2449,7 +2601,7 @@ function renderProjectPrs(data) {
     for(const section of sections){
       renderProjectPrs(section);count+=section.items.length;
       const heading=document.createElement('tr');heading.className='project-pr-repository';
-      const cell=document.createElement('td');cell.colSpan=10;cell.textContent=section.repository+' - '+$('project-prs-freshness').textContent+(section.truncated?' - Truncated':'');heading.append(cell);
+      const cell=document.createElement('td');cell.colSpan=9;cell.textContent=section.repository+' - '+$('project-prs-freshness').textContent+(section.truncated?' - Truncated':'');heading.append(cell);
       fragments.push(heading,...$('project-prs-items').children);
     }
     $('project-prs-items').replaceChildren(...fragments);
@@ -2476,7 +2628,7 @@ function renderProjectPrs(data) {
   const list = $('project-prs-items'); list.replaceChildren();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const updates = Array.isArray(item.updated_fields) ? item.updated_fields : [];
+    const updates = item.state !== 'DRAFT' && Array.isArray(item.updated_fields) ? item.updated_fields : [];
     // The producer decides whose turn it is. Missing/invalid hints keep legacy
     // highlights; presentation filtering never acknowledges an update.
     const attention = item.attention_fields;
@@ -2493,19 +2645,21 @@ function renderProjectPrs(data) {
     if (url) externalLink(link, url, () => { if (projectPrsIsOpen() && link.isConnected) $('project-prs-status').textContent = 'Could not open the PR link.'; });
     else link.title = 'Link unavailable';
     key.append(link);
+    const role = url ? projectPrRole(item) : '';
+    const step = projectPrNextStep(item, data, role);
+    row.dataset.role = role; row.dataset.needsMe = String(step?.needs_me === true);
     if (item.p0 === true) { const p0 = document.createElement('span'); p0.className = 'project-pr-p0'; p0.textContent = 'P0'; key.append(p0); }
     row.append(key);
     const state = ['OPEN', 'DRAFT', 'MERGED', 'CLOSED'].includes(item.state) ? item.state : 'UNKNOWN';
-    const columns = [projectPrText(item.title,500) || 'Untitled PR',projectPrText(item.author,100) || '-',projectPrText(item.base,100) || '-',state,projectPrText(item.review,100) || '-',projectPrText(item.my_review,100) || '-',projectPrText(item.ci,40) || '-',projectPrLocalTimestamp(projectPrText(item.created,80)) || '-',projectPrLocalTimestamp(projectPrText(item.updated,80)) || '-'];
+    const columns = [projectPrText(item.title,500) || 'Untitled PR',projectPrText(item.author,100) || '-',projectPrText(item.base,100) || '-',state,projectPrText(item.review,100) || '-',projectPrText(item.ci,40) || '-',step?.label || '-',projectPrLocalTimestamp(projectPrText(item.updated,80)) || '-'];
     for (const [index,value] of columns.entries()) {
       const cell = document.createElement('td');
       if (index === 4) {
         const tooltip = localizeDisplayTimestamps(projectPrText(item.review_tooltip, 2000));
         if (tooltip && tooltip !== value) cell.title = tooltip;
-      } else if (index === 5) cell.title = localizeDisplayTimestamps(projectPrText(item.my_review_tooltip, 2000)) || value;
-      else cell.title = value;
+      } else if (index !== 6) cell.title = value;
       const content = document.createElement('div'); content.className = 'project-pr-cell-content'; content.textContent = value;
-      cell.dataset.label = ['Title','Author','Base','State','Review','My Review','CI','Created','Updated'][index];
+      cell.dataset.label = ['Title','Author','Base','State','Review','CI','Next Step','Updated'][index];
       if (index === 0) { cell.className = 'project-pr-title'; renderProjectTitle(content, value, item.title_links); }
       if (index === 4) {
         const followup = projectPrReviewFollowup(item);
@@ -2547,13 +2701,7 @@ function renderProjectPrs(data) {
           projectPrReportExpiry(cell,Date.parse(classification.checked_at)+900000);
         }
       }
-      if (index === 5) {
-        const help = myReviewHelp(value, cell.title, item, data);
-        if (help) {
-          personalReview = myReviewDisclosure(content, value, item, help);
-          cell.removeAttribute('title');
-        }
-      }
+      if (index === 6) personalReview = projectPrDisclosure(content, item, step);
       // iPhone Safari has no dependable title/hover UI. Only this platform gets
       // a native disclosure; desktop and other browser cells remain unchanged.
       if (index === 4 && cell.title && !desktop && /iPhone/.test(navigator.userAgent)) {
@@ -2564,11 +2712,15 @@ function renderProjectPrs(data) {
         details.append(summary, explanation); content.replaceChildren(details);
         cell.removeAttribute('title');
       }
-      if (index >= 4 && index <= 6) projectFieldHighlight(content, [['review'],['my_review'],['ci']][index - 4], updatedFields);
+      if (index >= 4 && index <= 6) projectFieldHighlight(content, [['review'],['ci'],['my_review']][index - 4], updatedFields);
       cell.append(content); row.append(cell);
     }
-    const actions = document.createElement('td'); actions.className = 'project-pr-actions'; actions.colSpan = 10;
+    const actions = document.createElement('td'); actions.className = 'project-pr-actions'; actions.colSpan = 9;
     actions.setAttribute('aria-label','Actions for PR #' + (Number.isSafeInteger(item.number) ? item.number : '?'));
+    actions.append(personalReview);
+    if (state === 'DRAFT') {
+      actionRow.append(actions); list.append(row,actionRow); continue;
+    }
     const tracking = projectPrTracking(data.change_tracking);
     const prAction = data.ack_policy === 'action' && tracking && data.status === 'ok' && data.stale === false && data.truncated === false && /^[a-f0-9]{64}$/.test(data.snapshot_id || '')
       ? {...tracking, snapshot_id:data.snapshot_id, number:item.number} : null;
@@ -2586,29 +2738,18 @@ function renderProjectPrs(data) {
       const button = document.createElement('button'); button.type = 'button'; button.dataset.prAction = action; button.textContent = label;
       button.prLabel = fullLabel;
       button.setAttribute('aria-label', fullLabel + ' for PR #' + (Number.isSafeInteger(item.number) ? item.number : '?'));
-      button.prContext = context; button.prPrompt = url ? (action === 'resolve-conflicts' ? projectPrConflictPrompt(url,mergeStatus) : action === 'merge' ? projectPrMergePrompt(context) : ['request-rereview','resolve-comments'].includes(action) ? projectPrPinnedPrompt(action,url,context.headSha) : projectPrActionPrompt(action,url)) : null;
+      button.prContext = context; button.prPrompt = url ? (action === 'resolve-conflicts' ? projectPrConflictPrompt(url,mergeStatus) : action === 'merge' ? projectPrMergePrompt(context) : action === 'request-rereview' ? projectPrPinnedPrompt(action,url,context.headSha) : projectPrActionPrompt(action,url)) : null;
+      if (action === 'merge' && readiness) projectPrReportExpiry(button, Date.parse(readiness.expires_at));
       button.onclick = () => { void submitProjectPrAction(button); }; controls.append(button);
     }
     const statuses=document.createElement('div');statuses.className='project-pr-statuses';
-    if(readiness){
-      const note=document.createElement('details');note.className='project-pr-readiness';note.dataset.state=readiness.state;
-      const summary=document.createElement('summary');summary.textContent='Merge: '+readiness.state.toLowerCase()+' | Executor: '+readiness.executor.state.toLowerCase();
-      const detail=document.createElement('ul');detail.className='project-pr-readiness-reasons';
-      for(const reason of [...readiness.reasons,...readiness.executor.reasons]){
-        const entry=document.createElement('li');entry.textContent=localizeDisplayTimestamps(reason);detail.append(entry);
-      }
-      note.append(summary,detail);statuses.append(note);
-      note.prContext = context;
-      projectPrReportExpiry(note,Date.parse(readiness.expires_at));
-    }
-    // A disabled button has no reliable hover on touch screens. Reuse the
-    // existing strip; don't duplicate the producer's reasons or conflict note.
-    if (state === 'OPEN' && mergeStatus?.state !== 'CONFLICTING' && (!readiness ||
-        (readiness.state === 'ELIGIBLE' && readiness.executor.state === 'SUPPORTED'))) {
-      const reason = projectPrMergeBlock(context);
-      if (reason) {
-        const note = document.createElement('span'); note.className = 'project-pr-merge-reason';
-        note.textContent = reason; statuses.append(note);
+    // Show shared blockers once, without requiring hover on disabled controls.
+    if (state === 'OPEN' && url && data.status === 'ok') {
+      const reasons = new Set();
+      if (context.viewerIsAuthor === null) reasons.add(projectPrActionOwnershipBlock(context,'review'));
+      if (mergeStatus?.state === 'CONFLICTING') reasons.add(projectPrActionOwnershipBlock(context,'resolve-conflicts'));
+      for (const reason of reasons) if (reason) {
+        const note = document.createElement('span'); note.textContent = reason; statuses.append(note);
       }
     }
     if (mergeStatus) {
@@ -2617,12 +2758,6 @@ function renderProjectPrs(data) {
       const content = document.createElement('span'); content.textContent = projectPrMergeText(mergeStatus);
       projectFieldHighlight(content,['merge'],updatedFields); note.append(content); statuses.append(note);
     }
-    if (resolution) {
-      const note = document.createElement('span'); note.className = 'project-pr-resolution'; note.textContent = projectPrResolutionText(resolution);
-      if (resolution.complete && resolution.unresolved > 0 && resolution.required === true) note.dataset.blocked = 'true';
-      statuses.append(note);
-    }
-    if (personalReview) actions.append(personalReview);
     if(statuses.childElementCount)actions.append(statuses);
     if (Array.isArray(item.code_sources) && item.code_sources.length <= 32) {
       const sources = document.createElement('div'); sources.className = 'project-code-sources';
@@ -2645,25 +2780,43 @@ async function loadProjectPrs() {
   clearProjectPrsRequest();
   const epoch = projectPrsEpoch, id = selected, project = threads.find(thread => thread.id === selected)?.project,
     generation = connectionGeneration, endpoint = scope(), request = new AbortController();
+  const sequence = ++projectPrReadSequence;
   projectPrsRequest = request;
   projectPrsThread = id;
   const thread = threads.find(thread => thread.id === id);
   $('project-prs-project').textContent = project?.split('/').filter(Boolean).at(-1) || thread?.title || '';
   $('project-prs-project').title = project || '';
   const current = () => projectPrsIsOpen() && projectPrsEnabled && !browserTokenUpdating && epoch === projectPrsEpoch && id === selected && generation === connectionGeneration && endpoint === scope() && project === threads.find(thread => thread.id === selected)?.project;
+  // Reuse an explicit panel read for saved results on the same binding. Replacing
+  // the batch retires any slower read and invalidates its pending confirmation.
+  const rebind = data => {
+    const batch = conversationReviewView;
+    if (!conversationReviewVerified || !batch || batch.thread !== id || batch.project !== project
+        || batch.generation !== generation || batch.endpoint !== endpoint || batch.selectionEpoch !== threadSelectionEpoch
+        || batch.sequence > sequence) return;
+    prepareConversationReview(id, Array.from(conversationReviewViews.values(), v=>v.candidate), true, {sequence,data});
+  };
   $('project-prs-refresh').disabled = true; $('project-prs-status').textContent = 'Reading snapshot...'; updateProjectPrActions();
   try {
     const data = await api('/api/project-prs?thread=' + encodeURIComponent(id), request.signal);
     if (current()) {
       renderProjectPrs(data);
-      projectPrsViewedSnapshot = {data, epoch, thread:id, project, generation, endpoint};
+      $('project-prs-count').dataset.total = $('project-prs-count').textContent;
+      filterProjectPrs();
+      const revision = projectPrRevisionOf(data);
+      projectPrsViewedSnapshot = {data, epoch, thread:id, project, generation, endpoint, revision};
+      if (projectPrRevision !== null) observeProjectPrRevision(revision,sequence);
+      checkProjectPrPanelRevision();
+      if (!projectPrsViewedSnapshot.invalidated) rebind(data);
       rememberProjectPrUpdate(project,data);
       updateProjectPrsIndicator();
     }
   } catch {
     if (current()) {
       $('project-prs-items').replaceChildren();
+      delete $('project-prs-count').dataset.total;
       $('project-prs-count').textContent = ''; $('project-prs-repo').textContent = ''; $('project-prs-freshness').textContent = 'Unavailable';
+      rebind({status:'unavailable'});
       $('project-prs-status').textContent = 'Snapshot unavailable. Try refreshing later.';
     }
   } finally { if (current()) { projectPrsRequest = null; $('project-prs-refresh').disabled = false; updateProjectPrActions(); } }
@@ -2823,7 +2976,9 @@ function transcriptReplies(messages) {
   // send, infer completion, or use the position of an unobserved local echo.
   const replies = new Map(); let prompts = [], answered = false;
   for (const message of messages) {
-    if (message.kind === 'command') { prompts = []; answered = false; }
+    if (message.kind === 'command' || (message.role === 'user' && message.silent_turn === true)) {
+      prompts = []; answered = false;
+    }
     else if (message.role === 'user') {
       if (answered) prompts = [];
       prompts.push(message); answered = false;
@@ -3325,6 +3480,9 @@ function legacyPrAuthorization(text) {
   const target = /^(.*?)https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]{0,9}(?=[. ])/.exec(text);
   if (!target) return false;
   const body = text.slice(target[0].length);
+  const url = target[0].slice(target[1].length);
+  // Recall exclusion only. Match current requests before their historical variants.
+  const grouped = action => text.startsWith(projectPrActionPrompt(action,url));
   switch (target[1]) {
     case 'Use the PR skill to merge PR ':
     case 'Use the PR skill to merge my PR ':
@@ -3334,7 +3492,9 @@ function legacyPrAuthorization(text) {
         && body.includes('These requests are authorized without asking again.');
     case 'Use the PR skill resolve-comments workflow for my approved PR ':
     case 'Use the PR skill to resolve-comments workflow for my approved PR ':
-      return body.startsWith('. Verify fixes. Resolve only eligible, fully addressed threads without asking again.')
+      return grouped('resolve-comments')
+        || body.startsWith('.\n- Work: Verify fixes. I authorize resolving only eligible, fully addressed threads.')
+        || body.startsWith('. Verify fixes. Resolve only eligible, fully addressed threads without asking again.')
         || body.startsWith('. Verify the feedback is fully addressed, then resolve eligible reviewer conversations. You have permission for those resolutions without asking again.');
     case 'Use the PR skill to approve ':
       if (body.startsWith('.\n- Work: Complete any missing current-head review and verify my feedback.'))
@@ -3355,21 +3515,26 @@ function legacyPrAuthorization(text) {
       return body.startsWith(' as native inline comments ')
         && body.includes('This click authorizes posting those findings and notifying the PR author, not a new review.');
     case 'Address reviewer comments on my PR ':
-      return (body.startsWith('. Use the PR skill. Fix valid feedback, run relevant tests, and preserve unrelated work.')
+      return grouped('address-comments')
+        || (body.startsWith('. Use the PR skill. Fix valid feedback, run relevant tests, and preserve unrelated work.')
           && body.includes('No commits, pushes, or external changes. Use the Harken completion contract.'))
         || (body.startsWith('. Use the PR skill for read-only collection of the live head and complete paginated discussion,')
           && body.includes('This click authorizes local source/test edits and relevant tests only.'));
     case 'Resolve merge conflicts for ':
-      return (body.startsWith(' using the PR skill.\n- Prepare: ')
+      return grouped('resolve-conflicts')
+        || (body.startsWith(' using the PR skill.\n- Prepare: ')
           && /These (?:local )?steps are authorized without asking again\./.test(body))
         || (body.startsWith(' against its current base using the PR skill.')
           && body.includes('Creating an isolated local worktree if needed is authorized.'));
     case 'Commit and push the prepared local fixes for my PR ':
     case 'Commit and push local fixes for my PR ':
     case 'Commit and push the prepared conflict resolution for PR ':
-      return (body.startsWith('. Use the PR skill and the checkout or worktree holding those fixes.')
+      return grouped('commit-push')
+        || ((body.startsWith('.\n- Work: Use the PR skill and the checkout or worktree holding those fixes.')
+            || body.startsWith('. Use the PR skill and the checkout or worktree holding those fixes.'))
           && body.includes('You have permission to run relevant tests, stage the PR fixes, commit, and push to its source branch without asking again.'))
-        || (body.startsWith('. Use the PR skill and prepared checkout or worktree.')
+        || ((body.startsWith('. Use the PR skill and prepared checkout or worktree.')
+            || body.startsWith('.\n- Work: Use the PR skill and prepared checkout or worktree.'))
           && body.includes('You have permission to run relevant tests, stage the resolution, create the merge commit, and push to the verified PR source branch without asking again'))
         || (body.startsWith('. Use the PR skill to verify the live PR is open, non-draft,')
           && body.includes('This confirmed click authorizes a focused commit when needed and one normal non-force push'));
@@ -3407,14 +3572,36 @@ function rememberPrompt(id, text) {
   savePromptHistory(id, entries.slice(-10));
   historyCursors.delete(id);
 }
+function onFirstDraftLine(input) {
+  const pos = input.selectionStart, text = input.value;
+  if (!pos) return true;
+  const newline = text.indexOf('\n');
+  if (newline >= 0 && pos > newline) return false;
+  // A textarea exposes offsets, not visual lines. Lay out the whole first
+  // paragraph so a word wrapping across the caret is measured correctly.
+  const style = getComputedStyle(input);
+  const mirror = document.createElement('div');
+  mirror.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;box-sizing:content-box;padding:0;border:0';
+  for (const key of ['font','lineHeight','letterSpacing','wordSpacing','tabSize','whiteSpace','overflowWrap','wordBreak','direction','textIndent']) mirror.style[key] = style[key];
+  mirror.style.width = (input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) + 'px';
+  const paragraph = document.createTextNode(newline < 0 ? text : text.slice(0,newline));
+  mirror.append(paragraph); document.body.append(mirror);
+  try {
+    const range = document.createRange();
+    const offset = Math.min(pos,paragraph.length-1);
+    range.setStart(paragraph,offset); range.setEnd(paragraph,offset+1);
+    const rect = range.getClientRects()[0];
+    return !!rect && rect.top < mirror.getBoundingClientRect().top + parseFloat(style.lineHeight);
+  } finally { mirror.remove(); }
+}
 $('prompt').addEventListener('keydown', event => {
   if (!selected || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !['ArrowUp','ArrowDown'].includes(event.key) || document.querySelector('dialog[open]') || !$('model-popup').hidden) return;
   const input = $('prompt');
   if (input.selectionStart !== input.selectionEnd) return;
   const entries = promptHistory(selected); if (!entries.length) return;
   let cursor = historyCursors.get(selected);
-  // Only enter history from an empty draft or at the first/last text boundary.
-  if (event.key === 'ArrowUp' && input.value.includes('\n') && input.selectionStart !== 0) return;
+  // Leave vertical movement to the browser below the first visual line.
+  if (event.key === 'ArrowUp' && !onFirstDraftLine(input)) return;
   if (event.key === 'ArrowDown' && input.value.includes('\n') && input.selectionEnd !== input.value.length) return;
   if (!cursor && event.key === 'ArrowDown') return;
   if (!cursor) cursor = {index:entries.length, draft:input.value};
@@ -3500,9 +3687,9 @@ async function submitPrompt(options = null) {
     showSendRejection('Session or send readiness changed. Review the draft and current connection before sending.', id); return;
   }
   const text = originalText || (attachmentIds.length ? 'Please inspect this screenshot.' : '');
-  const request = {thread: id, request_id: crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {}), ...(action && options.prAction ? {pr_action:options.prAction} : {})};
+  const request = {thread: id, request_id: (action && options.followUpId) || crypto.randomUUID(), text, ...(attachmentIds.length ? {attachment_ids:attachmentIds} : {}), ...(action && options.prAction ? {pr_action:options.prAction} : {})};
   if (attachmentIds.length) { URL.revokeObjectURL(screenshotDrafts.get(id).url); screenshotDrafts.delete(id); }
-  if (!action && voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
+  if ((!action || options?.spokenProceed) && voiceSendTracking?.thread === id && voiceSendTracking.requestId === null) voiceSendTracking.requestId = request.request_id;
   if (handsfree && id === voiceThread && text.trimStart().startsWith('/')) {
     // Commands need not produce an assistant response (for example /rename).
     // End the mode explicitly instead of waiting forever for such a response.
@@ -4083,7 +4270,13 @@ function visitThread(id) {
   const key = scope(), recent = recentThreads.get(key) || [];
   recentThreads.set(key, [id, ...recent.filter(item => item !== id)].slice(0, 200));
 }
-let threadSelectionEpoch = 0, pendingThreadRefresh = null;
+let threadSelectionEpoch = 0, activeRefresh = null;
+function retireThreadRefresh() {
+  // Browser GETs can be aborted. A native bridge read may still finish, but
+  // its old epoch cannot apply data or release the next refresh's busy flag.
+  activeRefresh?.abort();
+  activeRefresh = null; busy = false; conversationWindow = null;
+}
 function selectThread(id) {
   if (!threads.some(thread => thread.id === id)) return false;
   finishPrConfirmation(false);
@@ -4094,7 +4287,7 @@ function selectThread(id) {
   setMobileSidebar(false, mobileSidebar.matches);
   const changingThread = selected !== id;
   clearInput();
-  threadSelectionEpoch++;
+  threadSelectionEpoch++; retireThreadRefresh();
   conversationReviewView = null; conversationReviewViews.clear(); conversationReviewBatchKey = ''; conversationReviewVerified = false;
   messageSnapshot = null; // Cached display is never eligible for read acknowledgment.
   statusReady.delete(id); // Warm display must never grant fresh action readiness.
@@ -4110,7 +4303,6 @@ function selectThread(id) {
   const thread = threads.find(item => item.id === id);
   $('title').textContent = thread.title; $('project').textContent = thread.project;
   showCachedConversation(thread); navigation();
-  pendingThreadRefresh = {epoch:threadSelectionEpoch, generation:connectionGeneration, endpoint:scope()};
   void refresh();
   // Snapshot refresh is navigation-driven, not a producer-version polling job.
   // Different threads in the same project still constitute a new viewed event.
@@ -4431,6 +4623,9 @@ resizeHandle.addEventListener('keydown', event => {
 window.addEventListener('resize', () => setSidebarWidth(preferredSidebarWidth, false));
 // Order is local to a connected endpoint; retain absent IDs for returning sessions.
 const visibleHistory = new Map();
+// The full response cache is smaller than retained history. A history map can
+// supply warm text only for the exact binding that last verified it.
+const historyBindings = new WeakMap();
 let messageSnapshot = null; // One selected-thread response, memory only.
 const conversationCache = new Map(); // Bounded display-only warm navigation.
 let conversationCacheBytes = 0;
@@ -4449,22 +4644,27 @@ function showCachedConversation(thread) {
   if (!connectionReady || !compatibilityChecked || compatibilityError || browserTokenUpdating) return;
   const key = scope() + ':' + connectionGeneration + ':' + thread.id;
   const cached = conversationCache.get(key);
-  if (!cached) return;
+  const history = visibleHistory.get(scope() + ':' + thread.id);
+  const binding = historyBindings.get(history);
+  if (!binding || binding.key !== key || binding.project !== thread.project || binding.cli !== thread.cli) return;
   // No readback, response acknowledgment, receipt updates or ready-status grant.
   // Fresh authorized reads still run before the selected thread can act.
-  const data = cached.data;
-  if (thread.cli === 'codex' && data.structured_messages !== true) {
+  const data = cached?.data;
+  // Never substitute an older structured conversation for a terminal preview.
+  if (!data && binding.preview) return;
+  if (binding.preview) {
     renderConversationPreview(data);
   } else {
-    const history = visibleHistory.get(scope() + ':' + thread.id);
-    if (!history) return;
-    const messages = displayTranscriptMessages([...history.values()], sentPromptEntries(thread.id));
-    renderConversationMessages(thread.id, messages, typeof data.terminal_preview === 'string' ? displayText(data.terminal_preview) : '', false, [...history.values()]);
+    const retained = trimVisibleHistory(scope() + ':' + thread.id, history, thread.id);
+    const messages = displayTranscriptMessages(retained, sentPromptEntries(thread.id));
+    renderConversationMessages(thread.id, messages, typeof data?.terminal_preview === 'string' ? displayText(data.terminal_preview) : '', false, retained);
   }
 }
 const HISTORY_MIN_PROMPTS = 20, HISTORY_AGE_MS = 24 * 60 * 60 * 1000;
+function ordinaryPrompt(message) {
+  return (message.role === 'user' && message.kind !== 'command') || Boolean(nativePrRequest(message));
+}
 function retainRecentExchanges(messages, now = Date.now()) {
-  const ordinaryPrompt = message => (message.role === 'user' && message.kind !== 'command') || Boolean(nativePrRequest(message));
   const hasPrompts = messages.some(ordinaryPrompt);
   const hasAnswers = messages.some(message => message.role === 'assistant');
   const startsExchange = hasPrompts ? ordinaryPrompt : hasAnswers ? message => message.role === 'assistant' : () => true;
@@ -4689,7 +4889,13 @@ function navigation() {
   scheduleSidebarLoopExpiry();
   if (orderInteraction && scope() === orderInteraction.scope) return;
   if (orderInteraction) { orderInteraction.popup?.remove(); orderInteraction = null; }
-  const nav = $('projects'); nav.replaceChildren();
+  const nav = $('projects');
+  // A refresh replaces every row, so note which control held keyboard focus.
+  const focused = nav.contains(document.activeElement) ? document.activeElement : null;
+  const focusedThread = focused?.closest('.thread-row')?.dataset.threadId;
+  const focusedControl = ['thread-drag', 'thread-actions'].find(name => focused?.classList.contains(name)) || 'thread';
+  const scrollTop = nav.scrollTop;
+  nav.replaceChildren();
   const query = $('search').value.toLowerCase();
   const groups = new Map();
   for (const thread of orderedThreads()) {
@@ -4753,8 +4959,17 @@ function navigation() {
       nav.append(row);
     }
   }
+  if (focusedThread) {
+    const row = [...nav.children].find(row => row.dataset.threadId === focusedThread);
+    const control = row?.querySelector('.' + focusedControl);
+    // Reorder controls are disabled while a save is pending; stay on the row.
+    (control?.disabled ? row.querySelector('.thread') : control)?.focus({preventScroll:true});
+    // Chromium scrolls the list to the top when the focused row is removed.
+    nav.scrollTop = scrollTop;
+  }
 }
 function renderConversationPreview(data) {
+  conversationWindow = null;
   const text = typeof data.terminal_preview === 'string' ? displayText(data.terminal_preview) : '';
   const signature = 'codex-preview:' + JSON.stringify([text, data.read_only === true]);
   if (signature === previous) return;
@@ -4766,6 +4981,7 @@ function renderConversationPreview(data) {
 }
 function updateConversationReadiness(verified) {
   conversationReviewVerified = verified;
+  updateResultButtons();
   updateProjectPrActions();
   for (const button of $('messages').querySelectorAll('.read-aloud')) {
     button.disabled = !verified;
@@ -4822,6 +5038,71 @@ function testInstruction(data) {
   const last = tokens.at(-1);
   return last?.type === 'paragraph' && last.raw === line && !tokens.some(t => t.type === 'html') ? message : null;
 }
+const PROCEED_TEXT = 'Proceed with the suggested next step in your preceding response.';
+const RESTART_LINE = 'Authorization required: Reply rhs to restart the Harken backend with its existing settings.';
+const RESTART_TEXT = 'Restart only the existing Harken backend once with its current settings. Verify the intended changes and preserve authentication, state and native sessions. Stop if unsafe or unrelated changes would go live. Verify service and session continuity afterward.';
+function followUp(message) {
+  if (message?.role !== 'assistant' || message.kind || typeof message.text !== 'string'
+      || message.text.length >= 64000) return null;
+  const source = message.text.replace(/\r\n/g, '\n').trimEnd();
+  // One explicit ending only. A conflicting label must not authorize Proceed.
+  const [marker, duplicate] = source.matchAll(/^(\*\*)?(Next:|Your turn:|Authorization required:)/gm);
+  if (!marker || duplicate || (marker.index && !source.slice(0, marker.index).endsWith('\n\n'))) return null;
+  const [, bold = '', label] = marker;
+  const line = source.slice(marker.index), prefix = bold + label + bold + ' ';
+  if (!line.startsWith(prefix) || !/^\S.*$/.test(line.slice(prefix.length))) return null;
+  const tokens = marked.lexer(source), last = tokens.at(-1);
+  if (last?.type !== 'paragraph' || last.raw !== line || tokens.some(t => t.type === 'html')
+      || last.tokens.some(t => t.type === 'html' || t.type === 'image')) return null;
+  const suggestion = line.slice(prefix.length);
+  return {label, suggestion, source:source.slice(0, marker.index) + `**${label}** ` + suggestion};
+}
+const RAISE_PR_LINE = 'Authorization required: Reply "raise PR" to commit, push and raise the prepared PR against the specified fork using the PR skill.';
+function raisePrScope(text) {
+  const source = text.replace(/\r\n/g,'\n').trimEnd();
+  const scope = source.split('\n\n').at(-2);
+  if (!scope?.startsWith('PR scope: ') || scope.length > 1024 || source.split('PR scope:').length !== 2
+      || /^ {0,3}(?:```|~~~)/m.test(source)) return null;
+  const blocks = marked.lexer(source).filter(t=>t.type !== 'space');
+  if (blocks.at(-2)?.type !== 'paragraph' || blocks.at(-2).raw.trimEnd() !== scope) return null;
+  const endpoints = scope.slice('PR scope: '.length).split(' -> ');
+  if (endpoints.length !== 2) return null;
+  const pins = [];
+  for (const endpoint of endpoints) {
+    const match = /^([a-zA-Z0-9.-]+\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+):([a-zA-Z0-9_./-]+)$/.exec(endpoint);
+    if (!match || !validProjectPrBaseRef(match[2])) return null;
+    const repo = match[1].toLowerCase(), [host,owner,name] = repo.split('/');
+    if (host.length > 253 || !host.split('.').every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))
+        || [owner,name].some(s=>s==='.'||s==='..')) return null;
+    pins.push(repo+':'+match[2]);
+  }
+  return pins[0] !== pins[1] && pins[0].split('/')[0] === pins[1].split('/')[0] ? scope : null;
+}
+function followUpInstruction(data) {
+  const message = data?.messages?.at(-1);
+  const fields = ['restart_id','raise_pr_id','proceed_id'].filter(key=>data?.[key] != null);
+  if (fields.length !== 1) return null;
+  const field = fields[0], followUpId = data[field];
+  if (!message?.id || data.terminal_preview || data.read_only || message.harken_pr_origin || message.harken_pr_interrupted
+      || !/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(followUpId)
+      || data.messages.filter(m => m.id === message.id).length !== 1) return null;
+  const step = followUp(message);
+  if (!step || /harken-pr-|^(?:\*\*)?Status:/m.test(message.text)) return null;
+  // The server binds this ID to the finished last reply. Its closing lines have
+  // all the context an action needs; never require the older prompt.
+  if ((data.final_response ?? message.id) !== message.id) return null;
+  if (field === 'proceed_id') {
+    return step.label === 'Next:' ? {...message, suggestion:step.suggestion, followUpId, field} : null;
+  }
+  let scopeLine;
+  const line = field === 'restart_id' ? RESTART_LINE : RAISE_PR_LINE;
+  if (step.label !== 'Authorization required:' || !message.text.trimEnd().endsWith(line)) return null;
+  if (field === 'raise_pr_id') {
+    scopeLine = raisePrScope(message.text);
+    if (!scopeLine) return null;
+  }
+  return {...message, suggestion:step.suggestion, followUpId, field, scopeLine};
+}
 let resultCheck = null;
 function resultThreadReady(thread) {
   return supportsThreadAction('send', thread) && ['idle', 'done'].includes(thread.status);
@@ -4831,59 +5112,125 @@ function resultAnswered(id, messageId) {
   return sentPromptEntries(id).some(entry => entry.afterId === messageId);
 }
 function updateResultButtons() {
-  const row = $('messages').querySelector('.test-results');
+  const row = $('messages').querySelector('.test-results, .proceed-action, .restart-action, .raise-pr-action');
   if (!row) return;
   const thread = threads.find(t => t.id === selected);
   if (!selected || resultAnswered(selected, row.parentElement.dataset.messageId)) { row.remove(); return; }
-  for (const button of row.children) {
-    button.disabled = Boolean(resultCheck || !messageSnapshot || !resultThreadReady(thread)
-      || submissions.get(selected)?.state === 'accepted' || submissionBlockReason(button.textContent));
+  const field = row.dataset.followUpField;
+  for (const button of row.querySelectorAll('button')) {
+    const stale = field && (!conversationReviewVerified || pendingPrConfirmation
+      || messageSnapshot?.data?.[field] !== button.dataset.followUpId
+      || (submissions.get(selected) || saved('submission', selected))?.request_id === button.dataset.followUpId);
+    button.disabled = Boolean(stale || resultCheck || !messageSnapshot || !resultThreadReady(thread)
+      || submissions.get(selected)?.state === 'accepted' || submissionBlockReason(button.replyText));
   }
 }
 function resultButtons(id, instruction) {
-  const row = document.createElement('div'); row.className = 'test-results';
-  row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Send test result');
+  const follow = Boolean(instruction.followUpId), field = follow ? instruction.field : null;
+  const proceed = field === 'proceed_id', restart = field === 'restart_id', raise = field === 'raise_pr_id';
+  const row = document.createElement('div');
+  if (follow) row.dataset.followUpField = field;
+  row.className = raise ? 'raise-pr-action' : restart ? 'restart-action' : proceed ? 'proceed-action' : 'test-results';
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', raise ? 'PR publication' : restart ? 'Server authorization' : proceed ? 'Suggested next step' : 'Send test result');
   const generation = connectionGeneration, epoch = threadSelectionEpoch, endpoint = scope();
   const project = threads.find(t => t.id === id)?.project;
   const current = () => row.isConnected && selected === id && epoch === threadSelectionEpoch
     && generation === connectionGeneration && endpoint === scope();
   const matches = data => {
-    const latest = testInstruction(data);
-    return latest?.id === instruction.id && latest.text === instruction.text;
+    const latest = follow ? followUpInstruction(data) : testInstruction(data);
+    return latest?.id === instruction.id && latest.text === instruction.text
+      && (!follow || (latest.followUpId === instruction.followUpId && latest.field === field && conversationReviewVerified));
   };
-  for (const text of ['PASS', 'FAIL']) {
-    const button = document.createElement('button'); button.type = 'button'; button.textContent = text;
-    button.title = 'Send ' + text + ' to this thread';
-    button.onclick = async event => {
-      if (!event.isTrusted || button.disabled || resultCheck || !current()) return;
-      const guard = () => current() && matches(messageSnapshot?.data) && !resultAnswered(id, instruction.id)
+  for (const text of follow ? [raise ? 'raise PR' : restart ? RESTART_TEXT : PROCEED_TEXT] : ['PASS', 'FAIL']) {
+    const button = document.createElement('button'); button.type = 'button'; button.replyText = text;
+    button.textContent = raise ? 'Raise PR' : restart ? 'Restart Harken Server' : proceed ? 'Proceed' : text;
+    if (follow) button.dataset.followUpId = instruction.followUpId;
+    if (!follow) button.title = 'Send ' + text + ' to this thread';
+    else if (desktop || !/iPhone/.test(navigator.userAgent)) button.title = instruction.suggestion;
+    async function sendResult(voice = null) {
+      if (button.disabled || resultCheck || !current()) return;
+      const voiceCurrent = () => !voice || (handsfree && voice.epoch === voiceEpoch && voice.revision === dictDeleted
+        && id === voiceThread && !speaking && !voiceCaptureBlock() && clipAllowed());
+      const guard = () => current() && voiceCurrent() && matches(messageSnapshot?.data) && !resultAnswered(id, instruction.id)
         && threads.some(t => t.id === id && t.project === project && resultThreadReady(t));
       if (!guard() || submissionBlockReason(text)) return;
+      if (restart || raise) {
+        const valid = () => guard() && !resultCheck && !submissionBlockReason(text)
+          && !['unknown','submitted','accepted'].includes(submissions.get(id)?.state);
+        const question = raise ? 'Raise PR?' : 'Restart Harken Server?';
+        const body = raise ? 'Commit, push and raise the prepared PR using /pr raise?\n' + instruction.scopeLine
+          : 'Authorize the CLI in this thread to restart the backend? Clients may briefly disconnect.\n\n' + text;
+        if (voice || !await confirmThreadAction(question, body, button, valid) || !valid()) return;
+      }
       const requestId = submissions.get(id)?.request_id;
       resultCheck = row; updateResultButtons();
       try {
         // Recheck outside the polling cache. A manual send, changed instruction or navigation wins.
         const query = '?thread=' + encodeURIComponent(id);
         const [listing, status, data] = await Promise.all([api('/api/threads'), api('/api/submission' + query), api('/api/messages' + query)]);
-        if (!current()) return;
+        if (!current() || !voiceCurrent()) return;
         const thread = listing.threads.find(t => t.id === id);
         if (!guard() || !resultThreadReady(thread) || thread.project !== project || !matches(data)
             || status.submission?.request_id !== requestId || submissions.get(id)?.request_id !== requestId
             || ['unknown','submitted','accepted'].includes(status.submission?.state) || submissionBlockReason(text)) {
-          showSendRejection('Test step or session changed. Check the latest instruction.', id); void refresh(); return;
+          showSendRejection(follow ? 'Suggested step or session changed. Nothing sent.' : 'Test step or session changed. Check the latest instruction.', id); void refresh(); return;
         }
-        await submitPrompt({text, preserveDraft:true, guard});
+        // Assign tracking only after the fresh reads. A manual send during
+        // preflight must never inherit an unassigned speech acknowledgment.
+        const tracking = voice && {thread:id, requestId:null, epoch:voice.epoch, generation, endpoint};
+        if (tracking) voiceSendTracking = tracking;
+        try {
+          await submitPrompt({text, preserveDraft:true, guard, recallable:!follow,
+            followUpId:instruction.followUpId, spokenProceed:Boolean(voice)});
+        } finally {
+          if (tracking && voiceSendTracking === tracking && !tracking.requestId) voiceSendTracking = null;
+        }
       } catch {
-        if (current()) showSendRejection('Could not verify the current test step.', id);
+        if (current() && voiceCurrent()) showSendRejection(follow ? 'Could not verify the suggested step.' : 'Could not verify the current test step.', id);
       } finally {
         resultCheck = null; updateResultButtons();
       }
-    };
+    }
+    button.onclick = event => { if (event.isTrusted) void sendResult(); };
+    if (proceed) button.sendProceed = sendResult;
     row.append(button);
   }
   return row;
 }
-function renderConversationMessages(id, displayedMessages, attentionScreen = '', verified = true, completionMessages = displayedMessages, currentMessages = completionMessages) {
+const HISTORY_PAGE = 20;
+let conversationWindow = null;
+function pageStart(messages, end) {
+  const start = Math.max(0, end - HISTORY_PAGE);
+  // A bounded transcript may start with orphan assistant messages. Only
+  // extend the batch if there is a prompt to keep with its response parts.
+  if (!start) return 0;
+  for (let i = start; i >= 0; i--) {
+    if (ordinaryPrompt(messages[i])) return i;
+  }
+  return start;
+}
+function fillHistoryViewport(view) {
+  // Very tall displays and compact command rows may leave no scrollbar.
+  while (conversationWindow?.start && view.clientHeight && view.scrollHeight <= view.clientHeight + 1) {
+    if (!prependHistory(view)) break;
+  }
+}
+function prependHistory(view) {
+  const page = conversationWindow;
+  if (!page?.start || page.id !== selected) return false;
+  const anchor = view.querySelector('[data-message-id]:not(.sent-prompt)');
+  if (!anchor) return false;
+  const top = anchor.getBoundingClientRect().top, end = page.start;
+  page.start = pageStart(page.messages, end);
+  // Do not detach the current rows: preserve selection, focus and action guards.
+  view.prepend(conversationRows(page.id, page.messages.slice(page.start, end), page.reviewHistory));
+  updateConversationReviewActions(); updateConversationReadiness(conversationReviewVerified);
+  renderSentPrompts(); renderSendRejections();
+  view.scrollTop += anchor.getBoundingClientRect().top - top;
+  return true;
+}
+function renderConversationMessages(id, displayedMessages, attentionScreen = '', verified = true, completionMessages = displayedMessages, currentMessages = completionMessages, silentPeer = false) {
   const history = visibleHistory.get(scope() + ':' + id);
   const reviewHistory = conversationReviewHistory(completionMessages,sentPromptEntries(id),verified ? currentMessages : [],history);
   const retainedIds=new Set(displayedMessages.filter(message=>message.role==='assistant').map(message=>message.id));
@@ -4902,7 +5249,12 @@ function renderConversationMessages(id, displayedMessages, attentionScreen = '',
   const latest = verified && !attentionScreen ? testInstruction(messageSnapshot?.data) : null;
   const instruction = latest && latest.id === displayedMessages.at(-1)?.id && latest.id === completionMessages.at(-1)?.id
     && latest.text === displayedMessages.at(-1).text && !resultAnswered(id, latest.id) ? latest : null;
-  const signature = JSON.stringify([displayedMessages, attentionScreen, [...reviewHistory.displays], instruction?.id]);
+  const next = verified && !attentionScreen && !instruction ? followUpInstruction(messageSnapshot?.data) : null;
+  const proceed = next && !reviewHistory.displays.has(next.id) && !currentIds.has(next.id)
+    && !resultAnswered(id, next.id)
+    && [displayedMessages, completionMessages, currentMessages].every(rows => rows.at(-1)?.id === next.id && rows.at(-1).text === next.text)
+    ? next : null;
+  const signature = JSON.stringify([displayedMessages, attentionScreen, [...reviewHistory.displays], instruction?.id, proceed?.followUpId, silentPeer]);
   if (signature === previous) {
     for (const row of $('messages').querySelectorAll('.conversation-pr-actions')) {
       if (!conversationReviewViews.has(row.parentElement.dataset.messageId)) row.remove();
@@ -4911,6 +5263,33 @@ function renderConversationMessages(id, displayedMessages, attentionScreen = '',
   }
   const view = $('messages'), shouldFollow = !previous || followConversation, oldScrollTop = view.scrollTop;
   view.replaceChildren();
+  const start = pageStart(displayedMessages, displayedMessages.length);
+  const old = conversationWindow;
+  const retainedStart = old && old.id === id && !shouldFollow
+    ? displayedMessages.findIndex(row => row.id === old.messages[old.start]?.id) : -1;
+  const first = retainedStart < 0 ? start : Math.min(start, retainedStart);
+  conversationWindow = {id, messages:displayedMessages, start:first, reviewHistory};
+  const fragment = conversationRows(id, displayedMessages.slice(first), reviewHistory, instruction, proceed);
+  if (silentPeer) {
+    // No visible prompt: never attach peer activity to a previous exchange.
+    const notice = document.createElement('div');
+    notice.className = 'command-event'; notice.setAttribute('role', 'status');
+    notice.textContent = 'Peer request: CLI used tools but ended without a final reply.';
+    fragment.append(notice);
+  }
+  if (attentionScreen) {
+    const label = document.createElement('p'); label.className = 'terminal-preview-label'; label.textContent = 'CODEX ATTENTION - DISPLAY ONLY';
+    const screen = document.createElement('pre'); screen.className = 'terminal-preview'; screen.textContent = attentionScreen; fragment.append(label, screen);
+  }
+  view.append(fragment); updateConversationReviewActions(); updateConversationReadiness(verified); previous = signature; composer(); followConversation = shouldFollow;
+  fillHistoryViewport(view);
+  view.scrollTop = shouldFollow ? view.scrollHeight : oldScrollTop;
+  if (shouldFollow) {
+    const generation = connectionGeneration, epoch = threadSelectionEpoch;
+    requestAnimationFrame(() => { if (followConversation && selected === id && generation === connectionGeneration && epoch === threadSelectionEpoch) view.scrollTop = view.scrollHeight; });
+  }
+}
+function conversationRows(id, displayedMessages, reviewHistory, instruction = null, proceed = null) {
   const fragment = document.createDocumentFragment();
   for (const message of displayedMessages) {
     if (message.kind === 'command') {
@@ -4933,11 +5312,20 @@ function renderConversationMessages(id, displayedMessages, attentionScreen = '',
       time.textContent = date.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); time.title = date.toLocaleString(); role.append(time);
     }
     const reviewCandidate = reviewHistory.displays.get(message.id);
-    const text = document.createElement('div'); text.className = 'markdown'; text.append(renderMarkdown(reviewCandidate ? reviewCandidate.text : transcriptDisplayText(message)));
+    const text = document.createElement('div'); text.className = 'markdown';
+    text.append(renderMarkdown(reviewCandidate?.text ?? followUp(message)?.source ?? transcriptDisplayText(message)));
     if (reviewCandidate?.review.kind === 'rereview') markPriorComments(text);
     if (message.role === 'assistant') window.HarkenCodeViewer?.bindReferences(text,message.code_references,codeViewerBinding());
     article.append(role, text);
-    if (instruction && message === displayedMessages.at(-1)) article.append(resultButtons(id, instruction));
+    if (message.role === 'user' && message.silent_turn === true) {
+      const notice = document.createElement('div');
+      notice.className = 'silent-turn'; notice.setAttribute('role', 'status');
+      notice.textContent = message.silent_after_tools === true
+        ? 'Delivered. CLI used tools but ended without a final reply.'
+        : 'Delivered. CLI turn ended without a reply or recorded tool activity.';
+      article.append(notice);
+    }
+    if ((instruction || proceed) && message === displayedMessages.at(-1)) article.append(resultButtons(id, instruction || proceed));
     const statusLine = responseStatusLine(message);
     if (statusLine) article.append(statusLine);
     if (message.role === 'assistant') {
@@ -4954,23 +5342,14 @@ function renderConversationMessages(id, displayedMessages, attentionScreen = '',
     }
     fragment.append(article);
   }
-  if (attentionScreen) {
-    const label = document.createElement('p'); label.className = 'terminal-preview-label'; label.textContent = 'CODEX ATTENTION - DISPLAY ONLY';
-    const screen = document.createElement('pre'); screen.className = 'terminal-preview'; screen.textContent = attentionScreen; fragment.append(label, screen);
-  }
-  view.append(fragment); updateConversationReviewActions(); updateConversationReadiness(verified); previous = signature; composer(); followConversation = shouldFollow;
-  view.scrollTop = shouldFollow ? view.scrollHeight : oldScrollTop;
-  if (shouldFollow) {
-    const generation = connectionGeneration, epoch = threadSelectionEpoch;
-    requestAnimationFrame(() => { if (followConversation && selected === id && generation === connectionGeneration && epoch === threadSelectionEpoch) view.scrollTop = view.scrollHeight; });
-  }
+  return fragment;
 }
 async function refresh() {
   if (busy || browserTokenUpdating || (desktop && !desktopConnected)) return;
-  busy = true;
+  const controller = new AbortController();
+  activeRefresh = controller; busy = true;
   const selectionEpoch = threadSelectionEpoch, refreshGeneration = connectionGeneration, refreshEndpoint = scope();
   const sameSelection = () => selectionEpoch === threadSelectionEpoch && refreshGeneration === connectionGeneration && refreshEndpoint === scope();
-  if (pendingThreadRefresh?.epoch === selectionEpoch) pendingThreadRefresh = null;
   const musicReadEpoch = waitingMusic?.readEpoch();
   try {
     await checkCompatibility();
@@ -4978,7 +5357,8 @@ async function refresh() {
     const listingEpoch = orderReadEpoch, listingGeneration = connectionGeneration, listingScope = scope(), listingVoiceTurn = voiceTurn;
     let voiceListingAt = performance.now();
     const prUpdateReadEpoch = projectPrAckEpoch, nameReadEpoch = threadNameReadEpoch;
-    const listing = await api('/api/threads');
+    const listingSequence = ++projectPrReadSequence;
+    const listing = await api('/api/threads', controller.signal);
     if (!sameSelection() || orderSaving || threadNameBusy || nameReadEpoch !== threadNameReadEpoch || listingEpoch !== orderReadEpoch || listingGeneration !== connectionGeneration || listingScope !== scope()) return;
     orderRevision = /^[a-f0-9]{32}$/.test(listing.order_revision || '') ? listing.order_revision : null;
     // A successful GET may still contain partial discovery. Only a current,
@@ -4994,6 +5374,8 @@ async function refresh() {
     threadNamesEnabled = listing.thread_names_enabled === true;
     if (threadActivityEnabled && selected && !activityVisits.has(scope() + ':' + connectionGeneration + ':' + selected)) noteThreadVisit(selected);
     updateProjectPrsCapability(listing.project_prs_enabled);
+    const project = threads.find(thread=>thread.id === selected)?.project;
+    observeProjectPrRevision(JSON.stringify(listing.project_pr_revisions?.[project]) ?? null, listingSequence);
     projectPrCounts.clear();
     if (prUpdateReadEpoch === projectPrAckEpoch) {
       projectPrUpdates.clear();
@@ -5020,7 +5402,7 @@ async function refresh() {
     const thread = threads.find(t => t.id === id);
     if (id && !thread) {
       closeProjectPrs();
-      $('messages').replaceChildren(); previous = '';
+      conversationWindow = null; $('messages').replaceChildren(); previous = '';
       delete $('notice').dataset.connection;
       $('notice').textContent = 'Session ended or identity changed (possibly after /clear). Explicitly select a discovered session again. Previous delivery may remain unknown; Harken will not resend or rebind.';
       stopHandsfree(); stopSpeech(false); selected = null;
@@ -5041,9 +5423,9 @@ async function refresh() {
       // Capture message failure as data now so early status/stale exits cannot
       // leave an unhandled rejection or a late UI mutation.
       let clearHistoryRecord = null, clearHistoryLocal = null;
-      const statusRead = api('/api/submission?thread=' + encodeURIComponent(id));
+      const statusRead = api('/api/submission?thread=' + encodeURIComponent(id), controller.signal);
       const messageRead = api('/api/messages?thread=' + encodeURIComponent(id)
-        + (cached?.revision ? '&revision=' + encodeURIComponent(cached.revision) : ''))
+        + (cached?.revision ? '&revision=' + encodeURIComponent(cached.revision) : ''), controller.signal)
         .then(value => ({value}), error => ({error, failed:true}));
       {
         const result = await statusRead;
@@ -5087,6 +5469,11 @@ async function refresh() {
       if (!data) throw new Error('Conversation snapshot unavailable');
       messageSnapshot = {key:snapshotKey, data};
       cacheConversation(snapshotKey, data);
+      const historyKey = scope() + ':' + id;
+      const history = visibleHistory.get(historyKey) || new Map();
+      const preview = thread.cli === 'codex' && data.structured_messages !== true;
+      historyBindings.set(history, {key:snapshotKey, project:thread.project, cli:thread.cli, preview});
+      if (preview) visibleHistory.set(historyKey, history);
       thread.codex_turn = thread.cli === 'codex' && data.structured_messages === true ? data.turn : null;
       if (data.activity && typeof data.activity.id === 'string' && typeof data.activity.text === 'string') {
         const prior = latestActivities.get(id);
@@ -5121,8 +5508,15 @@ async function refresh() {
       if ($('notice').textContent !== noticeText) $('notice').textContent = noticeText;
       const attentionScreen = thread.cli === 'codex' && typeof data.terminal_preview === 'string' ? displayText(data.terminal_preview) : '';
       const messages = data.messages.map(normalizeTranscriptMessage).filter(message => message.text?.trim());
-      const historyKey = scope() + ':' + id;
-      const history = visibleHistory.get(historyKey) || new Map();
+      // The listing and transcript are separate reads. Do not announce the
+      // current turn on a busy or blocked listing, even on a cache hit.
+      const last = messages.at(-1);
+      const quiet = thread.cli === 'claude' && listing.discovery_complete !== false
+        && ['idle','done'].includes(thread.status) && !thread.pending_input && !sidebarBackgroundShells(thread)
+        && !sidebarLoopStatus(thread)?.pending;
+      if (last?.silent_turn === true && !quiet) {
+        messages[messages.length - 1] = {...last, silent_turn:false};
+      }
       mergeTranscriptHistory(history, messages);
       // Repair already-viewed raw envelopes even if the current transcript
       // window no longer contains them after a context clear.
@@ -5135,9 +5529,11 @@ async function refresh() {
       // Preserve the latest 20 prompt exchanges at any age, plus exchanges
       // active in 24 hours; never split a prompt from its following responses.
       const retained = trimVisibleHistory(historyKey, history, id);
+      const latest = messages.at(-1);
+      thread.silentPrompt = latest?.role === 'user' && latest.silent_turn === true ? latest.id : null;
       observeReadback(id, thread.status, messages.filter(message => history.has(message.id)));
       const displayedMessages = displayTranscriptMessages(retained, echoes);
-      renderConversationMessages(id, displayedMessages, attentionScreen, true, retained, messages);
+      renderConversationMessages(id, displayedMessages, attentionScreen, true, retained, messages, quiet && data.silent_peer_turn === true);
       acknowledgeVisibleResponse(id, data);
     }
     if ($('notice').dataset.connection) { $('notice').textContent = ''; delete $('notice').dataset.connection; }
@@ -5149,7 +5545,7 @@ async function refresh() {
       // the CLI beginning its turn, even when that listing started after send.
       const turn=voiceTurn, target=selected, generation=connectionGeneration;
       const finalVoiceListingAt = performance.now();
-      const finalListing=await api('/api/threads');
+      const finalListing=await api('/api/threads', controller.signal);
       if (!sameSelection() || turn!==voiceTurn || target!==selected || generation!==connectionGeneration) return;
       observeVoiceListing(finalListing);
       if (turn !== voiceTurn) return;
@@ -5193,13 +5589,7 @@ async function refresh() {
       showConnectionNotice('lost', 'Connection lost - retrying... Your draft is preserved.');
     }
   } finally {
-    busy = false;
-    const pending = pendingThreadRefresh;
-    if (pending && pending.epoch === threadSelectionEpoch && pending.generation === connectionGeneration && pending.endpoint === scope()) {
-      pendingThreadRefresh = null;
-      // Navigation requests a fresh read, not a replay of any action or POST.
-      queueMicrotask(() => { if (pending.epoch === threadSelectionEpoch && pending.generation === connectionGeneration && pending.endpoint === scope()) void refresh(); });
-    }
+    if (activeRefresh === controller) { activeRefresh = null; busy = false; }
   }
 }
 const widthSetting = $('conversation-width');
@@ -5233,7 +5623,7 @@ function clearConnectionView() {
   clearInput();
   finishPrConfirmation(false);
   window.HarkenCodeViewer?.close(false);
-  threadSelectionEpoch++; pendingThreadRefresh = null; conversationCache.clear(); conversationCacheBytes = 0;
+  threadSelectionEpoch++; retireThreadRefresh(); conversationCache.clear(); conversationCacheBytes = 0;
   threadActivityEnabled = false; activityEpoch++; activityAttempts.clear(); activityVisits.clear(); pendingVisits.clear();
   threadNamesEnabled = false; threadNameReadEpoch++; threadNameForm = null;
   projectPrCounts.clear(); projectPrUpdates.clear(); projectPrAckAttempts.clear();
@@ -5616,7 +6006,10 @@ async function startDictation() {
   if (handsfree && (speaking || voiceCuePending)) return;
   if (!requireDictation()) return;
   if (!selected || $('prompt').disabled) { $('dict-status').textContent = 'Select an editable thread draft before recording.'; return; }
-  const capture = {...voiceOwner(dictProvider()), thread:selected};
+  // Pin the exact enabled control before starting either recorder. Never
+  // resolve a delayed utterance against a newer answer or a new selection.
+  const proceed = handsfree ? $('messages').querySelector('.proceed-action button:enabled') : null;
+  const capture = {...voiceOwner(dictProvider()), thread:selected, proceed};
   if (dictProvider()?.native || nativeRecorder) return startNativeDictation(capture);
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     $('dict-status').textContent = 'Recording unavailable: this browser/WebView needs a secure context, MediaRecorder and getUserMedia. Check microphone permissions or use a supported localhost browser.'; return;
@@ -5817,6 +6210,17 @@ async function dictTranscribe(compare, autoAppend = false) {
       };
       row.append(label, text, insert); $('dict-results').append(row);
       if (loopCapture) {
+        // Only the automatic first transcription of a fresh recording may
+        // use its captured action. A manual comparison is never a retry.
+        const proceed = autoAppend && !compare ? captureOwner.proceed : null;
+        captureOwner.proceed = null;
+        if (isProceedCommand(result.text || '')) {
+          clearInterval(progressTimer);
+          $('dict-status').textContent = 'Heard: Proceed.';
+          voiceNeedsReady = true;
+          await voiceTranscript(result.text, loopEpoch, target, proceed, revision);
+          return; // Do not overwrite delivery feedback with "Not sent".
+        }
         voiceTranscript(result.text || '', loopEpoch, target);
       } else if (autoAppend && !compare && target && selected === target && !$('prompt').disabled && result.text) {
         if (normalizeVoiceCommand(result.text) === 'over and out') voiceResult('Heard "over and out" in ordinary dictation mode: NOT sent. Enable Start hands-free to use voice commands.');
@@ -6211,7 +6615,9 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
         && ['idle','done'].includes(thread?.status) && voiceTurn.acknowledged
         && (thread.cli === 'codex'
           ? record?.request_id === voiceTurn.requestId && record.state === 'observed' && record.observed_uuid && thread.codex_turn?.complete === true && thread.codex_turn.user_ids?.includes(record.observed_uuid)
-          : voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected)))))) voiceTurn = null;
+          : voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected))))
+            || (thread.cli === 'claude' && thread.silentPrompt && record?.request_id === voiceTurn.requestId
+              && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) voiceTurn = null;
   }
   const blocked = voiceCaptureBlock();
   if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
@@ -7321,7 +7727,8 @@ function normalizeVoiceCommand(text) {
   // prefixes, embedded sentences, spelling guesses or fuzzy matches.
   return text.trim().toLowerCase().replace(/[.,!?;:]+$/g, '').trim().replace(/[ \t]+/g, ' ');
 }
-function voiceTranscript(text, epoch, target) {
+function isProceedCommand(text) { return /^proceed\.?$/i.test(text.trim()); }
+function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
   if (!handsfree || epoch !== voiceEpoch || target !== selected || target !== voiceThread) return;
   const command = normalizeVoiceCommand(text);
   if (command === 'stop listening') {
@@ -7333,7 +7740,7 @@ function voiceTranscript(text, epoch, target) {
   if (blocked) { voiceResult(blocked + ' Nothing queued; draft unchanged.'); return; }
   const phrases = text.toLowerCase().split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
   const repeated = phrases.some((phrase, i) => phrase === phrases[i + 1] && phrase === phrases[i + 2]);
-  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard)\b/g;
+  const controlPhrase = /\b(?:over[ \t]+and[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|discard|proceed)\b/g;
   const lower = text.toLowerCase();
   // Mentioning several commands in prose is not an ambiguous command. Pause
   // only a control-only sequence such as "over and out. over and out".
@@ -7344,6 +7751,12 @@ function voiceTranscript(text, epoch, target) {
     voiceState('Paused: ambiguous or repeated speech. Review the raw result; draft unchanged.');
     openVoiceSettings();
     return;
+  }
+  if (isProceedCommand(text)) {
+    if (!proceed?.isConnected || proceed.disabled || resultCheck || pendingPrConfirmation) {
+      voiceResult('No current suggested step. Nothing sent.'); return;
+    }
+    return proceed.sendProceed({epoch, revision});
   }
   if (command === 'discard') {
     $('prompt').value = ''; $('prompt').dispatchEvent(new Event('input'));

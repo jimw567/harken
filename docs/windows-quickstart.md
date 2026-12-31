@@ -2,9 +2,8 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-This guide covers development 0.4.0 and distinguishes the unchanged published
-0.2.3 Beta downloads. Development requires matching 0.4.x UI/server/native
-components; a published 0.2.3 installer cannot use a 0.4.x server. Harken connects
+This guide covers Harken 0.5.0, which requires matching 0.5.x UI/server/native
+components. A 0.4.x or older desktop app cannot use a 0.5.x server. Harken connects
 to existing Herdr-hosted coding sessions on a Linux host. The Windows app owns its SSH tunnel; it does not start Herdr, the coding
 agent, or the Harken server. The installer is unsigned. Build success and mocked
 IPC tests are not a claim of fully validated Windows microphone, sleep/reconnect,
@@ -15,7 +14,7 @@ or WebView keyboard behavior.
 If upgrading from TCP, follow [transport migration](../SECURITY.md#transport-migration)
 before stopping the old server.
 
-For development 0.4.0, install from this checkout and use a matching source-built
+For 0.5.0, install from this checkout and use a matching source-built
 desktop app (see below). Use Herdr 0.9.5 or a compatible [private prompt socket](integration-findings.md):
 
 ```sh
@@ -45,11 +44,11 @@ old token when the new server starts; all clients then need the new token. Add
 `--show-token` to explicitly print its pairing URL. A state-directory lock blocks
 concurrent servers using that directory; a failed listener bind does not rotate.
 
-For the old published 0.2.3 app only, install the matching old server wheel into
+For the published 0.4.0 app, install the matching old server wheel into
 your normal Python environment instead:
 
 ```sh
-python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
+python3 -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.4.0/harken_server-0.4.0-py3-none-any.whl
 ```
 
 ## Prepare SSH
@@ -67,11 +66,11 @@ VPN may be required. Never paste a private key into Harken or chat.
 ## Install and Connect
 
 Download the unsigned x64 Windows installer from the
-[0.2.3 Beta release](https://github.com/jimw567/harken/releases/tag/v0.2.3), verify
-its published SHA-256, and install it only with a 0.2.x server. Windows may
-display a trust warning. For development 0.4.0, build from source instead; there
-is no published 0.4.0 installer linked here. The following describes the shared
-SSH connection flow; current feature descriptions below apply to 0.4.x.
+[0.4.0 Beta release](https://github.com/jimw567/harken/releases/tag/v0.4.0), verify
+its published SHA-256, and install it only with a 0.4.x server. Windows may
+display a trust warning. For 0.5.0, build from source, or use its installer once it
+is listed on the [releases page](https://github.com/jimw567/harken/releases).
+The SSH connection flow is the same in both.
 
 1. Start Harken and enter the SSH hostname or `user@hostname`.
 2. Paste your Harken server token and click Connect. The app runs `/usr/bin/id -u`
