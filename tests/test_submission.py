@@ -631,11 +631,28 @@ class JournalTests(unittest.TestCase):
         for earlier, steps, shown in [([old], ('enqueue:A', 'remove:A'), False), ([old], ('enqueue:A', 'remove:A', 'remove:A'), True),
                                       ([old, taken], ('enqueue:A', 'remove:A'), True), ([old, ('popAll', None)], ('enqueue:A', 'remove:A'), True),
                                       ([old], ('enqueue:B', 'remove:B'), True), ([old], ('popAll', 'enqueue:A', 'remove:A'), True),
-                                      ([old, ('dequeue', None)], ('enqueue:A', 'remove:A'), False)]:
+                                      ([old, ('dequeue', None)], ('enqueue:A', 'remove:A'), False),
+                                      # A removal of the older copy settles it for later ones.
+                                      ([old], ('remove:A', 'enqueue:A', 'remove:A'), True), ([old], ('remove:A', 'enqueue:A'), False),
+                                      ([old, old], ('remove:A', 'enqueue:A', 'remove:A'), False)]:
             changed = json.loads(json.dumps(valid))
             across(earlier, *steps)(changed)
             with self.subTest(earlier=earlier, steps=steps):
                 (self.assertEqual if shown else self.assertNotEqual)(self.compacted_snapshot(changed), offered)
+        # The older copy may be out of the retained history. Only a cleared queue rules that out.
+        def distant(earlier, *steps):
+            def change(r):
+                across(earlier, *steps)(r)
+                r[0:0] = [dict(type='queue-operation', operation='enqueue', content='A'), dict(type='mode', padding='x' * (2 * 1024 * 1024))]
+            return change
+        for earlier, steps, shown in [([], ('enqueue:A', 'remove:A'), False), ([], ('remove:A', 'enqueue:A', 'remove:A'), False),
+                                      ([old], ('enqueue:A', 'remove:A', 'remove:A'), False), ([], ('remove:A',), True),
+                                      ([('popAll', None)], ('enqueue:A', 'remove:A'), True), ([], ('popAll', 'enqueue:A', 'remove:A'), True),
+                                      ([], ('enqueue:A', 'remove:A', 'popAll'), True)]:
+            changed = json.loads(json.dumps(valid))
+            distant(earlier, *steps)(changed)
+            with self.subTest(distant=earlier, steps=steps):
+                (self.assertEqual if shown else self.assertIsNone)(self.compacted_snapshot(changed), *([offered] if shown else []))
         with self.source.open('a') as stream:
             stream.write('{"type":"user"')
         self.assertIsNone(server.follow_up_id(self.agent, server.recent(self.source), text))
@@ -646,7 +663,7 @@ class JournalTests(unittest.TestCase):
         # The dispatch recheck applies the same rule. Each case needs its own reply:
         # a repeated request ID only returns the saved rejection.
         used = {offered}
-        for steps in waiting + [across([old], 'enqueue:A', 'remove:A')]:
+        for steps in waiting + [across([old], 'enqueue:A', 'remove:A'), distant([], 'enqueue:A', 'remove:A')]:
             rows = self.queued_turn(answer=ending)
             rid = self.compacted_snapshot(rows)
             self.assertNotIn(rid, used | {None})

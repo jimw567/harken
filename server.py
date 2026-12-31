@@ -929,13 +929,14 @@ class SilentTurnTracker:
             return len(current) != len(confirmed), 'peer' in confirmed.values()
 
 
-def _input_queued(before, tail):
+def _input_queued(before, tail, truncated=False):
     """Whether saved input is still waiting after the reply that starts this tail.
 
     before is the retained transcript up to that reply. A removal names only
     text, so identical text queued earlier is assumed to be the copy removed.
+    When older history is missing, that earlier copy may be out of sight.
     """
-    queued, earlier = [], None
+    queued, earlier, unseen = [], None, False
     for line in tail.splitlines()[1:]:
         if b'queue-operation' in line:
             try:
@@ -947,13 +948,15 @@ def _input_queued(before, tail):
                 if operation == 'enqueue':
                     queued.append(item)
                 elif operation == 'remove':
-                    # An unknown item was queued before this reply.
-                    if item in queued:
-                        if earlier is None:
-                            earlier = _queued_before(before)
-                        (earlier if item in earlier else queued).remove(item)
+                    if earlier is None:
+                        earlier, known = _queued_before(before)
+                        unseen = truncated and not known
+                    if item in earlier:
+                        earlier.remove(item)
+                    elif item in queued and not unseen:
+                        queued.remove(item)
                 elif operation == 'popAll':
-                    queued, earlier = [], []
+                    queued, earlier, unseen = [], [], False
                 else:
                     # A dequeue starts a new turn and never names its item.
                     return True
@@ -961,8 +964,11 @@ def _input_queued(before, tail):
 
 
 def _queued_before(data):
-    """Items that may still wait. A dequeue names nothing, so it clears nothing."""
-    items = []
+    """Items that may still wait, and whether the queue was once seen empty.
+
+    A dequeue names nothing, so it clears nothing.
+    """
+    items, known = [], False
     for line in data.splitlines():
         if b'queue-operation' in line:
             try:
@@ -976,8 +982,8 @@ def _queued_before(data):
                 elif operation == 'remove' and item in items:
                     items.remove(item)
                 elif operation == 'popAll':
-                    items = []
-    return items
+                    items, known = [], True
+    return items, known
 
 
 def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
@@ -1309,7 +1315,8 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
                     # The end of this reply has all the context an action needs,
                     # whatever started the turn. Newer queued input still wins.
                     if (any(marker in selected[-1]['text'] for marker in ('Next:', RESTART_LINE, RAISE_PR_LINE))
-                            and _input_queued(data[:offsets[uid] - data_offset], data[offsets[uid] - data_offset:])):
+                            and _input_queued(data[:offsets[uid] - data_offset], data[offsets[uid] - data_offset:],
+                                              truncated=data_offset > 0)):
                         final = None
                 break
             if row.get('type') != 'system':
