@@ -5915,6 +5915,7 @@ function vadStep(rms, native = false) {
     else if (rms < threshold * 0.7) vadNoise = vadNoise * 0.98 + rms * 0.02;
   }
   const heard = vadVoice >= 100;
+  if (!heard && voiceProceedPause(rms > threshold, elapsed)) return;
   voiceState(speech ? 'Hearing speech' : heard ? 'Waiting for pause / ' + Math.min(2, (now - vadLast) / 1000).toFixed(1) + 's' : voiceReadyLabel());
   recordingProgress.title = (speech ? 'Hearing speech' : heard ? 'Waiting for pause' : 'Listening') + ' (level ' + rms.toFixed(3) + ', speech threshold ' + threshold.toFixed(3) + ')';
   if (heard && now - vadLast >= 2000) dictStop();
@@ -6457,10 +6458,27 @@ function voiceReadyLabel(kind = voiceReadyKind()) {
 }
 function showVoiceReady() { voiceState(voiceReadyLabel()); }
 // Eyes-free users cannot see that Proceed is available. Say so once per suggestion.
-let voiceProceedAnnounced = null;
+// A failed announcement is offered again at the next cue, never retried in a loop.
+let voiceProceedAnnounced = null, voiceProceedTried = null, voiceQuietFor = null, voiceQuiet = 0;
+function voiceProceedId() {
+  return handsfree && $('messages').querySelector('.proceed-action button:enabled')?.dataset.followUpId || null;
+}
 function voiceProceedHint() {
-  const id = handsfree && $('messages').querySelector('.proceed-action button:enabled')?.dataset.followUpId;
-  return id && id !== voiceProceedAnnounced ? id : null;
+  const id = voiceProceedId();
+  return id !== voiceProceedAnnounced ? id : null;
+}
+// A suggestion can become available after listening started. Announce it only
+// after half a second of measured silence, so a first word is never discarded.
+function voiceProceedPause(loud, elapsed) {
+  const hint = voiceProceedHint();
+  if (!hint || hint === voiceProceedTried || loud || hint !== voiceQuietFor) {
+    voiceQuietFor = hint; voiceQuiet = 0; return false;
+  }
+  voiceQuiet += elapsed;
+  if (voiceQuiet < 500) return false;
+  voiceQuietFor = null; voiceQuiet = 0;
+  pauseVoiceCapture();
+  return true;
 }
 function voiceCaptureBlock() {
   const thread = threads.find(item => item.id === selected);
@@ -6651,8 +6669,6 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
   const blocked = voiceCaptureBlock();
   if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
-  // A suggestion can become available after listening started. Never cut into speech.
-  if (allowResume && handsfree && !blocked && dictRecorder && !dictStarting && !dictStopping && !vadVoice && voiceProceedHint()) pauseVoiceCapture();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
 let vadVoice = 0, vadLast = 0, vadNoise = 0.004, vadSampleAt = 0, vadFrames = 0, vadHot = 0;
@@ -7715,13 +7731,13 @@ function resumeHandsfree(epoch) {
   if (blocked) { voiceNeedsReady=true; voiceState(blocked); return; }
   const listen = () => { showVoiceReady(); vadVoice = 0; vadLast = 0; vadNoise = 0.004; vadSampleAt = Date.now(); vadFrames = 0; vadHot = 0; void startDictation(); };
   const hint = voiceProceedHint();
-  if (voiceNeedsReady || hint) {
+  if (voiceNeedsReady || hint && hint !== voiceProceedTried) {
     voiceNeedsReady=false; voiceCuePending=true;
     const generation=++voiceCueGeneration, target=selected, kind=voiceReadyKind();voiceCueKind=kind;
-    const valid=()=>handsfree&&voiceEpoch===epoch&&selected===target&&voiceThread===target&&generation===voiceCueGeneration&&!speaking&&!dictPending&&!voiceCaptureBlock();
+    const valid=()=>handsfree&&voiceEpoch===epoch&&selected===target&&voiceThread===target&&generation===voiceCueGeneration&&!speaking&&!dictPending&&!voiceCaptureBlock()&&(!hint||voiceProceedId()===hint);
     const words=voiceCueWords(kind)+(hint?'. You can say proceed.':'');
     voiceState(words+' / microphone muted');
-    void playVoiceReadyCue(valid,kind,words).then(()=>{if(generation!==voiceCueGeneration)return;voiceCuePending=false;voiceCueKind=null;if(valid()){if(hint)voiceProceedAnnounced=hint;listen();}else if(handsfree&&voiceEpoch===epoch){voiceNeedsReady=true;setTimeout(()=>syncVoiceCapture(true),0);}});
+    void playVoiceReadyCue(valid,kind,words).then(spoken=>{if(generation!==voiceCueGeneration)return;voiceCuePending=false;voiceCueKind=null;if(valid()){if(hint){voiceProceedTried=hint;if(spoken)voiceProceedAnnounced=hint;}listen();}else if(handsfree&&voiceEpoch===epoch){voiceNeedsReady=true;setTimeout(()=>syncVoiceCapture(true),0);}});
   } else listen();
 }
 $('handsfree').onclick = () => {
@@ -7736,7 +7752,7 @@ $('handsfree').onclick = () => {
     voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   cancelVoiceCue(); // A new opt-in cancels any finishing "Stopped listening" acknowledgment.
-  handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false; voiceProceedAnnounced=null;
+  handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false; voiceProceedAnnounced=voiceProceedTried=null;
   void requestHandsfreeWakeLock();
   // Include playback only for this hands-free session; never persist the grant.
   autoReadBeforeHandsfree = autoReadEnabled;

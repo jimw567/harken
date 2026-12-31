@@ -121,7 +121,10 @@ function installFixture(id) {
     speak(utterance) {
       fixture.speech.push(utterance.text);
       utterance.onstart?.();
+      const hint = utterance.text.includes('You can say proceed.');
       if (utterance.text === fixture.answer) fixture.finishReading = () => utterance.onend();
+      else if (hint && fixture.failHint) setTimeout(() => utterance.onerror?.(), 20);
+      else if (hint && fixture.holdHint) fixture.finishHint = () => { fixture.finishHint = null; utterance.onend?.(); };
       else setTimeout(() => utterance.onend?.(), 20);
     },
   }});
@@ -418,9 +421,61 @@ async function proceedScenario(page) {
   assert.equal(await draft.inputValue(),expected+'\nKept words');
   assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
   assert.equal(await hints(), before + 1);
+  // Speech that starts as the button appears is not measured yet. Keep it.
+  const button = id => page.waitForFunction(value =>
+    (document.querySelector('.proceed-action button:enabled')?.dataset.followUpId || null) === value, id);
+  before = await hints();
+  await page.evaluate(id => {
+    window.speechClip = dictRecorder;
+    window.onset = new MutationObserver(() => {
+      if (document.querySelector('.proceed-action button')?.dataset.followUpId !== id) return;
+      onset.disconnect(); fixture.talking = true; window.atOnset = vadVoice;
+    });
+    onset.observe(document.querySelector('#messages'), {childList:true, subtree:true, attributes:true});
+    fixture.proceedId = id;
+  }, first.slice(0,-1)+'6');
+  await page.waitForFunction(() => vadVoice >= 100);
+  assert.equal(await page.evaluate(() => atOnset), 0, 'The suggestion must arrive before any measured speech');
+  assert(await page.evaluate(() => dictRecorder === speechClip && speechClip.state === 'recording'));
+  assert.equal(await hints(), before);
+  await page.evaluate(() => { fixture.holdHint = true; fixture.talking = false; dictStop(); });
+  await page.waitForFunction(() => Boolean(fixture.reply));
+  await page.evaluate(() => fixture.reply('First word kept'));
+  await page.waitForFunction(() => Boolean(fixture.finishHint));
+  assert.equal(await draft.inputValue(),expected+'\nKept words\nFirst word kept');
+  // The suggestion changes while it is being announced: announce the new one.
+  await page.evaluate(id => { fixture.proceedId = id; }, first.slice(0,-1)+'7');
+  await button(first.slice(0,-1)+'7');
+  before = await hints();
+  await page.evaluate(() => fixture.finishHint());
+  await page.waitForFunction(() => Boolean(fixture.finishHint));
+  assert.equal(await hints(), before + 1);
+  assert.equal(await page.evaluate(() => Boolean(dictRecorder)), false, 'No recording between the two announcements');
+  // It disappears while being announced: say only that the draft is ready.
+  await page.evaluate(() => { fixture.proceedId = null; });
+  await button(null);
+  await page.evaluate(() => fixture.finishHint());
+  await recording();
+  assert.equal(await lastCue(), 'Draft ready');
+  // Stop during the announcement starts no recording.
+  await page.evaluate(id => { fixture.proceedId = id; }, first.slice(0,-1)+'8');
+  await page.waitForFunction(() => Boolean(fixture.finishHint));
+  await page.locator('#handsfree').tap();
+  await page.evaluate(() => { fixture.finishHint?.(); fixture.holdHint = false; });
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => handsfree || Boolean(dictRecorder)), false);
+  // Failed speech does not count as announced and does not repeat by itself.
+  await page.evaluate(() => { fixture.failHint = true; });
+  before = await hints();
+  await page.locator('#handsfree').tap(); await recording();
+  await page.waitForTimeout(1500);
+  assert.equal(await hints(), before + 1);
+  await page.evaluate(() => { fixture.failHint = false; });
+  await phrase('Next again'); await recording();
+  assert.equal(await lastCue(), `Draft ready. ${PROCEED_HINT}`);
   await phrase('Proceed');
   await page.waitForFunction(() => fixture.sends.length === 3);
-  assert.equal(await page.evaluate(() => fixture.sends[2].request_id), first.slice(0,-1)+'5');
+  assert.equal(await page.evaluate(() => fixture.sends[2].request_id), first.slice(0,-1)+'8');
   await mic.tap();
 }
 

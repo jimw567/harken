@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
     const context = await browser.newContext(), errors = [], calls = [], other = [];
-    let failStart = false, discardDelay = 0, recommendation = null;
+    let level = 0, spoken = 'Proceed', failStart = false, discardDelay = 0, recommendation = null;
     const sent = [], rid = '00000000-0000-8000-8000-000000000001';
     const count = name => calls.filter(c => c === name).length;
     const fixture = url => {
@@ -32,18 +32,19 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
       throw Error('Unexpected fixture path ' + endpoint);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
+      if (recommendation && ['native_stt_stop','native_stt_transcribe'].includes(command)) calls.push(command);
       if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       if (command === 'native_voices') return {voices:[]};
       if (command === 'native_stt_status') return {available:true,recorder:true,model:'fixture'};
       if (command === 'native_stt_devices') return {default:'Fixture mic',devices:[]};
-      if (command === 'native_stt_prepare' || command === 'native_stt_level') return command === 'native_stt_level' ? 0 : null;
+      if (command === 'native_stt_prepare' || command === 'native_stt_level') return command === 'native_stt_level' ? level : null;
       if (command === 'native_stt_keep_warm') { calls.push(command + (args.on ? ':on' : ':off')); return null; }
       if (command === 'native_stt_start') { calls.push(command); if (failStart) throw Error('Microphone did not start.'); return null; }
       if (command === 'native_stt_discard') { calls.push(command); if (discardDelay) await new Promise(resolve => setTimeout(resolve, discardDelay)); return null; }
       if (recommendation && command === 'native_stt_stop') return {seconds:1,wall_seconds:1,peak:0.1,input_rate:48000,device:'Fixture mic'};
-      if (recommendation && command === 'native_stt_transcribe') return {provider:'native',model:'fixture',text:'Proceed'};
+      if (recommendation && command === 'native_stt_transcribe') return {provider:'native',model:'fixture',text:spoken};
       if (recommendation && command === 'send_prompt') {
         sent.push(args); return {submission:{thread,request_id:args.requestId,state:'accepted'}};
       }
@@ -115,18 +116,43 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     // says so once, then listens again.
     await page.locator('#prompt').fill('Unsent'); await page.locator('#handsfree').click();
     await page.waitForFunction(() => dictRecorder?.state === 'recording');
-    const hintStart = await page.evaluate(() => window.cues.length), beforeHint = count('native_stt_start'), stops = count('native_stt_stop');
+    const hintStart = await page.evaluate(() => window.cues.length), beforeHint = count('native_stt_start'), callStart = calls.length;
     recommendation = {messages:[{id:'q',role:'user',text:'Question'}, {id:'a',role:'assistant',text:'Next: Check the sample.'}],proceed_id:rid};
     await page.getByRole('button',{name:'Proceed',exact:true}).waitFor();
     await page.waitForFunction(() => window.cues.at(-1) === 'Draft ready. You can say proceed.');
     await page.waitForFunction(() => dictRecorder?.state === 'recording' && !dictStopping && !voiceCuePending);
     assert.deepEqual(await page.evaluate(start => window.cues.slice(start).filter(t => t.includes('proceed')), hintStart), ['Draft ready. You can say proceed.']);
     assert.equal(count('native_stt_start'), beforeHint + 1);
-    assert.equal(count('native_stt_stop'), stops, 'The silent clip must be discarded, not transcribed');
+    assert.deepEqual(calls.slice(callStart).filter(c => /_(start|stop|discard|transcribe)$/.test(c)),
+      ['native_stt_discard','native_stt_discard','native_stt_start'], // the clip, then the reset before every start
+      'The silent clip must be discarded, not transcribed');
+    // One loud reading is not yet counted as speech. A new suggestion then must not discard the clip.
+    const second = rid.slice(0,-1) + '2', onsetStart = calls.length, onsetCues = await page.evaluate(() => window.cues.length);
+    await page.evaluate(id => {
+      window.speechClip = dictRecorder;
+      window.onset = new MutationObserver(() => {
+        if (document.querySelector('.proceed-action button')?.dataset.followUpId !== id) return;
+        onset.disconnect(); vadStep(0.2, true); window.atOnset = [vadHot, vadVoice]; syncVoiceCapture(true);
+        window.keptClip = dictRecorder === speechClip && speechClip.state === 'recording';
+      });
+      onset.observe(document.querySelector('#messages'), {childList:true, subtree:true, attributes:true});
+    }, second);
+    recommendation = {...recommendation, proceed_id:second}; spoken = 'Kept words';
+    await page.waitForFunction(() => window.atOnset); level = 0.2;
+    assert.deepEqual(await page.evaluate(() => atOnset), [1, 0]);
+    await page.waitForFunction(() => vadVoice >= 100);
+    assert(await page.evaluate(() => keptClip && dictRecorder === speechClip));
+    assert.equal(await page.evaluate(() => window.cues.length), onsetCues);
+    level = 0;
+    await page.waitForFunction(() => document.getElementById('prompt').value === 'Unsent\nKept words');
+    await page.waitForFunction(() => dictRecorder?.state === 'recording' && !dictStopping && !voiceCuePending);
+    assert.equal(calls.slice(onsetStart).filter(c => c === 'native_stt_transcribe').length, 1);
+    assert.deepEqual(await page.evaluate(start => window.cues.slice(start), onsetCues), ['Draft ready. You can say proceed.']);
+    spoken = 'Proceed';
     await page.evaluate(() => { vadVoice=150; dictStop(); });
     await page.waitForFunction(() => window.cues.includes('Over and out'), null, {timeout:5000});
-    assert.deepEqual(sent,[{thread,requestId:rid,text:'Proceed with the suggested next step in your preceding response.'}]);
-    assert.equal(await page.locator('#prompt').inputValue(),'Unsent');
+    assert.deepEqual(sent,[{thread,requestId:second,text:'Proceed with the suggested next step in your preceding response.'}]);
+    assert.equal(await page.locator('#prompt').inputValue(),'Unsent\nKept words');
     await page.locator('#handsfree').click();
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native hands-free stops on a failed microphone start and keeps its restart after an interrupted recording');
