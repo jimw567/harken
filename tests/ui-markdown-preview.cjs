@@ -35,7 +35,9 @@ async function scenario(browser,base,width,native=false){
   text='# New content\n';await page.locator('#code-viewer-refresh').click();await page.waitForFunction(()=>document.querySelector('#code-viewer-source').getAttribute('aria-pressed')==='true'&&!document.querySelector('#code-viewer-copy').disabled);assert.equal(await page.locator('#code-viewer-preview').textContent(),'');await page.locator('#code-viewer-preview-toggle').click();assert.equal(await page.locator('#code-viewer-preview h1').textContent(),'New content');
   if(process.env.CODE_VIEWER_SCREENSHOTS){fs.mkdirSync(process.env.CODE_VIEWER_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.CODE_VIEWER_SCREENSHOTS,'markdown-'+(native?'native':width)+'.png')});}
   // Toggle preserves each mode's independent scroll position without rereading.
-  text=Array.from({length:180},(_,i)=>'Paragraph '+i+' with **emphasis**.\n\n').join('');await page.locator('#code-viewer-refresh').click();await page.waitForFunction(()=>!document.querySelector('#code-viewer-copy').disabled);
+  text=Array.from({length:180},(_,i)=>'Paragraph '+i+' with **emphasis**.\n\n').join('');await page.locator('#code-viewer-refresh').click();
+  // Copy is enabled one frame before the viewer moves to its first line. Wait for that move.
+  await page.waitForFunction(()=>!document.querySelector('#code-viewer-copy').disabled&&document.querySelector('#code-viewer-line').value==='1');
   await page.locator('#code-viewer-scroll').evaluate(n=>{n.scrollTop=400;});const sourceTop=await page.locator('#code-viewer-scroll').evaluate(n=>n.scrollTop);
   await page.locator('#code-viewer-preview-toggle').click();await page.locator('#code-viewer-preview').evaluate(n=>{n.scrollTop=250;});const previewTop=await page.locator('#code-viewer-preview').evaluate(n=>n.scrollTop);
   await page.locator('#code-viewer-source').click();assert.equal(await page.locator('#code-viewer-scroll').evaluate(n=>n.scrollTop),sourceTop);

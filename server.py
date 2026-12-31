@@ -931,7 +931,7 @@ class SilentTurnTracker:
 
 def _input_queued(tail):
     """Whether saved input is still waiting after the reply that starts this tail."""
-    queued, taken = [], 0
+    queued = []
     for line in tail.splitlines()[1:]:
         if b'queue-operation' in line:
             try:
@@ -942,19 +942,16 @@ def _input_queued(tail):
                 operation, item = row.get('operation'), row.get('content')
                 if operation == 'enqueue':
                     queued.append(item)
-                elif operation == 'dequeue':
-                    # This record never names its item, so only count it.
-                    taken = min(taken + 1, len(queued))
                 elif operation == 'remove':
                     # An unknown item was queued before this reply.
                     if item in queued:
                         queued.remove(item)
-                        taken = min(taken, len(queued))
                 elif operation == 'popAll':
-                    queued, taken = [], 0
+                    queued = []
                 else:
+                    # A dequeue starts a new turn and never names its item.
                     return True
-    return len(queued) > taken
+    return bool(queued)
 
 
 def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
