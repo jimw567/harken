@@ -599,9 +599,39 @@ class JournalTests(unittest.TestCase):
             change(changed)
             with self.subTest(line=change.__code__.co_firstlineno):
                 self.assertIsNone(self.compacted_snapshot(changed))
+        # Every queued item counts, not only the last queue record.
+        def queue(*steps):
+            rows = [dict(type='queue-operation', operation=op, **({'content': item} if item else {}))
+                    for op, item in (step.split(':') if ':' in step else (step, None) for step in steps)]
+            return lambda r: r.extend(rows)
+        for steps in [('enqueue:A', 'remove:A'), ('enqueue:A', 'dequeue'), ('enqueue:A', 'enqueue:B', 'popAll'),
+                      ('enqueue:A', 'enqueue:B', 'remove:B', 'remove:A'), ('enqueue:A', 'enqueue:B', 'dequeue', 'remove:A'),
+                      ('enqueue:A', 'enqueue:B', 'dequeue', 'remove:B'), ('enqueue:A', 'enqueue:A', 'remove:A', 'dequeue'),
+                      ('remove:Earlier',), ('dequeue',)]:
+            changed = json.loads(json.dumps(valid))
+            queue(*steps)(changed)
+            with self.subTest(settled=steps):
+                self.assertEqual(self.compacted_snapshot(changed), offered)
+        waiting = [('enqueue:A', 'enqueue:B', 'remove:A'), ('enqueue:A', 'enqueue:B', 'remove:B'),
+                   ('enqueue:A', 'enqueue:B', 'dequeue'), ('enqueue:A', 'remove:Earlier'), ('enqueue:A', 'enqueue:A', 'remove:A'),
+                   ('dequeue', 'enqueue:A'), ('enqueue:A', 'popAll', 'enqueue:B'), ('enqueue:A', 'future'), ('future',)]
+        for steps in waiting:
+            changed = json.loads(json.dumps(valid))
+            queue(*steps)(changed)
+            with self.subTest(waiting=steps):
+                self.assertIsNone(self.compacted_snapshot(changed))
         with self.source.open('a') as stream:
             stream.write('{"type":"user"')
         self.assertIsNone(server.follow_up_id(self.agent, server.recent(self.source), text))
+        # The dispatch recheck applies the same rule.
+        for steps in [waiting[0], waiting[-1]]:
+            changed = json.loads(json.dumps(valid))
+            queue(*steps)(changed)
+            self.compacted_snapshot(changed)
+            self.request.update(request_id=offered, text=text)
+            with self.subTest(dispatch=steps):
+                self.assertEqual(self.send()['state'], 'rejected')
+                self.assertEqual(self.dispatches, 0)
         self.compacted_snapshot(valid + [valid[1]])
         self.request.update(request_id=offered, text=text)
         self.assertEqual(self.send()['state'], 'rejected')

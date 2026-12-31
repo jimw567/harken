@@ -123,6 +123,55 @@ async function scenario(browser,width,native) {
     state.revisions=exported; state.prs=current; await refresh();
     assert(await address.isEnabled(),'The unchanged snapshot needs no manual Refresh');
     assert.equal(await panelStatus.textContent(),panelText);
+    // Removing this project's mapping while others remain is a change, not a missing
+    // capability. Without tracking the server has no snapshot pin to reject either.
+    const {ack_policy,change_tracking,...untracked}=current; state.prs=untracked;
+    await tap(page.locator('#project-prs-refresh')); await settled();
+    assert(await address.isEnabled()); assert.equal(await address.evaluate(b=>b.prContext.prAction),null);
+    await tap(page.locator('#project-prs-items [data-pr-action=commit-push]')); await waitForPrConfirmation(page);
+    state.revisions={'/other':[['1'.repeat(64),'ok']]};
+    state.prs={repository:null,items:[],recently_merged:[],updated_at:null,stale:true,status:'unmapped',truncated:false};
+    await refresh();
+    assert(await address.isDisabled(),'A removed mapping disables open rows');
+    assert(await page.locator('#pr-confirm-dialog').isHidden(),'A removed mapping cancels pending consent');
+    assert.match(await panelStatus.innerText(),/Refresh/); assert.deepEqual(posts,[]);
+    assert(await action('comments','address-comments').isDisabled());
+    const unmappedReads=reads; await refresh(); assert.equal(reads,unmappedReads,'An unmapped project is not read on every poll');
+    await tap(page.locator('#project-prs-refresh')); await settled(); await refresh();
+    assert.equal(await panelStatus.textContent(),'No repository mapping for this project.');
+    state.revisions=exported; state.prs=current;
+    await poll(); await tap(page.locator('#project-prs-refresh')); await settled();
+    assert(await address.isEnabled(),'A restored mapping works again after Refresh');
+    // A listing that repeats the current revision still outranks an older slow read.
+    for(const panel of [true,false]) {
+      deliver('f','ok',{viewer_is_author:true}); await refresh();
+      const fresh=[state.revisions,state.prs];
+      deliver('0','ok',{viewer_is_author:true}); const stale=state.prs;
+      [state.revisions,state.prs]=fresh;
+      if(panel) {
+        await tap(page.locator('#project-prs-refresh')); await settled();
+        state.prs=stale;
+      } else {
+        await tap(page.locator('#project-prs-close'));
+        deliver('2','ok',{viewer_is_author:true}); fresh.splice(0,2,state.revisions,state.prs); state.prs=stale;
+      }
+      let free, begun; const began=new Promise(resolve=>begun=resolve);
+      hold=()=>{hold=null;begun();return new Promise(resolve=>free=resolve);};
+      if(panel) await tap(page.locator('#project-prs-refresh')); else await poll();
+      await began; state.prs=fresh[1]; await poll();
+      const held=await page.evaluate(()=>projectPrRevision); free(); await settled();
+      assert.equal(await page.evaluate(()=>projectPrRevision),held,'A late older read cannot restore its revision');
+      if(panel) { assert(await address.isDisabled()); assert.match(await panelStatus.innerText(),/Refresh/); }
+      else assert(await action('comments','address-comments').isDisabled(),'Older evidence is not shown as current');
+      await refresh();
+      if(!panel) {
+        assert(await action('comments','address-comments').isEnabled(),'The next poll recovers');
+        assert.equal(await action('comments','address-comments').evaluate(b=>b.prContext.prAction.snapshot_id),'2'.repeat(64));
+        await tap(page.locator('#project-prs-toggle')); await settled();
+      }
+    }
+    state.revisions=exported; state.prs=current; await refresh();
+    await tap(page.locator('#project-prs-refresh')); await settled(); assert(await address.isEnabled());
     const panelReads=reads;
     deliver('b','ok',{viewer_is_author:null}); await refresh();
     assert(await address.isDisabled(),'An older open panel cannot dispatch against a replaced export');

@@ -43,6 +43,27 @@ async function scenario(browser, width, native) {
     assert.equal(posts.length,0);
   } else assert.equal(await button.getAttribute('title'),suggestion);
   await button.evaluate(b => b.click()); assert.equal(posts.length,0);
+  // A button that appears, changes or disappears leaves the conversation alone.
+  await page.evaluate(() => {
+    window.keptRows = [...document.querySelectorAll('#messages article')];
+    document.querySelector('article[data-message-id="one"] .read-aloud').focus();
+    getSelection().selectAllChildren(document.querySelector('article[data-message-id="question"] .markdown'));
+  });
+  for (const [id, count] of [[null,0],[requestId,1],[requestId.replace(/1$/,'2'),1],[requestId,1]]) {
+    state.data = id ? {proceed_id:id} : {}; await poll();
+    assert.equal(await button.count(),count);
+    if (id) {
+      assert(await button.isEnabled()); assert.equal(await button.getAttribute('data-follow-up-id'),id);
+      assert.equal(await page.locator('article[data-message-id="one"] .markdown + .proceed-action').count(),1);
+      const shown = await button.boundingBox(), view = await page.locator('#messages').boundingBox();
+      assert(shown.y + shown.height <= view.y + view.height + 1,'New button is in view while following');
+    }
+    assert.deepEqual(await page.evaluate(() => ({
+      rows:keptRows.every((row, i) => row.isConnected && row === document.querySelectorAll('#messages article')[i]),
+      selection:getSelection().toString().trim(), focus:document.activeElement.className})),
+      {rows:true,selection:user.text,focus:'read-aloud'});
+  }
+  await page.evaluate(() => { getSelection().removeAllRanges(); document.activeElement.blur(); });
   // A stale offer must not make either display-only ending actionable.
   for (const [label, action] of [['Your turn:', 'Reload the page.'],
       ['Authorization required:', 'Reply restart to restart the service.']]) {

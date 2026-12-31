@@ -1648,9 +1648,13 @@ let projectPrRevision = null, projectPrReadSequence = 0, projectPrRevisionSequen
 function projectPrRevisionOf(snapshot) {
   return JSON.stringify(projectPrSections(snapshot).map(section=>[section.snapshot_id, section.status]));
 }
+// The revision of an unmapped project's empty snapshot. The listing leaves these out.
+const unmappedPrRevision = projectPrRevisionOf({status:'unmapped'});
 function observeProjectPrRevision(revision, sequence) {
-  if (sequence < projectPrRevisionSequence || revision === projectPrRevision) return;
+  if (sequence < projectPrRevisionSequence) return;
+  // Repeating the current revision still makes earlier reads out of date.
   projectPrRevisionSequence = sequence;
+  if (revision === projectPrRevision) return;
   projectPrRevision = revision;
   // Invalidate the old consent immediately, even while messages are slow. The
   // open table stays put until explicit Refresh; don't swap rows under a tap.
@@ -2286,9 +2290,12 @@ function prepareConversationReview(id, candidates, verified, panelRead = null) {
     if (!current()) return;
     if (snapshot?.status === 'unavailable') { unavailable(); return; }
     if (projectPrRevision !== null) {
-      observeProjectPrRevision(projectPrRevisionOf(snapshot),batch.sequence);
+      const revision = projectPrRevisionOf(snapshot);
+      observeProjectPrRevision(revision,batch.sequence);
       batch.revision = projectPrRevision;
-      batch.needsRead = false;
+      // A newer listing won. Never show this older evidence as current.
+      batch.needsRead = revision !== projectPrRevision;
+      if (batch.needsRead) return;
     }
     const sections = projectPrSections(snapshot);
     for (const view of views) {
@@ -5111,8 +5118,20 @@ function resultAnswered(id, messageId) {
   // Local sends can precede their transcript echo. Never re-arm on an uncertain receipt.
   return sentPromptEntries(id).some(entry => entry.afterId === messageId);
 }
+const resultRows = '.test-results, .proceed-action, .restart-action, .raise-pr-action';
+const resultKey = instruction => instruction ? JSON.stringify([instruction.id, instruction.field, instruction.followUpId]) : '';
+function placeResultButtons(id, instruction) {
+  // Replace only this row: the reader's selection, focus and messages stay put.
+  const view = $('messages'), row = view.querySelector(resultRows);
+  if ((row?.dataset.resultKey || '') === resultKey(instruction)) return;
+  row?.remove();
+  const text = instruction && [...view.querySelectorAll('article')].findLast(node => node.dataset.messageId === instruction.id)?.querySelector('.markdown');
+  if (!text) return;
+  text.after(resultButtons(id, instruction));
+  if (followConversation) view.scrollTop = view.scrollHeight;
+}
 function updateResultButtons() {
-  const row = $('messages').querySelector('.test-results, .proceed-action, .restart-action, .raise-pr-action');
+  const row = $('messages').querySelector(resultRows);
   if (!row) return;
   const thread = threads.find(t => t.id === selected);
   if (!selected || resultAnswered(selected, row.parentElement.dataset.messageId)) { row.remove(); return; }
@@ -5129,6 +5148,7 @@ function resultButtons(id, instruction) {
   const follow = Boolean(instruction.followUpId), field = follow ? instruction.field : null;
   const proceed = field === 'proceed_id', restart = field === 'restart_id', raise = field === 'raise_pr_id';
   const row = document.createElement('div');
+  row.dataset.resultKey = resultKey(instruction);
   if (follow) row.dataset.followUpField = field;
   row.className = raise ? 'raise-pr-action' : restart ? 'restart-action' : proceed ? 'proceed-action' : 'test-results';
   row.setAttribute('role', 'group');
@@ -5254,11 +5274,12 @@ function renderConversationMessages(id, displayedMessages, attentionScreen = '',
     && !resultAnswered(id, next.id)
     && [displayedMessages, completionMessages, currentMessages].every(rows => rows.at(-1)?.id === next.id && rows.at(-1).text === next.text)
     ? next : null;
-  const signature = JSON.stringify([displayedMessages, attentionScreen, [...reviewHistory.displays], instruction?.id, proceed?.followUpId, silentPeer]);
+  const signature = JSON.stringify([displayedMessages, attentionScreen, [...reviewHistory.displays], silentPeer]);
   if (signature === previous) {
     for (const row of $('messages').querySelectorAll('.conversation-pr-actions')) {
       if (!conversationReviewViews.has(row.parentElement.dataset.messageId)) row.remove();
     }
+    placeResultButtons(id, instruction || proceed);
     updateConversationReviewActions(); updateConversationReadiness(verified); return;
   }
   const view = $('messages'), shouldFollow = !previous || followConversation, oldScrollTop = view.scrollTop;
@@ -5375,7 +5396,9 @@ async function refresh() {
     if (threadActivityEnabled && selected && !activityVisits.has(scope() + ':' + connectionGeneration + ':' + selected)) noteThreadVisit(selected);
     updateProjectPrsCapability(listing.project_prs_enabled);
     const project = threads.find(thread=>thread.id === selected)?.project;
-    observeProjectPrRevision(JSON.stringify(listing.project_pr_revisions?.[project]) ?? null, listingSequence);
+    // A missing project is unmapped; a missing map is an older server.
+    const revisions = listing.project_pr_revisions;
+    observeProjectPrRevision(JSON.stringify(revisions?.[project]) ?? (revisions && project ? unmappedPrRevision : null), listingSequence);
     projectPrCounts.clear();
     if (prUpdateReadEpoch === projectPrAckEpoch) {
       projectPrUpdates.clear();
