@@ -620,6 +620,22 @@ class JournalTests(unittest.TestCase):
             queue(*steps)(changed)
             with self.subTest(waiting=steps):
                 self.assertIsNone(self.compacted_snapshot(changed))
+        # Removal names only text. The copy queued before the reply goes first.
+        def across(earlier, *steps):
+            def change(r):
+                queue(*steps)(r)
+                r[-len(steps) - 1:-len(steps) - 1] = [dict(type='queue-operation', operation=op, **({'content': item} if item else {}))
+                                                    for op, item in earlier]
+            return change
+        old, taken = ('enqueue', 'A'), ('remove', 'A')
+        for earlier, steps, shown in [([old], ('enqueue:A', 'remove:A'), False), ([old], ('enqueue:A', 'remove:A', 'remove:A'), True),
+                                      ([old, taken], ('enqueue:A', 'remove:A'), True), ([old, ('popAll', None)], ('enqueue:A', 'remove:A'), True),
+                                      ([old], ('enqueue:B', 'remove:B'), True), ([old], ('popAll', 'enqueue:A', 'remove:A'), True),
+                                      ([old, ('dequeue', None)], ('enqueue:A', 'remove:A'), False)]:
+            changed = json.loads(json.dumps(valid))
+            across(earlier, *steps)(changed)
+            with self.subTest(earlier=earlier, steps=steps):
+                (self.assertEqual if shown else self.assertNotEqual)(self.compacted_snapshot(changed), offered)
         with self.source.open('a') as stream:
             stream.write('{"type":"user"')
         self.assertIsNone(server.follow_up_id(self.agent, server.recent(self.source), text))
@@ -630,12 +646,12 @@ class JournalTests(unittest.TestCase):
         # The dispatch recheck applies the same rule. Each case needs its own reply:
         # a repeated request ID only returns the saved rejection.
         used = {offered}
-        for steps in waiting:
+        for steps in waiting + [across([old], 'enqueue:A', 'remove:A')]:
             rows = self.queued_turn(answer=ending)
             rid = self.compacted_snapshot(rows)
             self.assertNotIn(rid, used | {None})
             used.add(rid)
-            queue(*steps)(rows)
+            (steps if callable(steps) else queue(*steps))(rows)
             self.compacted_snapshot(rows)
             self.request.update(request_id=rid, text=text)
             with self.subTest(dispatch=steps):

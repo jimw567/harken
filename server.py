@@ -929,9 +929,13 @@ class SilentTurnTracker:
             return len(current) != len(confirmed), 'peer' in confirmed.values()
 
 
-def _input_queued(tail):
-    """Whether saved input is still waiting after the reply that starts this tail."""
-    queued = []
+def _input_queued(before, tail):
+    """Whether saved input is still waiting after the reply that starts this tail.
+
+    before is the retained transcript up to that reply. A removal names only
+    text, so identical text queued earlier is assumed to be the copy removed.
+    """
+    queued, earlier = [], None
     for line in tail.splitlines()[1:]:
         if b'queue-operation' in line:
             try:
@@ -945,13 +949,35 @@ def _input_queued(tail):
                 elif operation == 'remove':
                     # An unknown item was queued before this reply.
                     if item in queued:
-                        queued.remove(item)
+                        if earlier is None:
+                            earlier = _queued_before(before)
+                        (earlier if item in earlier else queued).remove(item)
                 elif operation == 'popAll':
-                    queued = []
+                    queued, earlier = [], []
                 else:
                     # A dequeue starts a new turn and never names its item.
                     return True
     return bool(queued)
+
+
+def _queued_before(data):
+    """Items that may still wait. A dequeue names nothing, so it clears nothing."""
+    items = []
+    for line in data.splitlines():
+        if b'queue-operation' in line:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict) and row.get('type') == 'queue-operation':
+                operation, item = row.get('operation'), row.get('content')
+                if operation == 'enqueue':
+                    items.append(item)
+                elif operation == 'remove' and item in items:
+                    items.remove(item)
+                elif operation == 'popAll':
+                    items = []
+    return items
 
 
 def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
@@ -1283,7 +1309,7 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
                     # The end of this reply has all the context an action needs,
                     # whatever started the turn. Newer queued input still wins.
                     if (any(marker in selected[-1]['text'] for marker in ('Next:', RESTART_LINE, RAISE_PR_LINE))
-                            and _input_queued(data[offsets[uid] - data_offset:])):
+                            and _input_queued(data[:offsets[uid] - data_offset], data[offsets[uid] - data_offset:])):
                         final = None
                 break
             if row.get('type') != 'system':
