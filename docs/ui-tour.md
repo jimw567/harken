@@ -363,7 +363,7 @@ Hands-free requires a local provider or an explicit opt-in to gateway
 transcription. Gateway readback requires a separate opt-in. Review your draft, then
 say exactly `over and out`. Enable it from the composer on desktop or phones. Say `discard` to clear the draft or `stop listening`
 to turn the mode off. No wake phrase is required. Auto-read starts off after
-refresh/reconnect; hands-free enables it only temporarily. Capture pauses while
+a page refresh; hands-free enables it only temporarily. Capture pauses while
 transcribing, while the CLI is working, and during readback. Local speech says
 **Draft ready** after transcription: add more or say `over and out`.
 **Ready for prompt** is spoken after CLI/readback finishes. **Over and out** is

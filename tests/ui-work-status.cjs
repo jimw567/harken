@@ -83,8 +83,11 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  await page.evaluate(id=>selectThread(id),other);await page.waitForFunction(()=>!busy);await refresh(180000);
  assert.equal((await texts()).length,stoppedCount+1,'Thread switch never speaks old status');
  await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy);await arm();
- fail=true;await refresh(30000);assert.equal((await texts()).length,stoppedCount+1,'Failed poll never says still working');assert.equal(await page.evaluate(()=>handsfree),false);
- fail=false;await refresh();
+ fail=true;await refresh(30000);assert.deepEqual((await texts()).slice(stoppedCount+1),['Connection lost'],'Failed poll never says still working');assert.equal(await page.evaluate(()=>handsfree),true);
+ await finish();await refresh(30000);await refresh(30000);assert.equal((await texts()).length,stoppedCount+2,'A continuing outage is announced once, with no work status');
+ fail=false;await refresh();assert.equal((await texts()).at(-1),'Reconnected.');await finish();
+ await refresh();await refresh(30000);assert.equal((await texts()).at(-1),working,'Work status returns after the connection');await finish();
+ await page.evaluate(()=>stopHandsfree());
  if(!native){
   await arm();await page.evaluate(()=>window.failStatusSpeech=true);
   const feedback=await page.locator('#voice-feedback').textContent();await refresh(30000);

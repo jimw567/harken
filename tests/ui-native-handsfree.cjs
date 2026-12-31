@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
     const context = await browser.newContext(), errors = [], calls = [], other = [];
-    let level = 0, readLevel = () => level, spoken = 'Proceed', failStart = false, discardDelay = 0, recommendation = null;
+    let level = 0, lost = null, readLevel = () => level, spoken = 'Proceed', failStart = false, discardDelay = 0, recommendation = null;
     const sent = [], rid = '00000000-0000-8000-8000-000000000001';
     const count = name => calls.filter(c => c === name).length;
     const fixture = url => {
@@ -35,7 +35,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
       if (recommendation && ['native_stt_stop','native_stt_transcribe'].includes(command)) calls.push(command);
       if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect') return {};
-      if (command === 'get_json') return fixture(args.path);
+      if (command === 'get_json') { if (lost) throw Error(lost); return fixture(args.path); }
       if (command === 'native_voices') return {voices:[]};
       if (command === 'native_stt_status') return {available:true,recorder:true,model:'fixture'};
       if (command === 'native_stt_devices') return {default:'Fixture mic',devices:[]};
@@ -183,7 +183,24 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     await page.waitForFunction(() => window.cues.includes('Over and out'), null, {timeout:5000});
     assert.deepEqual(sent,[{thread,requestId:second,text:'Proceed with the suggested next step in your preceding response.'}]);
     assert.equal(await page.locator('#prompt').inputValue(),'Unsent\nKept words');
-    await page.locator('#handsfree').click();
+    // A lost tunnel pauses capture and readback. The Mac microphone stays warm and both continue.
+    recommendation = {messages:[{id:'after',role:'assistant',text:'Done with that.'}],proceed_id:null};
+    await page.evaluate(() => { voiceTurn = null; syncVoiceCapture(true); });
+    await page.waitForFunction(() => window.cues.includes('Done with that.'));
+    await page.waitForFunction(() => dictRecorder?.state === 'recording' && !dictStopping && !voiceCuePending && !speaking);
+    const lostCues = await page.evaluate(() => window.cues.length), lostCalls = calls.length;
+    lost = 'Server unavailable.';
+    await page.waitForFunction(() => window.cues.at(-1) === 'Connection lost');
+    await page.waitForFunction(() => handsfree && !dictRecorder && !dictStopping);
+    recommendation = {messages:[...recommendation.messages,{id:'missed',role:'assistant',text:'Missed reply.'}],proceed_id:null}; lost = null;
+    await page.waitForFunction(() => window.cues.at(-1) === 'Draft ready' && dictRecorder?.state === 'recording' && !voiceCuePending);
+    assert.deepEqual(await page.evaluate(start => window.cues.slice(start), lostCues), ['Connection lost','Reconnected.','Missed reply.','Draft ready']);
+    assert(!calls.slice(lostCalls).some(c => /keep_warm|transcribe/.test(c)), 'The microphone must stay warm and nothing may be transcribed');
+    // A closed tunnel needs an explicit reconnect, so hands-free ends and says so.
+    lost = 'SSH exited.';
+    await page.waitForFunction(() => window.cues.at(-1) === 'Reconnect required. Hands-free is off.');
+    assert.equal(await page.evaluate(() => handsfree || Boolean(dictRecorder) || autoReadEnabled), false);
+    assert.equal(calls.filter(c => c === 'native_stt_keep_warm:off').length > 0 && sent.length, 1);
     assert.deepEqual(other, []); assert.deepEqual(errors, []);
     console.log('PASS: native hands-free stops on a failed microphone start and keeps its restart after an interrupted recording');
   } finally {await browser.close(); fs.rmSync(home,{recursive:true,force:true}); await new Promise(resolve => server.close(resolve));}

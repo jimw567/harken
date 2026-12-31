@@ -20,7 +20,7 @@ challenged. Extend this table when a new workflow ships.
 | Read a conversation during refresh | No jump even for a single frame at the bottom or while reading older text; no idle space above the composer | `ui-mobile-voice-flow.cjs`, `ui-thread-scroll.cjs` | Safari browser chrome, keyboard and touch scrolling |
 | Dictate with Settings closed | Stop and time limit both show progress while waiting. Cancel clears it, preserves the draft and ignores late text. No implicit send | `ui-mobile-voice-flow.cjs`, `ui-dictation.cjs`, `ui-recording-limit.cjs` | Real mic permissions, stop timing and recognition |
 | Edit and send dictated text | Exactly one edited prompt reaches the intended thread. Response, readback and next readiness appear in order | `ui-mobile-voice-flow.cjs`, `ui-send.cjs`, `ui-voice-turns.cjs` | Spoken output, echo and actual delivery |
-| Use hands-free and readback | Capture pauses during readback; explicit voice command, stop, recovery and visual readiness work without repeated optional-cue warnings | `ui-handsfree.cjs`, `ui-voice-stop.cjs`, `ui-work-status.cjs`, `ui-ios-readback.cjs` | Real silence, noise, interruptions and blocked audio |
+| Use hands-free and readback | Capture pauses during readback; explicit voice command, stop, recovery and visual readiness work without repeated optional-cue warnings | `ui-handsfree.cjs`, `ui-voice-reconnect.cjs`, `ui-voice-stop.cjs`, `ui-work-status.cjs`, `ui-ios-readback.cjs` | Real silence, noise, interruptions and blocked audio |
 | Choose a voice provider | No silent paid fallback; dictation and readback require separate consent. Expected local model survives restart | `test_dictation.py`, `ui-gateway-readback.cjs`, `test_local_voice_check.py` | Run the speech checks below; no paid calls in CI |
 | Switch, name and monitor threads | Preserve order, selection, unread state, names and work across updates. Distinguish a backend restart from a host reboot for loop state | `ui-thread-order.cjs`, `ui-sidebar-focus.cjs`, `ui-thread-names.cjs`, `ui-thread-activity.cjs`, `ui-loop-status.cjs`, `test_loop_status.py`, `ui-work-status.cjs` | Two clients sharing state and real idle transitions |
 | Search and revisit history | Correct conversation, selection and result survive navigation; retention and compaction respect boundaries | `ui-search.cjs`, `ui-history.cjs`, `ui-retention.cjs`, `ui-compaction-origins.cjs` | Large real histories and mobile back navigation |
@@ -78,6 +78,8 @@ HARKEN_BROWSER=chromium node tests/ui-silent-turn.cjs
 HARKEN_BROWSER=webkit node tests/ui-silent-turn.cjs
 HARKEN_BROWSER=chromium node tests/ui-thread-window.cjs
 HARKEN_BROWSER=webkit node tests/ui-thread-window.cjs
+HARKEN_BROWSER=chromium node tests/ui-voice-reconnect.cjs
+HARKEN_BROWSER=webkit node tests/ui-voice-reconnect.cjs
 HARKEN_BROWSER=chromium node tests/ui-mobile-voice-flow.cjs
 HARKEN_BROWSER=webkit node tests/ui-mobile-voice-flow.cjs
 HARKEN_BROWSER=chromium node tests/ui-recording-limit.cjs
@@ -98,7 +100,8 @@ node tests/ui-iphone-send.cjs  # runs both engines
 ```
 
 Require a PASS for each suite at all three widths (320, 390 and 430 CSS pixels)
-in both engines. Check stalled audio startup, cancellation, late resumption and
+in both engines. `ui-voice-reconnect.cjs` runs its main case at all three widths
+and its other cases at 390. Check stalled audio startup, cancellation, late resumption and
 interruption independently of the normal voice flow. Also run the default
 recording-limit suite for desktop and simulated native coverage.
 

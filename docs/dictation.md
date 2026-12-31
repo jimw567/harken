@@ -84,7 +84,8 @@ connection only. Microphone permission, selecting a provider and enabling
 [gateway readback](handsfree.md#gateway-read-back-voice) do not grant this
 permission. Uncheck the box to revoke it. Switching transcription providers,
 revoking permission or disconnecting clears the recording, results and hints.
-Reloading, reconnecting or restarting the server requires a new opt-in. Cloud
+For paid services, reloading, reconnecting or restarting the server requires a
+new opt-in. Local [hands-free continues after a lost connection](handsfree.md#lost-connection). Cloud
 requests include the `voice_instance` from the authenticated provider list.
 A different server instance rejects them before calling a provider, even
 if the gateway name, address and login credential are unchanged.

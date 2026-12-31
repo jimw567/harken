@@ -5418,6 +5418,7 @@ async function refresh() {
     }
     updateAllowedSkills(listing.allowed_skills);
     attachmentsEnabled = listing.attachments_enabled === true;
+    const listening = handsfree; // The composer stops it first when the session is gone.
     void syncInput(threads.find(t => t.id === selected));
     composer();
     navigation();
@@ -5429,6 +5430,7 @@ async function refresh() {
       delete $('notice').dataset.connection;
       $('notice').textContent = 'Session ended or identity changed (possibly after /clear). Explicitly select a discovered session again. Previous delivery may remain unknown; Harken will not resend or rebind.';
       stopHandsfree(); stopSpeech(false); selected = null;
+      if (listening) announceVoiceConnection('Session ended. Hands-free is off.');
       try { localStorage.removeItem('harken.selectedThread'); } catch {}
       $('title').textContent = 'Select a thread'; $('project').textContent = 'WORKSPACE';
       navigation(); composer();
@@ -5573,30 +5575,36 @@ async function refresh() {
       observeVoiceListing(finalListing);
       if (turn !== voiceTurn) return;
       const finalThread=finalListing.threads.find(item=>item.id===target), currentThread=threads.find(item=>item.id===target);
-      if (!finalThread || finalThread.project!==currentThread?.project) { stopHandsfree(); return; }
+      if (!finalThread || finalThread.project!==currentThread?.project) {
+        if (handsfree) { stopHandsfree(); announceVoiceConnection('Session ended. Hands-free is off.'); }
+        return;
+      }
       currentThread.status=finalThread.status;
       if (finalThread.pending_input) { currentThread.pending_input = finalThread.pending_input; void syncInput(currentThread); composer(); navigation(); return; }
       voiceListingAt = finalVoiceListingAt;
     }
+    finishVoiceOutage();
     syncVoiceCapture(true,listingVoiceTurn);
     waitingMusic?.sample(threads.find(item => item.id === id), voiceListingAt, musicReadEpoch);
     observeVoiceWorkStatus(threads.find(item => item.id === id), voiceListingAt);
   } catch (error) {
     if (!sameSelection()) return;
-    if (!voiceProvidersStale) resetVoiceConnection();
+    const failure = String(error.message || error);
+    const desktopEnded = desktop && (!desktopConnected || failure.includes('Harken server rejected the token.') || failure.startsWith('SSH exited.'));
+    const tokenRejected = !desktop && error.status === 401;
+    loseVoiceConnection(tokenRejected ? 'Sign-in was rejected.' : desktopEnded ? 'Reconnect required.'
+      : compatibilityError ? 'Harken was updated. Reload the page.' : '');
     clearInput();
     connectionReady = false; attachmentsEnabled = false;
     updateAllowedSkills([]);
     statusReady.clear(); updateConversationReadiness(false); composer();
     if (desktop && !desktopConnected) return;
-    const failure = String(error.message || error);
-    if (desktop && (failure.includes('Harken server rejected the token.') || failure.startsWith('SSH exited.'))) {
+    if (desktopEnded) {
       desktopConnected = false;
       setConnectionStatus('Reconnect required');
       showConnectionNotice('error', failure + ' Reconnect using the desktop connection form.');
       return;
     }
-    const tokenRejected = !desktop && error.status === 401;
     const tokenMissing = tokenRejected && !token;
     setConnectionStatus(tokenRejected ? tokenMissing ? 'Pairing required' : 'Token rejected' : 'Disconnected / retrying');
     if (tokenRejected) {
@@ -5848,14 +5856,81 @@ function clearDictation() {
   $('dict-vocab').value = ''; $('dict-context').checked = false;
   $('dict-status').textContent = 'Audio, results and vocabulary hints cleared.';
 }
-function resetVoiceConnection() {
+function resetVoiceConnection(keepReadback = false) {
   ++voiceProviderLoad; voiceProvidersStale = true; voiceInstance = null;
   providerRetryAt = providerRetryDelay = 0; listedVoiceInstance = undefined;
   speechConsent = null; dictProviders = []; $('dict-provider').replaceChildren();
-  clearDictation(); stopSpeech(false); setAutoRead(false);
-  readSpoken.clear(); readRecentText.clear(); voiceSnapshots.clear();
+  clearDictation();
+  if (!keepReadback) {
+    stopSpeech(false); setAutoRead(false);
+    readSpoken.clear(); readRecentText.clear(); voiceSnapshots.clear();
+  }
   voiceFeedback.hidden = true; voiceFeedback.textContent = ''; voiceFeedback.title = '';
   updateSpeechEngine();
+}
+// A lost connection pauses hands-free instead of ending it: the granted
+// microphone stays muted and nothing is recorded. Paid services need a fresh
+// opt-in, so they still stop. So does an outage longer than this.
+const VOICE_OUTAGE_MS = 300000;
+let voiceOutage = null;
+function localVoiceRoutes() {
+  return speechEngine() === 'local' && !speechConsent && !dictConsent
+    && (!handsfree || Boolean(voiceOutage) || localDictation(dictProvider()));
+}
+function announceVoiceConnection(text, done) {
+  cancelVoiceCue();
+  const cue = ++voiceCueGeneration, epoch = voiceEpoch;
+  voiceCuePending = true; voiceCueKind = 'connection';
+  void playVoiceReadyCue(() => cue === voiceCueGeneration && epoch === voiceEpoch && !speaking, 'connection', text).then(spoken => {
+    if (cue !== voiceCueGeneration) return;
+    voiceCuePending = false; voiceCueKind = null; dictState();
+    done?.(spoken);
+  });
+}
+function endVoiceConnection(reason) {
+  const listening = handsfree;
+  resetVoiceConnection();
+  if (!listening) return;
+  voiceResult(reason + ' Hands-free is off.', true);
+  announceVoiceConnection(reason + ' Hands-free is off.');
+}
+function pauseVoiceConnection(cut = false) {
+  // Recognized speech was already added or sent. Never ask to repeat that.
+  const transcribing = dictPending && !captureOwner?.heard;
+  if (!voiceOutage) voiceOutage = {since:Date.now(), provider:dictProvider().id, said:false, cut:false, reload:false};
+  if (cut || transcribing || ((dictRecorder || dictStopping) && vadVoice >= 100)) voiceOutage.cut = true;
+  pauseVoiceCapture();
+  if (transcribing) { dictDeleted++; dictAbort?.abort(); dictClip = null; }
+  voiceNeedsReady = true;
+  if (!speaking) voiceState('Microphone paused: waiting for session verification.');
+}
+function loseVoiceConnection(ended) {
+  const expired = voiceOutage && Date.now() - voiceOutage.since > VOICE_OUTAGE_MS;
+  if (ended || expired || !localVoiceRoutes()) {
+    if (handsfree || autoReadEnabled || !voiceProvidersStale) endVoiceConnection(ended || (expired ? 'Still disconnected.' : 'Connection lost.'));
+    return;
+  }
+  if (!handsfree) { if (!voiceProvidersStale) resetVoiceConnection(autoReadEnabled); return; }
+  pauseVoiceConnection();
+  // Let a reply or a delivery confirmation finish. The next failed poll tries again.
+  const outage = voiceOutage;
+  if (outage.said || speaking || ['sent','discard'].includes(voiceCueKind)) return;
+  outage.said = true;
+  announceVoiceConnection('Connection lost', spoken => { if (!spoken) outage.said = false; });
+}
+// Called after a complete successful poll, so a missed reply is already known.
+function finishVoiceOutage() {
+  const outage = voiceOutage;
+  if (!outage) return;
+  if (Date.now() - outage.since > VOICE_OUTAGE_MS) {
+    endVoiceConnection(outage.reload ? 'Local transcription is unavailable.' : 'The connection was lost for too long.'); return;
+  }
+  const text = [outage.said ? 'Reconnected.' : '', outage.cut ? 'Please repeat what you said.' : ''].filter(Boolean).join(' ');
+  if (outage.reload || (text && speaking)) return;
+  voiceOutage = null; voiceNeedsReady = true;
+  voiceProceedAnnounced = voiceProceedTried = null;
+  if (text) announceVoiceConnection(text, () => { if (!startPendingReadback(selected)) syncVoiceCapture(true); });
+  else startPendingReadback(selected);
 }
 function dictState() {
   waitingMusic?.guard();
@@ -6188,7 +6263,7 @@ async function dictTranscribe(compare, autoAppend = false) {
   }
   const contexts = compare ? [false, true] : [$('dict-context').checked];
   const progressStarted = Date.now();
-  let comparisonPass = 1;
+  let comparisonPass = 1, responseStatus = 0;
   const showProgress = () => {
     if (revision !== dictDeleted || controller.signal.aborted) return;
     const elapsed = Math.floor((Date.now() - progressStarted) / 1000);
@@ -6220,10 +6295,12 @@ async function dictTranscribe(compare, autoAppend = false) {
       else if (desktop) result = await invoke('dictation_transcribe', {payload});
       else {
         const response = await mutationFetch('/api/dictation', {method:'POST', signal:controller.signal, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+        responseStatus = response.status;
         result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Transcription failed. No retry.');
       }
       if (revision !== dictDeleted || controller.signal.aborted || !clipAllowed()) return;
+      captureOwner.heard = true;
       const row = document.createElement('section'), label = document.createElement('small'), text = document.createElement('pre'), insert = document.createElement('button');
       label.textContent = result.provider + ' / ' + result.model + ' / hints ' + (context ? 'on' : 'off');
       text.textContent = result.text || '(No speech recognized)';
@@ -6263,7 +6340,18 @@ async function dictTranscribe(compare, autoAppend = false) {
           .finally(()=>{if(cue===voiceCueGeneration){voiceCuePending=false;voiceCueKind=null;dictState();}});
       }
     }
-  } catch (error) { if (revision === dictDeleted) { if (loopCapture) stopHandsfree(); $('dict-status').textContent = String(error.message || 'Transcription failed; no retry.'); openVoiceSettings(); } }
+  } catch (error) {
+    // A request that never got an answer is a lost connection. A proxy may
+    // answer for a server that is down. An error from Harken itself still stops.
+    const unanswered = error instanceof TypeError || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
+      || (desktop && String(error).startsWith('Transcription not confirmed'));
+    if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
+      $('dict-status').textContent = 'Connection lost during transcription. Nothing added or sent.';
+      pauseVoiceConnection(true); void refresh();
+    } else if (revision === dictDeleted && loopCapture && compatibilityError) {
+      loseVoiceConnection('Harken was updated. Reload the page.');
+    } else if (revision === dictDeleted) { if (loopCapture) stopHandsfree(); $('dict-status').textContent = String(error.message || 'Transcription failed; no retry.'); openVoiceSettings(); }
+  }
   finally {
     clearInterval(progressTimer); clearTimeout(timeout);
     transcriptionProgress.hidden = true;
@@ -6327,6 +6415,12 @@ function fillDictationProviders(serverProviders, serverFailed, retry = false) {
   }
   const configured = dictProviders.find(p => p.configured === true && localDictation(p));
   $('dict-provider').value = configured?.id || '';
+  if (voiceOutage) {
+    // Continue only with the provider this session was started with.
+    const same = dictProviders.find(p => p.id === voiceOutage.provider && p.configured === true && localDictation(p));
+    if (same) { $('dict-provider').value = same.id; voiceOutage.reload = false; }
+    else if (!serverFailed) { endVoiceConnection('Local transcription is unavailable.'); return; }
+  }
   updateSpeechEngine();
   if (nativeProvider && !nativeProvider.configured) $('dict-status').textContent = nativeProvider.notice + (nativeProvider.models_dir ? ' Directory: ' + nativeProvider.models_dir : '');
   else if (serverFailed && !configured) $('dict-status').textContent = providerUnavailable;
@@ -6341,7 +6435,17 @@ function observeVoiceListing(listing) {
   const instance = voiceInstanceId(listing.voice_instance);
   const changed = instance !== voiceInstance;
   // A server-local clip cannot cross even a legacy-to-identified change.
-  if (changed && (voiceInstance || dictProvider()?.id === 'local')) resetVoiceConnection();
+  if (changed && handsfree && localVoiceRoutes() && (voiceInstance || voiceOutage?.reload || dictProvider()?.id === 'local')) {
+    // The server restarted. Verify its local provider before listening again.
+    if (instance !== listedVoiceInstance) {
+      pauseVoiceConnection();
+      voiceOutage.reload = voiceOutage.provider === 'local';
+      voiceInstance = null; listedVoiceInstance = instance; providerRetryDelay = 0;
+      void loadDictationProviders(true);
+    } else if (providerRetryAt && Date.now() >= providerRetryAt) void loadDictationProviders(true);
+    return;
+  }
+  if (changed && (voiceInstance || dictProvider()?.id === 'local')) resetVoiceConnection(autoReadEnabled && localVoiceRoutes());
   // Track the server independently of installed providers. During recovery
   // there may only be an on-device recorder, which must not be reset.
   listedVoiceInstance = instance;
@@ -6488,7 +6592,7 @@ function voiceCaptureBlock() {
   if (thread?.pending_input) return 'Waiting for input. Use the on-screen controls.';
   if (handsfree && !supportsThreadAction('handsfree', thread)) return 'Hands-free is unavailable for this session; use dictation and explicit Send.';
   if (!supportsThreadAction('dictation', thread)) return 'Dictation is unavailable for this session.';
-  if (!thread || !connectionReady || !statusReady.has(selected) || (desktop && !desktopConnected) || browserTokenUpdating) return 'Microphone paused: waiting for session verification.';
+  if (!thread || voiceOutage || !connectionReady || !statusReady.has(selected) || (desktop && !desktopConnected) || browserTokenUpdating) return 'Microphone paused: waiting for session verification.';
   if (sending || uploadingScreenshot || switchingModel || interruptBusy || receiptBusy) return 'Microphone paused: action in progress.';
   if (!['idle','done'].includes(thread.status)) return 'Microphone paused: CLI is ' + (thread.status || 'unavailable') + '.';
   const record = submissions.get(selected) || saved('submission',selected);
@@ -6670,7 +6774,7 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
               && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) voiceTurn = null;
   }
   const blocked = voiceCaptureBlock();
-  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
+  if (blocked) { if (handsfree) {voiceNeedsReady=true; if (!speaking) voiceState(blocked);} if(voiceCuePending&&!['sent','discard','stopped','connection','work-status'].includes(voiceCueKind))cancelVoiceCue(); pauseVoiceCapture(); }
   dictState();
   if (allowResume && handsfree && !blocked) resumeHandsfree(voiceEpoch);
 }
@@ -6706,6 +6810,7 @@ function voiceDelivery(thread, record) {
   if (tracking.requestId !== record.request_id || !tracking.requestId) return;
   if (!handsfree || tracking.epoch!==voiceEpoch || thread!==selected || tracking.generation!==connectionGeneration || tracking.endpoint!==scope()) return;
   if (['observed','accepted'].includes(record.state)) {
+    if (voiceOutage || voiceCueKind === 'connection') return; // The next poll confirms it after "Reconnected".
     // Consume once before scheduling audio: later polls for the same receipt
     // cannot replay it. This is transport acknowledgment, not CLI completion.
     clearTimeout(voiceFeedbackTimer); voiceFeedback.hidden = true; voiceFeedback.textContent = ''; voiceSendTracking = null;
@@ -6760,7 +6865,7 @@ function observeReadback(id, status, messages) {
   startPendingReadback(id);
 }
 function startPendingReadback(id) {
-  if (id !== selected || !connectionReady || !autoReadEnabled || !$('auto-read')?.checked || speaking || readbackNeedsGesture) return false;
+  if (id !== selected || voiceOutage || voiceCueKind === 'connection' || !connectionReady || !autoReadEnabled || !$('auto-read')?.checked || speaking || readbackNeedsGesture) return false;
   const pending = readPending.get(id), current = readSnapshots.get(id);
   if (!pending || !current) return false;
   const recent = readRecentText.get(id) || new Map(), batchSeen = new Set();
@@ -7703,7 +7808,7 @@ $('speech-consent').onchange = event => {
 function stopHandsfree() {
   if (handsfree && nativeRecorder) void invoke('native_stt_keep_warm', {on: false}).catch(() => {});
   dictCancelled = true;
-  handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null; voiceWorkStatus=null;
+  handsfree = false; voiceEpoch++; voiceThread = null; voiceTurn = null; voiceNeedsReady = false; voiceSendTracking=null; voiceWorkStatus=null; voiceOutage=null;
   releaseHandsfreeWakeLock();
   cancelVoiceCue();
   if (autoReadBeforeHandsfree !== null) {
@@ -7727,6 +7832,7 @@ function flushDeferredResume() {
 }
 function resumeHandsfree(epoch) {
   if (!handsfree || epoch !== voiceEpoch || speaking || selected !== voiceThread) return;
+  if (voiceOutage) { voiceNeedsReady = true; return; }
   if (!handsfreeProvider(dictProvider()) || !dictAllowed()) { stopHandsfree(); return; }
   if (dictStarting || dictStopping) { deferredResume = epoch; return; }
   if (dictPending || dictRecorder || voiceCuePending) return;
@@ -7850,7 +7956,7 @@ dismissWindows.setFallback(() => {
   if (handsfree) { stopHandsfree(); return true; }
   return false;
 });
-window.addEventListener('pagehide', resetVoiceConnection);
+window.addEventListener('pagehide', () => resetVoiceConnection());
 voiceInitialized = true;
 dictState();
 // T3-inspired settings workspace; move existing controls rather than cloning.

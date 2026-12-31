@@ -79,7 +79,8 @@ jobs:
             restart-action \
             sidebar-focus \
             silent-turn \
-            thread-window; do
+            thread-window \
+            voice-reconnect; do
             HARKEN_BROWSER=webkit node "tests/ui-$suite.cjs"
           done
       - name: Check all scripts and run remaining Chromium suites

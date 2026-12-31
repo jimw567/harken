@@ -12,7 +12,8 @@ requesting access again each time. While transcription, CLI work, readback, or
 a spoken status announcement is in progress, its audio tracks are disabled (muted) and no
 MediaRecorder runs. The browser/OS may still show a microphone-use indicator
 because the stream remains granted. Stop hands-free, thread selection changes,
-disconnect, page closure, and capture errors release the stream. A disconnected
+page closure, and capture errors release the stream. A
+[lost connection](#lost-connection) only pauses it. A disconnected
 or revoked device stops the mode; restarting requires an explicit click.
 Ordinary one-shot dictation still releases its stream after each clip. Permission
 persistence remains browser-controlled; this does not bypass permission prompts.
@@ -23,8 +24,9 @@ vocabulary hints, goes to that provider and incurs a charge until you stop.
 Settings > Voice shows the active providers and charges for dictation and
 readback. The composer keeps the listening indicator and Stop controls.
 No cloud provider is selected automatically, even if local transcription is
-unavailable. Changing providers, revoking consent or disconnecting stops
-capture and clears audio, results and hints. Server restarts, reconnects and provider changes require a fresh opt-in. On-device Mac
+unavailable. Changing providers or revoking consent stops
+capture and clears audio, results and hints. Paid services and provider changes
+always require a fresh opt-in, including after a server restart or reconnect. On-device Mac
 transcription stays on the Mac; the local server provider sends audio only to
 the Harken server host.
 No transcript rewriting or additional model service is used.
@@ -34,7 +36,7 @@ No transcript rewriting or additional model service is used.
 Enabling hands-free also requests a local browser Screen Wake Lock while Harken
 is visible, including pauses for transcription, CLI work, and response readback.
 The composer shows whether the screen is kept awake or may lock. Stop, a thread
-change, disconnect, page exit, and capture failure release the lock. Backgrounding
+change, page exit, and capture failure release the lock. Backgrounding
 Harken releases it; returning requests it again only if the same hands-free
 session is still on. An OS revocation is not retried on a timer or every poll.
 
@@ -192,7 +194,8 @@ notices also remain until a later action or successful playback updates them.
 Speech pauses/discards active capture, then unmutes the retained stream only
 for the same active listening epoch and thread.
 
-Auto-read starts off on every page load, including token reconnects. It requires
+Auto-read starts off on every page load and after a token change. With a local
+voice, it stays on through a brief [lost connection](#lost-connection). It requires
 an explicit choice in the current page; older browser-wide saved settings,
 other tabs, restored checkbox values, and one-off Read aloud actions do not
 enable automatic playback. It is not persisted to localStorage or sessionStorage.
@@ -236,6 +239,29 @@ with identity checks/cooldown and no native queue cancellation promise. Avoid
 concurrent terminal typing or other controllers. Matching 0.5.x UI/server/native
 components are required. No real microphone, provider or paid call is used by
 the synthetic browser tests.
+
+## Lost connection
+
+A lost connection or a server restart pauses hands-free instead of ending it:
+
+- Harken says **"Connection lost"** and mutes the microphone. A reply that is
+  being read aloud finishes first.
+- When the connection is back, Harken says **"Reconnected."**, reads any reply
+  you missed, then says **"Ready for prompt"** or **"Draft ready"** and listens
+  again. If you can say proceed, it says so again.
+- If a phrase was cut off, Harken adds **"Please repeat what you said."** It
+  never adds or sends a cut-off phrase, and never repeats a send.
+
+Hands-free ends, and Harken says why, when:
+
+- the connection is lost for more than five minutes
+- the server rejects the sign-in, or the server was updated and the page needs a reload
+- the session ended, or the local transcription service is no longer available
+- the desktop app needs you to reconnect
+- transcription or readback uses a paid service, which needs a fresh opt-in
+
+A locked phone or a closed page cannot continue by itself. Announcements need a
+local voice; without one, the on-screen status still shows the state.
 
 ## Gateway read-back voice
 

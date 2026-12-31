@@ -14,8 +14,8 @@ CLI work, and readback. Local speech says "Draft ready" after transcription,
 accepted/observed voice-send receipt. The standalone voice `discard` command
 clears the draft and says "Discarded", followed by "Ready for prompt" only after
 transcription/recorder teardown and the normal same-thread capture gates permit
-listening again. A CLI work/block pause defers readiness; Stop, thread changes,
-and disconnect cancel it. Expired send notifications do not trigger this cue.
+listening again. A CLI work/block pause or a lost connection defers readiness;
+Stop and thread changes cancel it. Expired send notifications do not trigger this cue.
 No tones or cloud speech are used; missing local voices or blocked audio gets a
 visible fallback.
 Auto-read starts with new saved assistant prose on the next transcript poll, even
@@ -152,8 +152,8 @@ unless the same hands-free thread has an active, ready recording, so ambient
 levels cannot restart draft/cue activity during CLI work or readback. This does
 not claim to distinguish speech from all ambient sound while actively listening,
 or guarantee a hardware-volume fix without an iPhone check.
-Stopping, switching threads, disconnecting, closing the page, or losing the
-input device releases it. Manual dictation still releases each clip's stream.
+Stopping, switching threads, closing the page, or losing the input device
+releases it. A [lost connection](handsfree.md#lost-connection) mutes it. Manual dictation still releases each clip's stream.
 On iPhone/iPad, enabling hands-free or Auto-read speaks a short local "Read aloud
 enabled" confirmation in the enabling gesture to activate Safari speech synthesis
 before later readiness/delivery announcements and poll-driven response playback.
