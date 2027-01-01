@@ -272,6 +272,8 @@ Hands-free ends, and Harken says why, when:
 - the session ended, or the local transcription service is no longer available
 - the desktop app needs you to reconnect
 - transcription or readback uses a paid service, which needs a fresh opt-in
+- your last message was not confirmed within about 30 seconds; Harken never sends it
+  again, so check the CLI first
 
 A locked phone or a closed page cannot continue by itself. Announcements need a
 local voice; without one, the on-screen status still shows the state.

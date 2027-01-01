@@ -4,20 +4,21 @@
 // transport, microphone, speech engine and clock are synthetic. The normal
 // refresh timer runs, ten times faster.
 const assert = require('node:assert/strict');
-const path = require('node:path');
+const fs = require('node:fs'), path = require('node:path');
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const engine = process.env.HARKEN_BROWSER ?? 'chromium';
 assert(['chromium', 'webkit'].includes(engine), `Unsupported HARKEN_BROWSER: ${engine}`);
 const assets = new Set(['index.html', 'favicon.svg', 'favicon.png', 'style.css', 'app.js',
   'vendor/marked.js', 'vendor/purify.js', 'vendor/highlight.min.js', 'code-viewer.js']);
+const BUNDLE = 'd'.repeat(64);
 const thread = 'a'.repeat(64), OFF = ' Hands-free is off.', REPEAT = 'Please repeat what you said.';
 
-function installFixture(id) {
+function installFixture({id, bundle, empty}) {
   localStorage.setItem('harken.selectedThread', id);
   const local = {id:'local', configured:true, local:true, has_cost:false, model:'fixture'};
   const f = window.fixture = {fail:null, polls:0, failures:0, clips:0, sends:[], speech:[], errors:[], offset:0, tracks:[],
-    instance:'1'.repeat(32), providers:[local], failProviders:false, gone:false, status:'idle', submission:null, bundle:null,
-    messages:[{id:'q', role:'user', text:'Question'}, {id:'a', role:'assistant', text:'Earlier answer.'}]};
+    instance:'1'.repeat(32), providers:[local], failProviders:false, gone:false, status:'idle', submission:null, bundle,
+    messages:[{id:'q', role:'user', text:'Question'}, ...(empty ? [] : [{id:'a', role:'assistant', text:'Earlier answer.'}])]};
   const timer = window.setInterval;
   window.setInterval = (run, ms, ...rest) => timer(run, ms === 3000 ? 300 : ms, ...rest);
   const json = (data, status = 200) => new Response(JSON.stringify(data), {status,
@@ -31,6 +32,7 @@ function installFixture(id) {
     const request = `${options.method || 'GET'} ${new URL(url, location.href).pathname}`;
     if (request === 'POST /api/send') {
       f.sends.push(JSON.parse(options.body));
+      if (f.cutOnSend) { f.fail = f.cutOnSend; f.cutOnSend = null; } // The connection drops with the send, never before it.
       if (f.fail) return down();
       f.submission = {thread:id, request_id:f.sends.at(-1).request_id, state:'accepted'};
       return json({submission:f.submission});
@@ -44,7 +46,7 @@ function installFixture(id) {
     }
     if (f.fail) { if (request === 'GET /api/threads') f.failures++; return down(); }
     switch (request) {
-      case 'GET /api/health': return json({status:'ok', protocol_version:1, server_version:'0.5.0'});
+      case 'GET /api/health': return json({status:'ok', protocol_version:1, server_version:'0.5.0', ui_bundle_revision:f.bundle});
       case 'GET /api/threads': return json({send_enabled:true, voice_instance:f.instance, threads:f.gone ? [] : [{id, number:1, title:'Fixture',
         project:'/fixture', server:'main', cli:'claude', status:f.status, ...(f.shells ? {background_shells:f.shells} : {})}]});
       case 'GET /api/models': return json({options:[]});
@@ -84,7 +86,7 @@ function installFixture(id) {
   }});
 }
 
-async function open(browser, width) {
+async function open(browser, width, empty) {
   const page = await browser.newPage({viewport:{width, height:844}, isMobile:true, hasTouch:true});
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -96,11 +98,14 @@ async function open(browser, width) {
     if (url.origin !== 'https://fixture.invalid' || !assets.has(name) || request.method() !== 'GET') {
       errors.push(`Unexpected ${request.method()} ${url.href}`); return route.abort();
     }
-    return route.fulfill({path:path.resolve(__dirname, '../ui', name)});
+    const file = path.resolve(__dirname, '../ui', name);
+    // The server puts its bundle revision into the page and into every answer.
+    if (name === 'index.html') return route.fulfill({contentType:'text/html', body:fs.readFileSync(file, 'utf8').replace('<head>', `<head><meta name="harken-ui-bundle" content="${BUNDLE}">`)});
+    return route.fulfill({path:file});
   });
-  await page.addInitScript(installFixture, thread);
+  await page.addInitScript(installFixture, {id:thread, bundle:BUNDLE, empty});
   await page.goto('https://fixture.invalid/#token=synthetic');
-  await page.locator('#messages article[data-message-id="a"]').waitFor();
+  await page.locator(`#messages article[data-message-id="${empty ? 'q' : 'a'}"]`).waitFor();
   await page.waitForFunction(() => dictProviders.length && listedVoiceInstance);
   const h = {page, draft:page.locator('#prompt'), hf:page.locator('#handsfree'),
     set:values => page.evaluate(v => { Object.assign(fixture, v); }, values),
@@ -133,6 +138,16 @@ async function open(browser, width) {
 }
 const reply = (id, text) => ({messages:[{id:'q', role:'user', text:'Question'}, {id:'a', role:'assistant', text:'Earlier answer.'}, {id, role:'assistant', text}]});
 
+const EMPTY = 'pause listening before the first reply', UNCONFIRMED = 'Your last message was not confirmed. Check the screen.' + OFF;
+async function unconfirmed(h, submission) {
+  await h.set({submission}); await h.polls(); await h.draft.fill('Send this once'); await h.start();
+  await h.set({cutOnSend:'network'}); await h.phrase('Over and out');
+  await h.page.waitForFunction(() => fixture.sends.length === 1); await h.says('Connection lost');
+  await h.set({fail:null}); await h.says('Reconnected.'); await h.polls(3); await h.paused();
+  await h.set({offset:31000}); await h.says(UNCONFIRMED); await h.stopped(); await h.polls(3);
+  assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', UNCONFIRMED]);
+  assert.equal(await h.page.evaluate(() => fixture.sends.length), 1, 'Never send it again');
+}
 const cases = {
   async 'silence, a missed reply and a second outage'(h) {
     await h.draft.fill('Keep this'); await h.start();
@@ -233,7 +248,7 @@ const cases = {
   },
   async 'updated server'(h) {
     await h.start();
-    await h.page.evaluate(() => { fixture.bundle = 'c'.repeat(64); const meta = document.createElement('meta'); meta.name = 'harken-ui-bundle'; meta.content = 'd'.repeat(64); document.head.append(meta); });
+    await h.set({bundle:'c'.repeat(64)});
     await h.says('Harken was updated. Reload the page.' + OFF); await h.stopped();
   },
   async 'paid service still stops'(h) {
@@ -245,6 +260,38 @@ const cases = {
     assert.deepEqual(await h.spoken(), ['Connection lost.' + OFF]);
     assert.deepEqual(await h.page.evaluate(() => [dictConsent, fixture.clips]), [null, 0]);
   },
+  async 'paid upload failure needs a new opt-in'(h) {
+    await h.set({instance:'6'.repeat(32), providers:[{id:'cloud', name:'Test cloud', configured:true, local:false, has_cost:true, handsfree:true, model:'fixture'}]});
+    for (const kind of ['network', 'proxy']) {
+      await h.page.waitForFunction(() => dictProviders.some(p => p.id === 'cloud'));
+      await h.page.evaluate(() => { document.querySelector('#dict-provider').value = 'cloud'; dictConsent = voiceOwner(dictProvider()); });
+      await h.start(); await h.phrase(); await h.page.evaluate(k => fixture.drop(k), kind); // Every poll still succeeds.
+      await h.says('Connection lost.' + OFF); await h.stopped(); await h.polls(3);
+      assert.deepEqual(await h.spoken(), ['Connection lost.' + OFF]);
+      assert.equal(await h.page.evaluate(() => dictConsent), null);
+    }
+    await h.page.evaluate(() => document.querySelector('#handsfree').click()); await h.polls(); await h.stopped();
+    assert.equal(await h.page.evaluate(() => fixture.clips), 2, 'No paid call without a new opt-in');
+  },
+  async 'delivery and its reply arrive together'(h) {
+    await h.draft.fill('Send this once'); await h.start();
+    await h.set({cutOnSend:'network'}); await h.phrase('Over and out');
+    await h.page.waitForFunction(() => fixture.sends.length === 1); await h.says('Connection lost');
+    await h.page.evaluate(next => { const sent = fixture.sends[0]; Object.assign(fixture, next, {submission:{thread:sent.thread, request_id:sent.request_id, state:'observed'}, fail:null}); }, reply('both', 'Finished.'));
+    await h.recording(); await h.talk(); await h.page.evaluate(() => { window.clip = dictRecorder; }); await h.polls(3);
+    assert(await h.page.evaluate(() => dictRecorder === clip && clip.state === 'recording'), 'The next phrase must not be discarded');
+    assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', 'Finished.', 'Ready for prompt']);
+    assert.equal(await h.page.evaluate(() => fixture.sends.length), 1);
+  },
+  'a send the server never received':h => unconfirmed(h, null),
+  'a send missing after an earlier receipt':h => unconfirmed(h, {thread, request_id:'00000000-0000-4000-8000-000000000009', state:'observed'}),
+  async [EMPTY](h) {
+    await h.set({shells:1}); await h.start(); await h.polls();
+    await h.phrase('pause listening'); await h.says('Paused until the next reply'); await h.polls(3); await h.paused(); await h.mark();
+    await h.set({fail:'network'}); await h.says('Connection lost');
+    await h.set({fail:null, messages:[{id:'q', role:'user', text:'Question'}, {id:'first', role:'assistant', text:'First reply.'}]}); await h.recording();
+    assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', 'First reply.', 'Ready for prompt']);
+  },
   async 'Stop during an outage'(h) {
     await h.start(); await h.set({fail:'network'}); await h.says('Connection lost');
     await h.hf.tap(); await h.stopped(); await h.set({fail:null}); await h.polls(3);
@@ -253,7 +300,7 @@ const cases = {
   },
   async 'uncertain send is never repeated'(h) {
     await h.draft.fill('Send this once'); await h.start();
-    await h.phrase(); await h.set({fail:'network'}); await h.page.evaluate(() => fixture.reply('Over and out'));
+    await h.set({cutOnSend:'network'}); await h.phrase('Over and out');
     await h.page.waitForFunction(() => fixture.sends.length === 1); await h.says('Connection lost');
     await h.page.evaluate(() => { const id = fixture.sends[0].request_id; fixture.submission = {thread:fixture.sends[0].thread, request_id:id, state:'accepted'}; fixture.status = 'working'; fixture.fail = null; });
     await h.says('Over and out'); await h.polls();
@@ -335,7 +382,7 @@ const cases = {
   const browser = await playwright[engine].launch({headless:true});
   let failed = 0;
   const run = async (name, width) => {
-    const h = await open(browser, width);
+    const h = await open(browser, width, name === EMPTY);
     try { await cases[name](h); await h.close(); console.log(`PASS: ${engine} ${width}px ${name}`); }
     catch (error) {
       failed++; const heard = await h.page.evaluate(() => fixture.speech).catch(() => []);

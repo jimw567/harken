@@ -184,8 +184,13 @@ function compatibleVersion(version, protocol) {
   return line !== null && line === versionLine(UI_VERSION) && protocol === PROTOCOL_VERSION;
 }
 let compatibilityChecked = false, compatibilityError = '';
-function verifyUiBundleRevision(revision) {
+function verifyUiBundleRevision(revision, status) {
   const bundle=document.querySelector('meta[name="harken-ui-bundle"]')?.content;
+  // Harken sends its revision with every answer. Without one, a gateway error
+  // means that a proxy answered for a server that is down, not an update.
+  if(bundle!==undefined&&revision===null&&[502,503,504].includes(status)){
+    const error=new Error('Connection unavailable'); error.status=status; error.unanswered=true; throw error;
+  }
   if(bundle!==undefined&&(!/^[a-f0-9]{64}$/.test(bundle)||revision!==bundle)){
     compatibilityError='Harken UI/backend bundle mismatch. Reload the page to load the backend\'s complete UI bundle. Sending and PR actions are disabled until versions match.';
     $('about-compatibility').textContent=compatibilityError;
@@ -198,7 +203,7 @@ async function mutationFetch(url,options={}) {
   const headers=new Headers(options.headers),bundle=document.querySelector('meta[name="harken-ui-bundle"]')?.content;
   if(bundle!==undefined)headers.set('X-Harken-UI-Bundle',bundle);
   const response=await fetch(url,{...options,headers});
-  verifyUiBundleRevision(response.headers.get('X-Harken-UI-Bundle'));
+  verifyUiBundleRevision(response.headers.get('X-Harken-UI-Bundle'),response.status);
   return response;
 }
 const about = document.createElement('section');
@@ -774,7 +779,7 @@ async function api(path, signal) {
     return value;
   }
   const response = await fetch(path, {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)});
-  verifyUiBundleRevision(response.headers.get('X-Harken-UI-Bundle'));
+  verifyUiBundleRevision(response.headers.get('X-Harken-UI-Bundle'), response.status);
   const value = await response.json();
   if (!response.ok) {
     const error = new Error(value.error || 'Connection unavailable'); error.status = response.status; throw error;
@@ -5871,7 +5876,7 @@ function resetVoiceConnection(keepReadback = false) {
 // A lost connection pauses hands-free instead of ending it: the granted
 // microphone stays muted and nothing is recorded. Paid services need a fresh
 // opt-in, so they still stop. So does an outage longer than this.
-const VOICE_OUTAGE_MS = 300000;
+const VOICE_OUTAGE_MS = 300000, VOICE_UNCONFIRMED = 'Your last message was not confirmed. Check the screen. Hands-free is off.';
 let voiceOutage = null;
 function localVoiceRoutes() {
   return speechEngine() === 'local' && !speechConsent && !dictConsent
@@ -5900,6 +5905,8 @@ function pauseVoiceConnection(cut = false) {
   if (!voiceOutage) voiceOutage = {since:Date.now(), provider:dictProvider().id, said:false, cut:false, reload:false};
   if (cut || transcribing || ((dictRecorder || dictStopping) && vadVoice >= 100)) voiceOutage.cut = true;
   pauseVoiceCapture();
+  // A clip still being finalized belongs to the lost connection too.
+  if (dictStopping) dictDeleted++;
   if (transcribing) { dictDeleted++; dictAbort?.abort(); dictClip = null; }
   voiceNeedsReady = true;
   if (!speaking) voiceState('Microphone paused: waiting for session verification.');
@@ -6343,11 +6350,13 @@ async function dictTranscribe(compare, autoAppend = false) {
   } catch (error) {
     // A request that never got an answer is a lost connection. A proxy may
     // answer for a server that is down. An error from Harken itself still stops.
-    const unanswered = error instanceof TypeError || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
+    const unanswered = error instanceof TypeError || error?.unanswered === true || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
       || (desktop && String(error).startsWith('Transcription not confirmed'));
     if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
       $('dict-status').textContent = 'Connection lost during transcription. Nothing added or sent.';
       pauseVoiceConnection(true); void refresh();
+    } else if (revision === dictDeleted && loopCapture && handsfree && unanswered && dictConsent) {
+      endVoiceConnection('Connection lost.'); // Paid transcription needs a fresh opt-in.
     } else if (revision === dictDeleted && loopCapture && compatibilityError) {
       loseVoiceConnection('Harken was updated. Reload the page.');
     } else if (revision === dictDeleted) { if (loopCapture) stopHandsfree(); $('dict-status').textContent = String(error.message || 'Transcription failed; no retry.'); openVoiceSettings(); }
@@ -6569,14 +6578,15 @@ function voiceWorkSeen() {
   return Boolean(thread && (['working','running'].includes(thread.status) || sidebarBackgroundShells(thread) || loop?.pending && loop.verified));
 }
 function latestVoiceReply() {
-  const latest = [...(voiceSnapshots.get(voiceSnapshotKey(selected)) || [])].at(-1);
-  return latest ? JSON.stringify(latest) : null;
+  // null: not read yet. '': read, and the conversation has no reply so far.
+  const replies = voiceSnapshots.get(voiceSnapshotKey(selected));
+  return replies ? replies.size ? JSON.stringify([...replies].at(-1)) : '' : null;
 }
 function voicePauseEnded() {
   if (!voicePaused) return;
   const latest = latestVoiceReply(), now = Date.now();
   if (latest !== null && voicePaused.reply === null) voicePaused.reply = latest; // No baseline was known yet.
-  else if (latest !== null && latest !== voicePaused.reply) { voicePaused = null; return; }
+  else if (latest && latest !== voicePaused.reply) { voicePaused = null; return; }
   if (voiceWorkSeen()) { voicePaused.work = true; voicePaused.idleSince = null; }
   else voicePaused.idleSince ??= now;
   const thread = threads.find(item => item.id === selected);
@@ -6796,6 +6806,12 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
       // Delivery is unknowable: stop explicitly rather than wait indefinitely
       // or assume the peer's receipt proves our turn completed.
       stopHandsfree();voiceResult('Hands-free stopped: another client replaced the pending send status. Check the CLI before restarting.');
+      announceVoiceConnection(VOICE_UNCONFIRMED);
+    }
+    // The server never reported this send. Do not wait forever or send it again.
+    else if (allowResume && record?.request_id === voiceTurn.requestId && record.state === 'discarded') {
+      stopHandsfree();voiceResult('Hands-free stopped: your last message was not confirmed. Check the CLI before sending it again.', true);
+      announceVoiceConnection(VOICE_UNCONFIRMED);
     }
     else if (allowResume && listingTurn === voiceTurn && voiceTurn.generation === connectionGeneration && voiceTurn.endpoint === scope()
         && ['idle','done'].includes(thread?.status) && voiceTurn.acknowledged
@@ -6803,7 +6819,11 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
           ? record?.request_id === voiceTurn.requestId && record.state === 'observed' && record.observed_uuid && thread.codex_turn?.complete === true && thread.codex_turn.user_ids?.includes(record.observed_uuid)
           : voiceTurn.sawBusy || (voiceTurn.baselineKnown && voiceTurn.baseline !== voiceReplySignature(voiceSnapshots.get(voiceSnapshotKey(selected))))
             || (thread.cli === 'claude' && thread.silentPrompt && record?.request_id === voiceTurn.requestId
-              && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) voiceTurn = null;
+              && record.state === 'observed' && record.observed_uuid === thread.silentPrompt))) {
+      // The reply is the confirmation. A later one would discard the next phrase.
+      if (voiceSendTracking?.requestId === voiceTurn.requestId) voiceSendTracking = null;
+      voiceTurn = null;
+    }
   }
   if (allowResume) voicePauseEnded();
   const blocked = voiceCaptureBlock();

@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try {
     const context = await browser.newContext(), errors = [], calls = [], other = [];
-    let level = 0, lost = null, readLevel = () => level, spoken = 'Proceed', failStart = false, discardDelay = 0, recommendation = null;
+    let level = 0, lost = null, readLevel = () => level, spoken = 'Proceed', failStart = false, discardDelay = 0, recommendation = null, holdStop = null;
     const sent = [], rid = '00000000-0000-8000-8000-000000000001';
     const count = name => calls.filter(c => c === name).length;
     const fixture = url => {
@@ -43,6 +43,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
       if (command === 'native_stt_keep_warm') { calls.push(command + (args.on ? ':on' : ':off')); return null; }
       if (command === 'native_stt_start') { calls.push(command); if (failStart) throw Error('Microphone did not start.'); return null; }
       if (command === 'native_stt_discard') { calls.push(command); if (discardDelay) await new Promise(resolve => setTimeout(resolve, discardDelay)); return null; }
+      if (recommendation && command === 'native_stt_stop' && holdStop) await holdStop;
       if (recommendation && command === 'native_stt_stop') return {seconds:1,wall_seconds:1,peak:0.1,input_rate:48000,device:'Fixture mic'};
       if (recommendation && command === 'native_stt_transcribe') return {provider:'native',model:'fixture',text:spoken};
       if (recommendation && command === 'send_prompt') {
@@ -196,6 +197,19 @@ const root = path.resolve(__dirname, '../ui'), thread = 'd'.repeat(64);
     await page.waitForFunction(() => window.cues.at(-1) === 'Draft ready' && dictRecorder?.state === 'recording' && !voiceCuePending);
     assert.deepEqual(await page.evaluate(start => window.cues.slice(start), lostCues), ['Connection lost','Reconnected.','Missed reply.','Draft ready']);
     assert(!calls.slice(lostCalls).some(c => /keep_warm|transcribe/.test(c)), 'The microphone must stay warm and nothing may be transcribed');
+    // A clip still being handed over when the tunnel drops is never used, even after recovery.
+    for (const words of ['Late words', 'Over and out']) {
+      const from = await page.evaluate(() => window.cues.length), at = calls.length, sends = sent.length, draft = await page.locator('#prompt').inputValue();
+      let release; holdStop = new Promise(resolve => { release = resolve; }); spoken = words;
+      await page.evaluate(() => { vadVoice = 150; dictStop(); }); await page.waitForFunction(() => dictStopping);
+      lost = 'Server unavailable.'; await page.waitForFunction(() => window.cues.at(-1) === 'Connection lost');
+      lost = null; await page.waitForFunction(() => window.cues.at(-1) === 'Reconnected. Please repeat what you said.');
+      release(); holdStop = null;
+      await page.waitForFunction(() => window.cues.at(-1) === 'Draft ready' && dictRecorder?.state === 'recording' && !voiceCuePending);
+      assert.deepEqual(await page.evaluate(start => window.cues.slice(start), from), ['Connection lost','Reconnected. Please repeat what you said.','Draft ready']);
+      assert.deepEqual([calls.slice(at).filter(c => c === 'native_stt_transcribe').length, calls.slice(at).filter(c => c === 'native_stt_start').length, sent.length], [0, 1, sends]);
+      assert.equal(await page.locator('#prompt').inputValue(), draft);
+    }
     // A closed tunnel needs an explicit reconnect, so hands-free ends and says so.
     lost = 'SSH exited.';
     await page.waitForFunction(() => window.cues.at(-1) === 'Reconnect required. Hands-free is off.');
