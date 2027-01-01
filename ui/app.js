@@ -6334,9 +6334,12 @@ async function dictTranscribe(compare, autoAppend = false) {
         const response = await mutationFetch('/api/dictation', {method:'POST', signal:controller.signal, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload)});
         responseStatus = response.status;
         result = await response.json();
-        answered = !controller.signal.aborted;
+        if (!response.ok && typeof result?.error === 'string' && result.error) answered = !controller.signal.aborted;
+        if (paidGrant && !response.ok && !answered) throw new Error('Transcription failed. No retry.');
         if (!response.ok) throw new Error(result.error || 'Transcription failed. No retry.');
       }
+      // An answer without a transcript proves nothing about a paid upload. Silence is an empty string.
+      if (paidGrant && (typeof result?.text !== 'string' || result.provider !== provider)) throw new Error('Invalid transcription response; no automatic retry.');
       answered = !controller.signal.aborted;
       if (revision !== dictDeleted || controller.signal.aborted || !clipAllowed()) return;
       captureOwner.heard = true;
@@ -7913,7 +7916,8 @@ function stopHandsfree() {
   cancelVoiceCue();
   if (autoReadBeforeHandsfree !== null) {
     const restore = autoReadBeforeHandsfree; autoReadBeforeHandsfree = null;
-    setAutoRead(restore);
+    // Already on: keep replies that are still waiting to be read.
+    if (!restore || !autoReadEnabled) setAutoRead(restore);
   }
   $('handsfree')?.setAttribute('aria-pressed', 'false');
   dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null;

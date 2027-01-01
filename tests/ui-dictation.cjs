@@ -15,6 +15,8 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
   try{
     const page=await browser.newPage(), calls=[], errors=[];
     let delayResponse=false, releaseResponse, transcriptOverride=null, failLocal=false, failPaid=null;
+    // Readable answers: only the last one is a transcript, of silence.
+    const answers={empty:{},nothing:null,untyped:{provider:'deepgram',text:7},other:{provider:'openai',text:'Wrong provider'},silence:{provider:'deepgram',model:'fixture',text:''}};
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
       window.micStops=0;
@@ -35,6 +37,8 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
         if(failLocal && p.provider==='local') return route.fulfill({status:503,json:{error:'Local failure'}});
+        if(failPaid in answers) return route.fulfill({json:answers[failPaid]});
+        if(failPaid==='unexplained') return route.fulfill({status:500,json:{}});
         if(failPaid==='network') return route.abort();
         if(failPaid==='gateway') return route.fulfill({status:504,contentType:'text/html',body:'<h1>Gateway timeout</h1>'});
         if(failPaid==='garbled') return route.fulfill({contentType:'application/json',body:'{"text":'});
@@ -59,6 +63,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
           if (failLocal && args.payload.provider==='local') throw Error('Local failure');
+          if (failPaid in answers) return answers[failPaid];
           if (failPaid) return {rejected:failPaid}; // Tauri rejects with a plain string.
           if (delayResponse) await new Promise(resolve=>releaseResponse=resolve);
           return {provider:args.payload.provider, model:'fixture', text:transcriptOverride ?? (args.payload.context?'Hints transcript':'Raw transcript')};
@@ -252,9 +257,9 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     await page.locator('#dict-provider').selectOption('deepgram');
     const record=async()=>{if(await page.locator('#settings-dialog').isVisible())await page.locator('#settings-close').click();await page.keyboard.press('Control+Shift+D');};
     const consent=page.locator('#dict-consent');
-    for(const [failure,keeps] of native
+    for(const [failure,keeps] of [...Object.keys(answers).map(name=>[name,name==='silence']),...(native
       ? [['Transcription not confirmed; no automatic retry.',false],['Invalid transcription response; no automatic retry.',false],['Transcription failed; check Harken server provider configuration. No automatic retry.',true],['late',false]]
-      : [['network',false],['gateway',false],['garbled',false],['timeout',false],['refused',true]]){
+      : [['network',false],['gateway',false],['garbled',false],['timeout',false],['unexplained',false],['refused',true]])]){
       if(!await consent.isChecked())await consent.check();
       const draft=await page.locator('#prompt').inputValue();
       // Late: the desktop bridge answers after the page's own upload limit.

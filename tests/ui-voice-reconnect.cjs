@@ -44,7 +44,9 @@ function installFixture({id, bundle, empty}) {
       return new Promise((resolve, reject) => {
         // Otherwise a late answer may still arrive after an abort.
         if (f.shortUpload) options.signal.addEventListener('abort', () => { f.reply = null; reject(new DOMException('The operation was aborted.', 'AbortError')); });
-        f.reply = text => { f.reply = null; resolve(json({provider:'local', model:'fixture', text})); };
+        const provider = JSON.parse(options.body).provider;
+        f.respond = (data, status) => { f.reply = null; resolve(json(data, status)); };
+        f.reply = text => f.respond({provider, model:'fixture', text});
         f.drop = kind => { f.reply = null; f.fail = kind; try { resolve(down()); } catch (error) { reject(error); } f.fail = null; };
       });
     }
@@ -326,6 +328,24 @@ const cases = {
     assert.equal(await h.draft.inputValue(), 'Keep this');
     await h.page.evaluate(() => document.querySelector('#handsfree').click()); await h.polls(); await h.stopped();
     assert.equal(await h.page.evaluate(() => fixture.clips), 1);
+  },
+  async 'a paid answer without a transcript needs a new opt-in'(h) {
+    for (const [data, status] of [[{}, 200], [null, 200], [{provider:'other', text:'Wrong provider'}, 200], [{}, 503]]) {
+      await paidClip(h); await h.page.evaluate(args => fixture.respond(...args), [data, status]);
+      await h.says('Transcription did not finish.' + OFF); await h.stopped(); await h.polls(2);
+      assert.deepEqual(await h.spoken(), ['Transcription did not finish.' + OFF]);
+      assert.equal(await h.page.evaluate(() => dictConsent), null);
+      assert.equal(await h.draft.inputValue(), 'Keep this');
+    }
+    assert.equal(await h.page.evaluate(() => fixture.clips), 4);
+  },
+  async 'a waiting reply is read after a paid upload fails'(h) {
+    await h.page.evaluate(() => { const box = document.querySelector('#auto-read'); box.checked = true; box.onchange(); });
+    await paidClip(h); await h.set(reply('during', 'Reply during upload.')); await h.polls(3);
+    assert.deepEqual(await h.spoken(), []);
+    await h.page.evaluate(() => fixture.respond({error:'Provider refused'}, 503)); await h.says('Reply during upload.'); await h.polls(4);
+    await h.stopped(); assert.deepEqual(await h.spoken(), ['Reply during upload.'], 'Read it exactly once');
+    assert.deepEqual(await h.page.evaluate(() => [autoReadEnabled, dictConsent === grant, fixture.clips]), [true, true, 1]);
   },
   async 'turning hands-free off keeps the paid opt-in'(h) {
     await paidClip(h); await h.page.evaluate(() => { document.querySelector('#handsfree').click(); fixture.reply('Late words'); });
