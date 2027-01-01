@@ -5590,6 +5590,7 @@ async function refresh() {
     }
     finishVoiceOutage();
     syncVoiceCapture(true,listingVoiceTurn);
+    announceUnconfirmedSend();
     waitingMusic?.sample(threads.find(item => item.id === id), voiceListingAt, musicReadEpoch);
     observeVoiceWorkStatus(threads.find(item => item.id === id), voiceListingAt);
   } catch (error) {
@@ -5876,7 +5877,8 @@ function resetVoiceConnection(keepReadback = false) {
 // A lost connection pauses hands-free instead of ending it: the granted
 // microphone stays muted and nothing is recorded. Paid services need a fresh
 // opt-in, so they still stop. So does an outage longer than this.
-const VOICE_OUTAGE_MS = 300000, VOICE_UNCONFIRMED = 'Your last message was not confirmed. Check the screen. Hands-free is off.';
+const VOICE_OUTAGE_MS = 300000, VOICE_UNCONFIRMED = 'Your last message was not confirmed. Check the screen. Hands-free is off.',
+  VOICE_UNCONFIRMED_DETAIL = 'Hands-free stopped: your last message was not confirmed. Check the CLI before sending it again.';
 let voiceOutage = null;
 function localVoiceRoutes() {
   return speechEngine() === 'local' && !speechConsent && !dictConsent
@@ -5891,6 +5893,24 @@ function announceVoiceConnection(text, done) {
     voiceCuePending = false; voiceCueKind = null; dictState();
     done?.(spoken);
   });
+}
+// Hands-free stops at once, but a reply already being read finishes before the
+// warning. Later polls retry it, so an eyes-free user still hears why.
+let voiceWarning = null;
+function endUnconfirmedSend() {
+  stopHandsfree();
+  voiceWarning = {thread:selected, endpoint:scope(), tries:0};
+  voiceResult(VOICE_UNCONFIRMED_DETAIL, true);
+  announceUnconfirmedSend();
+}
+function announceUnconfirmedSend() {
+  const warning = voiceWarning;
+  if (!warning) return;
+  if (handsfree || warning.thread !== selected || warning.endpoint !== scope() || warning.tries >= 3) { voiceWarning = null; return; }
+  if (speaking || voiceCuePending || dictRecorder || dictStarting || dictStopping || dictPending) return;
+  warning.tries++;
+  voiceResult(VOICE_UNCONFIRMED_DETAIL, true); // Readback may have hidden it.
+  announceVoiceConnection(VOICE_UNCONFIRMED, spoken => { if (spoken && voiceWarning === warning) voiceWarning = null; });
 }
 function endVoiceConnection(reason) {
   const listening = handsfree;
@@ -6258,7 +6278,9 @@ async function dictTranscribe(compare, autoAppend = false) {
     $('dict-status').textContent = 'Vocabulary exceeds 1000 bytes / 80 words.'; return;
   }
   const controller = new AbortController(); dictAbort = controller;
-  const timeout = setTimeout(() => controller.abort(), 110000);
+  const paidGrant = localDictation(captureOwner.provider) ? null : dictConsent;
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 110000);
   dictCancelled = false; dictPending = true; dictState();
   if (loopCapture) voiceState('Transcribing');
   else {
@@ -6352,11 +6374,19 @@ async function dictTranscribe(compare, autoAppend = false) {
     // answer for a server that is down. An error from Harken itself still stops.
     const unanswered = error instanceof TypeError || error?.unanswered === true || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
       || (desktop && String(error).startsWith('Transcription not confirmed'));
-    if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
+    // A paid upload without a complete answer may still be billed. Ask for a
+    // fresh opt-in. An answer from Harken or a deliberate cancel keeps the grant.
+    const unfinished = unanswered || timedOut || error?.name === 'SyntaxError'
+      || (desktop && String(error).startsWith('Invalid transcription response'));
+    if (revision === dictDeleted && paidGrant && unfinished) {
+      if (loopCapture && handsfree) endVoiceConnection(unanswered ? 'Connection lost.' : 'Transcription did not finish.');
+      else {
+        if (dictConsent === paidGrant) dictConsent = null;
+        $('dict-status').textContent = 'Paid transcription did not finish. Nothing added or sent. Allow it again to continue.'; openVoiceSettings();
+      }
+    } else if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
       $('dict-status').textContent = 'Connection lost during transcription. Nothing added or sent.';
       pauseVoiceConnection(true); void refresh();
-    } else if (revision === dictDeleted && loopCapture && handsfree && unanswered && dictConsent) {
-      endVoiceConnection('Connection lost.'); // Paid transcription needs a fresh opt-in.
     } else if (revision === dictDeleted && loopCapture && compatibilityError) {
       loseVoiceConnection('Harken was updated. Reload the page.');
     } else if (revision === dictDeleted) { if (loopCapture) stopHandsfree(); $('dict-status').textContent = String(error.message || 'Transcription failed; no retry.'); openVoiceSettings(); }
@@ -6802,16 +6832,14 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
     // Only a listing requested for this exact post-send turn may release it.
     // A pre-send idle listing followed by newer streaming text is not completion.
     else if (allowResume && record && record.request_id!==voiceTurn.requestId && !voiceTurn.acknowledged) {
-      // A peer replaced the only receipt before this request was acknowledged.
+      // Another receipt, newer or older, is all the server has for this request.
       // Delivery is unknowable: stop explicitly rather than wait indefinitely
-      // or assume the peer's receipt proves our turn completed.
-      stopHandsfree();voiceResult('Hands-free stopped: another client replaced the pending send status. Check the CLI before restarting.');
-      announceVoiceConnection(VOICE_UNCONFIRMED);
+      // or assume the other receipt proves our turn completed.
+      endUnconfirmedSend();
     }
     // The server never reported this send. Do not wait forever or send it again.
     else if (allowResume && record?.request_id === voiceTurn.requestId && record.state === 'discarded') {
-      stopHandsfree();voiceResult('Hands-free stopped: your last message was not confirmed. Check the CLI before sending it again.', true);
-      announceVoiceConnection(VOICE_UNCONFIRMED);
+      endUnconfirmedSend();
     }
     else if (allowResume && listingTurn === voiceTurn && voiceTurn.generation === connectionGeneration && voiceTurn.endpoint === scope()
         && ['idle','done'].includes(thread?.status) && voiceTurn.acknowledged
@@ -7847,7 +7875,7 @@ waitingMusic = (() => {
     }};
 })();
 voiceState('Stopped');
-$('speech-stop').onclick = () => stopSpeech();
+$('speech-stop').onclick = () => { voiceWarning = null; stopSpeech(); };
 $('speech-engine').onchange = () => {
   speechConsent = null;
   stopSpeech(); updateSpeechEngine($('speech-engine').value === 'gateway');

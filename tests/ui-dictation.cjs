@@ -14,10 +14,11 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox'],env:{...process.env,HOME:home}});
   try{
     const page=await browser.newPage(), calls=[], errors=[];
-    let delayResponse=false, releaseResponse, transcriptOverride=null, failLocal=false;
+    let delayResponse=false, releaseResponse, transcriptOverride=null, failLocal=false, failPaid=null;
     page.on('pageerror',e=>errors.push(e.message));
     await page.addInitScript(()=>{
       window.micStops=0;
+      const later=window.setTimeout;window.setTimeout=(run,ms,...rest)=>later(run,ms===110000&&window.shortUpload?60:ms,...rest);
       Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
         if(window.deferMic) await new Promise(resolve=>window.resolveMic=resolve);
         return {getTracks:()=>[{stop(){window.micStops++;}}]};
@@ -34,6 +35,11 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       if(req.method()==='POST'){
         assert.equal(url.pathname,'/api/dictation');const p=req.postDataJSON();calls.push(p);
         if(failLocal && p.provider==='local') return route.fulfill({status:503,json:{error:'Local failure'}});
+        if(failPaid==='network') return route.abort();
+        if(failPaid==='gateway') return route.fulfill({status:504,contentType:'text/html',body:'<h1>Gateway timeout</h1>'});
+        if(failPaid==='garbled') return route.fulfill({contentType:'application/json',body:'{"text":'});
+        if(failPaid==='timeout') return; // Never answered.
+        if(failPaid==='refused') return route.fulfill({status:400,json:{error:'Provider refused'}});
         if(delayResponse) await new Promise(resolve=>releaseResponse=resolve);
         data={provider:p.provider,model:'fixture',context:p.context,text:transcriptOverride ?? (p.context?'Hints transcript':'Raw transcript')};
       } else if(url.pathname==='/api/dictation/providers') data={voice_instance:'b'.repeat(32),providers:[{id:'local',model:'CPU int8',configured:true,local:true,has_cost:false},{id:'openai',model:'fixture',configured:true},{id:'deepgram',model:'fixture',configured:true}]};
@@ -53,6 +59,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         if (command === 'dictation_transcribe') {
           calls.push(args.payload);
           if (failLocal && args.payload.provider==='local') throw Error('Local failure');
+          if (failPaid) return {rejected:failPaid}; // Tauri rejects with a plain string.
           if (delayResponse) await new Promise(resolve=>releaseResponse=resolve);
           return {provider:args.payload.provider, model:'fixture', text:transcriptOverride ?? (args.payload.context?'Hints transcript':'Raw transcript')};
         }
@@ -63,7 +70,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
         return {messages:[],notice:'Synthetic',items:[]};
       });
       await page.addInitScript(()=>{
-        window.__TAURI__={core:{invoke:(command,args)=>window.nativeFixture(command,args)}};
+        window.__TAURI__={core:{invoke:async(command,args)=>{const result=await window.nativeFixture(command,args);if(result?.rejected)throw result.rejected;return result;}}};
         window.spoken=[];
         Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(u){if(['Draft ready','Ready for prompt','Over and out','Discarded','Stopped listening'].includes(u.text)){u.onstart?.();setTimeout(()=>u.onend?.(),10);}else window.spoken.push(u.text);}}});
         window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
@@ -240,6 +247,36 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     assert.equal(await page.locator('#dict-provider').inputValue(),'local');
     assert.deepEqual(calls.map(p=>p.provider),['local']);
     assert.equal(await progress.isVisible(),false,'Failed transcription must clear progress');
+    // A paid upload without a complete answer needs a new opt-in, in ordinary dictation too.
+    transcriptOverride=null;
+    await page.locator('#dict-provider').selectOption('deepgram');
+    const record=async()=>{if(await page.locator('#settings-dialog').isVisible())await page.locator('#settings-close').click();await page.keyboard.press('Control+Shift+D');};
+    const consent=page.locator('#dict-consent');
+    for(const [failure,keeps] of native
+      ? [['Transcription not confirmed; no automatic retry.',false],['Invalid transcription response; no automatic retry.',false],['Transcription failed; check Harken server provider configuration. No automatic retry.',true]]
+      : [['network',false],['gateway',false],['garbled',false],['timeout',false],['refused',true]]){
+      if(!await consent.isChecked())await consent.check();
+      const draft=await page.locator('#prompt').inputValue();
+      failPaid=failure;calls.length=0;await page.evaluate(short=>{window.shortUpload=short;},failure==='timeout');
+      await record();await page.waitForFunction(()=>dictRecorder?.state==='recording');await page.keyboard.press('Control+Shift+D');
+      await page.waitForFunction(()=>!dictPending&&document.getElementById('settings-dialog').open);
+      assert.deepEqual(calls.map(p=>p.provider),['deepgram'],failure);
+      assert.equal(await consent.isChecked(),keeps,failure);
+      assert.equal(await page.locator('#prompt').inputValue(),draft);
+      if(keeps)continue;
+      assert.match(await page.locator('#dict-status').textContent(),/Allow it again to continue/);
+      assert(await page.locator('#dict-transcribe').isDisabled());
+      await record();await consent.waitFor(); // Opens the opt-in instead of recording.
+      assert.equal(await page.evaluate(()=>Boolean(dictRecorder||dictStarting)),false,failure);
+      assert.equal(calls.length,1,failure);
+    }
+    // A deliberate cancel is not a failure and keeps the opt-in.
+    failPaid=null;delayResponse=true;releaseResponse=null;
+    await record();await page.waitForFunction(()=>dictRecorder?.state==='recording');await page.keyboard.press('Control+Shift+D');
+    while(!releaseResponse)await new Promise(resolve=>setTimeout(resolve,10));
+    await page.evaluate(()=>{document.getElementById('dict-record').click();});
+    delayResponse=false;releaseResponse();await page.waitForFunction(()=>!dictPending);
+    assert.equal(await page.evaluate(()=>dictAllowed()),true);
     assert.deepEqual(errors,[]);
     console.log('Mocked dictation ' + (native ? 'native IPC/readback' : 'browser') + ' tests passed');
   }finally{await browser.close();server.close();fs.rmSync(home,{recursive:true,force:true});}

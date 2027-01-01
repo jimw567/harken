@@ -347,7 +347,7 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   submissions.set(selected,{thread:selected,request_id:'new-peer',state:'accepted'});syncVoiceCapture(true,voiceTurn);
  });
  assert.equal(await page.evaluate(()=>handsfree),false,'Superseded uncertain receipt stops explicitly instead of stranding capture');
- assert.match(await page.locator('#voice-feedback').textContent(),/another client replaced/);
+ assert.match(await page.locator('#voice-feedback').textContent(),/your last message was not confirmed/);
  submission=null;await page.evaluate(()=>{submissions.delete(selected);save('submission',selected,null);composer();});
  // Discard confirmation cannot announce readiness after Stop/thread change.
  for(const exit of ['stop','thread']){

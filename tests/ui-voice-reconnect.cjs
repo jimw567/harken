@@ -20,6 +20,8 @@ function installFixture({id, bundle, empty}) {
     instance:'1'.repeat(32), providers:[local], failProviders:false, gone:false, status:'idle', submission:null, bundle,
     messages:[{id:'q', role:'user', text:'Question'}, ...(empty ? [] : [{id:'a', role:'assistant', text:'Earlier answer.'}])]};
   const timer = window.setInterval;
+  const once = window.setTimeout; // The upload limit, shortened on request.
+  window.setTimeout = (run, ms, ...rest) => once(run, ms === 110000 && f.shortUpload ? 60 : ms, ...rest);
   window.setInterval = (run, ms, ...rest) => timer(run, ms === 3000 ? 300 : ms, ...rest);
   const json = (data, status = 200) => new Response(JSON.stringify(data), {status,
     headers:{'Content-Type':'application/json', ...(f.bundle ? {'X-Harken-UI-Bundle':f.bundle} : {})}});
@@ -40,6 +42,8 @@ function installFixture({id, bundle, empty}) {
     if (request === 'POST /api/dictation') {
       f.clips++;
       return new Promise((resolve, reject) => {
+        // Otherwise a late answer may still arrive after an abort.
+        if (f.shortUpload) options.signal.addEventListener('abort', () => { f.reply = null; reject(new DOMException('The operation was aborted.', 'AbortError')); });
         f.reply = text => { f.reply = null; resolve(json({provider:'local', model:'fixture', text})); };
         f.drop = kind => { f.reply = null; f.fail = kind; try { resolve(down()); } catch (error) { reject(error); } f.fail = null; };
       });
@@ -146,7 +150,23 @@ async function unconfirmed(h, submission) {
   await h.set({fail:null}); await h.says('Reconnected.'); await h.polls(3); await h.paused();
   await h.set({offset:31000}); await h.says(UNCONFIRMED); await h.stopped(); await h.polls(3);
   assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', UNCONFIRMED]);
+  await h.page.waitForTimeout(6500); // Longer than a temporary notice stays.
+  assert.equal(await h.page.locator('#voice-feedback').innerText(), 'Hands-free stopped: your last message was not confirmed. Check the CLI before sending it again.');
   assert.equal(await h.page.evaluate(() => fixture.sends.length), 1, 'Never send it again');
+}
+// Automatic readback was on before hands-free, so a reply outlives the stop.
+async function warned(h, then) {
+  await h.page.evaluate(() => { const box = document.querySelector('#auto-read'); box.checked = true; box.onchange(); });
+  await h.polls(1); await h.draft.fill('Send this once'); await h.start();
+  await h.set({cutOnSend:'network'}); await h.phrase('Over and out');
+  await h.page.waitForFunction(() => fixture.sends.length === 1); await h.says('Connection lost');
+  await h.set({fail:null}); await h.says('Reconnected.'); await h.polls(2); await h.mark();
+  await h.set({holdSpeech:'Long reply.', ...reply('long', 'Long reply.')}); await h.says('Long reply.');
+  await h.set({offset:31000}); await h.page.waitForFunction(() => !handsfree); await h.polls(3);
+  assert.deepEqual(await h.spoken(), ['Long reply.'], 'Never talk over a reply');
+  assert.equal(await h.page.evaluate(() => fixture.tracks.every(t => t.readyState === 'ended')), true);
+  await then(() => h.page.evaluate(() => fixture.finishSpeech()));
+  assert.equal(await h.page.evaluate(() => fixture.sends.length), 1);
 }
 const cases = {
   async 'silence, a missed reply and a second outage'(h) {
@@ -270,8 +290,14 @@ const cases = {
       assert.deepEqual(await h.spoken(), ['Connection lost.' + OFF]);
       assert.equal(await h.page.evaluate(() => dictConsent), null);
     }
+    // The 110-second upload limit ends it too, while every poll still succeeds.
+    await h.page.waitForFunction(() => dictProviders.some(p => p.id === 'cloud'));
+    await h.page.evaluate(() => { document.querySelector('#dict-provider').value = 'cloud'; dictConsent = voiceOwner(dictProvider()); });
+    await h.start(); await h.set({shortUpload:true}); await h.recording(); await h.page.evaluate(() => { vadVoice = 150; dictStop(); });
+    await h.says('Transcription did not finish.' + OFF); await h.stopped(); await h.polls(3);
+    assert.equal(await h.page.evaluate(() => dictConsent), null);
     await h.page.evaluate(() => document.querySelector('#handsfree').click()); await h.polls(); await h.stopped();
-    assert.equal(await h.page.evaluate(() => fixture.clips), 2, 'No paid call without a new opt-in');
+    assert.equal(await h.page.evaluate(() => fixture.clips), 3, 'No paid call without a new opt-in');
   },
   async 'delivery and its reply arrive together'(h) {
     await h.draft.fill('Send this once'); await h.start();
@@ -285,6 +311,19 @@ const cases = {
   },
   'a send the server never received':h => unconfirmed(h, null),
   'a send missing after an earlier receipt':h => unconfirmed(h, {thread, request_id:'00000000-0000-4000-8000-000000000009', state:'observed'}),
+  'the unconfirmed warning waits for a reply':h => warned(h, async finish => {
+    await finish(); await h.says(UNCONFIRMED); await h.polls(3);
+    await h.set(reply('later', 'Later reply.')); await h.says('Later reply.'); await h.polls(2);
+    assert.deepEqual(await h.spoken(), ['Long reply.', UNCONFIRMED, 'Later reply.'], 'Say it once');
+  }),
+  'Stop drops a waiting warning':h => warned(h, async () => {
+    await h.page.evaluate(() => document.querySelector('#speech-stop').click()); await h.polls(3);
+    assert.deepEqual(await h.spoken(), ['Long reply.']);
+  }),
+  'a new hands-free session drops a waiting warning':h => warned(h, async finish => {
+    await h.page.evaluate(() => document.querySelector('#handsfree').click()); await finish(); await h.recording(); await h.polls(3);
+    assert.equal((await h.spoken()).includes(UNCONFIRMED), false);
+  }),
   async [EMPTY](h) {
     await h.set({shells:1}); await h.start(); await h.polls();
     await h.phrase('pause listening'); await h.says('Paused until the next reply'); await h.polls(3); await h.paused(); await h.mark();
