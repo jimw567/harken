@@ -52,7 +52,8 @@ function installFixture({id, bundle, empty}) {
     switch (request) {
       case 'GET /api/health': return json({status:'ok', protocol_version:1, server_version:'0.5.0', ui_bundle_revision:f.bundle});
       case 'GET /api/threads': return json({send_enabled:true, voice_instance:f.instance, threads:f.gone ? [] : [{id, number:1, title:'Fixture',
-        project:'/fixture', server:'main', cli:'claude', status:f.status, ...(f.shells ? {background_shells:f.shells} : {})}]});
+        project:'/fixture', server:'main', cli:'claude', status:f.status, ...(f.shells ? {background_shells:f.shells} : {})},
+        {id:'b'.repeat(64), number:2, title:'Other', project:'/other', server:'main', cli:'claude', status:'idle'}]});
       case 'GET /api/models': return json({options:[]});
       case 'GET /api/dictation/providers':
         return f.failProviders ? json({error:'Not ready'}, 503) : json({voice_instance:f.instance, providers:f.providers});
@@ -151,8 +152,16 @@ async function unconfirmed(h, submission) {
   await h.set({offset:31000}); await h.says(UNCONFIRMED); await h.stopped(); await h.polls(3);
   assert.deepEqual(await h.spoken(), ['Connection lost', 'Reconnected.', UNCONFIRMED]);
   await h.page.waitForTimeout(6500); // Longer than a temporary notice stays.
+  assert.equal(await h.page.locator('#voice-feedback').isVisible(), true);
   assert.equal(await h.page.locator('#voice-feedback').innerText(), 'Hands-free stopped: your last message was not confirmed. Check the CLI before sending it again.');
   assert.equal(await h.page.evaluate(() => fixture.sends.length), 1, 'Never send it again');
+}
+const CLOUD = {instance:'6'.repeat(32), providers:[{id:'cloud', name:'Test cloud', configured:true, local:false, has_cost:true, handsfree:true, model:'fixture'}]};
+// A paid clip is uploaded and its answer is still outstanding.
+async function paidClip(h) {
+  await h.set(CLOUD); await h.page.waitForFunction(() => dictProviders.some(p => p.id === 'cloud'));
+  await h.page.evaluate(() => { document.querySelector('#dict-provider').value = 'cloud'; window.grant = dictConsent = voiceOwner(dictProvider()); });
+  await h.draft.fill('Keep this'); await h.start(); await h.phrase();
 }
 // Automatic readback was on before hands-free, so a reply outlives the stop.
 async function warned(h, then) {
@@ -281,7 +290,7 @@ const cases = {
     assert.deepEqual(await h.page.evaluate(() => [dictConsent, fixture.clips]), [null, 0]);
   },
   async 'paid upload failure needs a new opt-in'(h) {
-    await h.set({instance:'6'.repeat(32), providers:[{id:'cloud', name:'Test cloud', configured:true, local:false, has_cost:true, handsfree:true, model:'fixture'}]});
+    await h.set(CLOUD);
     for (const kind of ['network', 'proxy']) {
       await h.page.waitForFunction(() => dictProviders.some(p => p.id === 'cloud'));
       await h.page.evaluate(() => { document.querySelector('#dict-provider').value = 'cloud'; dictConsent = voiceOwner(dictProvider()); });
@@ -298,6 +307,31 @@ const cases = {
     assert.equal(await h.page.evaluate(() => dictConsent), null);
     await h.page.evaluate(() => document.querySelector('#handsfree').click()); await h.polls(); await h.stopped();
     assert.equal(await h.page.evaluate(() => fixture.clips), 3, 'No paid call without a new opt-in');
+  },
+  async 'a reply waits for a paid upload'(h) {
+    await paidClip(h); await h.set(reply('during', 'Reply during upload.')); await h.polls(3);
+    assert.deepEqual(await h.spoken(), [], 'A reply must not discard the phrase');
+    await h.page.evaluate(() => fixture.reply('Kept words')); await h.says('Reply during upload.'); await h.recording();
+    assert.equal(await h.draft.inputValue(), 'Keep this\nKept words');
+    assert.deepEqual(await h.spoken(), ['Reply during upload.', 'Draft ready']);
+    assert.deepEqual(await h.page.evaluate(() => [dictConsent === grant, fixture.clips, fixture.sends.length]), [true, 1, 0], 'A complete answer keeps the opt-in');
+  },
+  async 'an interrupted paid upload needs a new opt-in'(h) {
+    await paidClip(h); await h.set({holdSpeech:'Read this.'}); await h.page.evaluate(() => { speakText('Read this.'); fixture.reply('Late words'); });
+    await h.page.waitForFunction(() => !handsfree); await h.polls(2);
+    assert.deepEqual(await h.spoken(), ['Read this.']);
+    assert.equal(await h.page.evaluate(() => dictConsent), null);
+    await h.page.evaluate(() => fixture.finishSpeech()); await h.says('Transcription did not finish.' + OFF); await h.stopped(); await h.polls(3);
+    assert.deepEqual(await h.spoken(), ['Read this.', 'Transcription did not finish.' + OFF]);
+    assert.equal(await h.draft.inputValue(), 'Keep this');
+    await h.page.evaluate(() => document.querySelector('#handsfree').click()); await h.polls(); await h.stopped();
+    assert.equal(await h.page.evaluate(() => fixture.clips), 1);
+  },
+  async 'turning hands-free off keeps the paid opt-in'(h) {
+    await paidClip(h); await h.page.evaluate(() => { document.querySelector('#handsfree').click(); fixture.reply('Late words'); });
+    await h.page.waitForFunction(() => !dictPending); await h.polls(2); await h.stopped();
+    assert.deepEqual(await h.page.evaluate(() => [dictConsent === grant, fixture.clips]), [true, 1]);
+    assert.equal(await h.draft.inputValue(), 'Keep this');
   },
   async 'delivery and its reply arrive together'(h) {
     await h.draft.fill('Send this once'); await h.start();
@@ -322,6 +356,18 @@ const cases = {
   }),
   'a new hands-free session drops a waiting warning':h => warned(h, async finish => {
     await h.page.evaluate(() => document.querySelector('#handsfree').click()); await finish(); await h.recording(); await h.polls(3);
+    assert.equal((await h.spoken()).includes(UNCONFIRMED), false);
+  }),
+  // Both happen between two polls, so only an immediate reset can drop it.
+  'a quick thread switch and back drops a waiting warning':h => warned(h, async () => {
+    await h.page.evaluate(() => { const from = selected; selectThread('b'.repeat(64)); selectThread(from); }); await h.polls(4);
+    assert.equal(await h.page.evaluate(() => selected), thread);
+    assert.equal((await h.spoken()).includes(UNCONFIRMED), false);
+  }),
+  'a quick hands-free restart and stop drops a waiting warning':h => warned(h, async finish => {
+    await h.page.evaluate(() => { const button = document.querySelector('#handsfree'); button.click(); button.click(); });
+    if (await h.page.evaluate(() => Boolean(fixture.finishSpeech))) await finish();
+    await h.polls(4);
     assert.equal((await h.spoken()).includes(UNCONFIRMED), false);
   }),
   async [EMPTY](h) {

@@ -27,7 +27,8 @@ starts transcription, not agent submission. Hands-free processes successive
 phrases and can send a draft on a spoken command. Stop listening before private
 conversations. Never rely on transcription to recognize intent perfectly.
 The Harken UI does not save cloud consent. Reconnecting or restarting the
-server requires a new opt-in. The server rejects stale cloud requests even if
+server requires a new opt-in. So does a paid transcription that is interrupted
+or gets no complete answer, unless you cancel it yourself. The server rejects stale cloud requests even if
 the client missed the restart. This protects against accidental reuse, not
 someone with the bearer credential making their own requests. Deleting audio
 or withdrawing consent cannot recall requests already sent.

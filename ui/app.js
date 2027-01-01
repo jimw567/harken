@@ -4303,7 +4303,7 @@ function selectThread(id) {
   conversationReviewView = null; conversationReviewViews.clear(); conversationReviewBatchKey = ''; conversationReviewVerified = false;
   messageSnapshot = null; // Cached display is never eligible for read acknowledgment.
   statusReady.delete(id); // Warm display must never grant fresh action readiness.
-  if (changingThread) waitingMusic?.beforeNavigate();
+  if (changingThread) { waitingMusic?.beforeNavigate(); voiceWarning = null; }
   stopHandsfree(); stopSpeech(false);
   if (selected && changingThread) visitThread(selected);
   selected = id; visitThread(id); followConversation = true;
@@ -5590,7 +5590,7 @@ async function refresh() {
     }
     finishVoiceOutage();
     syncVoiceCapture(true,listingVoiceTurn);
-    announceUnconfirmedSend();
+    announceVoiceWarning();
     waitingMusic?.sample(threads.find(item => item.id === id), voiceListingAt, musicReadEpoch);
     observeVoiceWorkStatus(threads.find(item => item.id === id), voiceListingAt);
   } catch (error) {
@@ -5769,7 +5769,9 @@ function stopInputMeter() {
   document.querySelector('.composer').classList.remove('is-recording');
   sizeDraft();
 }
-let dictAbort = null;
+let dictAbort = null, dictUserCancelled = false, paidUpload = false;
+// Only a cancel of a still-running transcription counts, not one after it was interrupted.
+function userCancelsDictation() { if (dictAbort && !dictAbort.signal.aborted) dictUserCancelled = true; }
 const captureReview = document.createElement('section'); captureReview.id = 'capture-review';
 const captureTitle = document.createElement('h4'); captureTitle.textContent = 'Last recording / capture diagnostics';
 const captureAudio = document.createElement('audio'); captureAudio.controls = true; captureAudio.preload = 'metadata';
@@ -5897,20 +5899,20 @@ function announceVoiceConnection(text, done) {
 // Hands-free stops at once, but a reply already being read finishes before the
 // warning. Later polls retry it, so an eyes-free user still hears why.
 let voiceWarning = null;
-function endUnconfirmedSend() {
+function endHandsfreeWithWarning(spoken, detail = spoken) {
   stopHandsfree();
-  voiceWarning = {thread:selected, endpoint:scope(), tries:0};
-  voiceResult(VOICE_UNCONFIRMED_DETAIL, true);
-  announceUnconfirmedSend();
+  voiceWarning = {spoken, detail, thread:selected, endpoint:scope(), tries:0};
+  voiceResult(detail, true);
+  announceVoiceWarning();
 }
-function announceUnconfirmedSend() {
+function announceVoiceWarning() {
   const warning = voiceWarning;
   if (!warning) return;
   if (handsfree || warning.thread !== selected || warning.endpoint !== scope() || warning.tries >= 3) { voiceWarning = null; return; }
   if (speaking || voiceCuePending || dictRecorder || dictStarting || dictStopping || dictPending) return;
   warning.tries++;
-  voiceResult(VOICE_UNCONFIRMED_DETAIL, true); // Readback may have hidden it.
-  announceVoiceConnection(VOICE_UNCONFIRMED, spoken => { if (spoken && voiceWarning === warning) voiceWarning = null; });
+  voiceResult(warning.detail, true); // Readback may have hidden it.
+  announceVoiceConnection(warning.spoken, spoken => { if (spoken && voiceWarning === warning) voiceWarning = null; });
 }
 function endVoiceConnection(reason) {
   const listening = handsfree;
@@ -6044,12 +6046,14 @@ $('dict-consent').onchange = event => {
   dictState();
 };
 $('dict-delete').onclick = () => {
+  userCancelsDictation();
   if (handsfree) stopHandsfree(); else cancelVoiceCue();
   dictDeleted++; dictAbort?.abort(); dictStop(); dictClip = null; clearCaptureReview(); $('dict-results').replaceChildren();
   if (desktop) void invoke('native_stt_discard').catch(() => {});
   $('dict-status').textContent = 'Audio and results deleted from this tab.'; dictState();
 };
 $('dict-record').onclick = () => {
+  userCancelsDictation();
   if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
   if (dictPending || dictStarting || dictStopping) {
     dictCancelled = true;
@@ -6279,8 +6283,11 @@ async function dictTranscribe(compare, autoAppend = false) {
   }
   const controller = new AbortController(); dictAbort = controller;
   const paidGrant = localDictation(captureOwner.provider) ? null : dictConsent;
-  let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 110000);
+  // A paid upload may be billed once it starts. The opt-in then ends unless a
+  // definite answer arrives in time or the user cancels (settled in finally).
+  let uploading = false, answered = false, unanswered = false;
+  const timeout = setTimeout(() => controller.abort(), 110000);
+  dictUserCancelled = false; paidUpload = Boolean(paidGrant && loopCapture);
   dictCancelled = false; dictPending = true; dictState();
   if (loopCapture) voiceState('Transcribing');
   else {
@@ -6320,14 +6327,17 @@ async function dictTranscribe(compare, autoAppend = false) {
       const payload = {provider, audio_base64, mime, vocabulary:context ? vocabulary : '', context};
       if (!localDictation(captureOwner.provider)) payload.voice_instance = captureOwner.instance;
       let result;
+      uploading = true; answered = false;
       if (clip.native && onDevice) result = await invoke('native_stt_transcribe', {vocabulary: context ? vocabulary : ''});
       else if (desktop) result = await invoke('dictation_transcribe', {payload});
       else {
         const response = await mutationFetch('/api/dictation', {method:'POST', signal:controller.signal, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(payload)});
         responseStatus = response.status;
         result = await response.json();
+        answered = !controller.signal.aborted;
         if (!response.ok) throw new Error(result.error || 'Transcription failed. No retry.');
       }
+      answered = !controller.signal.aborted;
       if (revision !== dictDeleted || controller.signal.aborted || !clipAllowed()) return;
       captureOwner.heard = true;
       const row = document.createElement('section'), label = document.createElement('small'), text = document.createElement('pre'), insert = document.createElement('button');
@@ -6372,19 +6382,12 @@ async function dictTranscribe(compare, autoAppend = false) {
   } catch (error) {
     // A request that never got an answer is a lost connection. A proxy may
     // answer for a server that is down. An error from Harken itself still stops.
-    const unanswered = error instanceof TypeError || error?.unanswered === true || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
+    unanswered = error instanceof TypeError || error?.unanswered === true || (error?.name === 'SyntaxError' && [502,503,504].includes(responseStatus))
       || (desktop && String(error).startsWith('Transcription not confirmed'));
-    // A paid upload without a complete answer may still be billed. Ask for a
-    // fresh opt-in. An answer from Harken or a deliberate cancel keeps the grant.
-    const unfinished = unanswered || timedOut || error?.name === 'SyntaxError'
-      || (desktop && String(error).startsWith('Invalid transcription response'));
-    if (revision === dictDeleted && paidGrant && unfinished) {
-      if (loopCapture && handsfree) endVoiceConnection(unanswered ? 'Connection lost.' : 'Transcription did not finish.');
-      else {
-        if (dictConsent === paidGrant) dictConsent = null;
-        $('dict-status').textContent = 'Paid transcription did not finish. Nothing added or sent. Allow it again to continue.'; openVoiceSettings();
-      }
-    } else if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
+    // The desktop app reports an error from Harken itself with this text.
+    if (desktop && !controller.signal.aborted && String(error).startsWith('Transcription failed;')) answered = true;
+    if (paidGrant && uploading && !answered) { /* Settled below. */ }
+    else if (revision === dictDeleted && loopCapture && handsfree && unanswered && !captureOwner?.heard && localVoiceRoutes()) {
       $('dict-status').textContent = 'Connection lost during transcription. Nothing added or sent.';
       pauseVoiceConnection(true); void refresh();
     } else if (revision === dictDeleted && loopCapture && compatibilityError) {
@@ -6394,8 +6397,22 @@ async function dictTranscribe(compare, autoAppend = false) {
   finally {
     clearInterval(progressTimer); clearTimeout(timeout);
     transcriptionProgress.hidden = true;
-    dictAbort = null; dictPending = false; dictState();
-    if (loopCapture) setTimeout(() => resumeHandsfree(loopEpoch), 0);
+    dictAbort = null; dictPending = false; paidUpload = false;
+    if (paidGrant && uploading && !answered && !dictUserCancelled && dictConsent === paidGrant) {
+      dictConsent = null;
+      if (loopCapture && handsfree && loopEpoch === voiceEpoch) {
+        if (unanswered && revision === dictDeleted) endVoiceConnection('Connection lost.');
+        else endHandsfreeWithWarning('Transcription did not finish. Hands-free is off.');
+      } else if (revision === dictDeleted) {
+        $('dict-status').textContent = 'Paid transcription did not finish. Nothing added or sent. Allow it again to continue.'; openVoiceSettings();
+      }
+    }
+    dictState();
+    if (loopCapture) setTimeout(() => {
+      // Read a reply that waited for this upload before listening again.
+      if (paidGrant && handsfree && loopEpoch === voiceEpoch && !sending && !voiceTurn && !voiceSendTracking && !voiceCuePending && startPendingReadback(selected)) return;
+      resumeHandsfree(loopEpoch);
+    }, 0);
   }
 }
 $('dict-transcribe').onclick = () => dictTranscribe(false);
@@ -6835,11 +6852,11 @@ function syncVoiceCapture(allowResume, listingTurn = null) {
       // Another receipt, newer or older, is all the server has for this request.
       // Delivery is unknowable: stop explicitly rather than wait indefinitely
       // or assume the other receipt proves our turn completed.
-      endUnconfirmedSend();
+      endHandsfreeWithWarning(VOICE_UNCONFIRMED, VOICE_UNCONFIRMED_DETAIL);
     }
     // The server never reported this send. Do not wait forever or send it again.
     else if (allowResume && record?.request_id === voiceTurn.requestId && record.state === 'discarded') {
-      endUnconfirmedSend();
+      endHandsfreeWithWarning(VOICE_UNCONFIRMED, VOICE_UNCONFIRMED_DETAIL);
     }
     else if (allowResume && listingTurn === voiceTurn && voiceTurn.generation === connectionGeneration && voiceTurn.endpoint === scope()
         && ['idle','done'].includes(thread?.status) && voiceTurn.acknowledged
@@ -6946,6 +6963,8 @@ function observeReadback(id, status, messages) {
   startPendingReadback(id);
 }
 function startPendingReadback(id) {
+  // Reading aloud would throw away a phrase whose paid upload is still running.
+  if (paidUpload) return false;
   if (id !== selected || voiceOutage || voiceCueKind === 'connection' || !connectionReady || !autoReadEnabled || !$('auto-read')?.checked || speaking || readbackNeedsGesture) return false;
   const pending = readPending.get(id), current = readSnapshots.get(id);
   if (!pending || !current) return false;
@@ -7932,7 +7951,7 @@ function resumeHandsfree(epoch) {
 }
 $('handsfree').onclick = () => {
   if (handsfree && voicePaused) { voicePaused = null; voiceNeedsReady = true; cancelVoiceCue(); syncVoiceCapture(true); return; }
-  if (handsfree) { stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
+  if (handsfree) { userCancelsDictation(); stopHandsfree(); voiceResult('Hands-free OFF. Draft preserved.'); return; }
   // The macOS app listens with its native recorder; browsers need secure capture plus WebAudio for levels.
   const canCapture = nativeRecorder || (window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
   if (!supportsThreadAction('handsfree')) {
@@ -7943,6 +7962,7 @@ $('handsfree').onclick = () => {
     voiceState('Hands-free requires an idle microphone, selected thread, configured local (or hands-free capable) provider, secure microphone capture and WebAudio in this browser/WebView.'); return;
   }
   cancelVoiceCue(); // A new opt-in cancels any finishing "Stopped listening" acknowledgment.
+  voiceWarning = null;
   handsfree = true; voiceThread = selected; voiceEpoch++; voiceTurn=null; voiceNeedsReady=false; voiceProceedAnnounced=voiceProceedTried=null;
   void requestHandsfreeWakeLock();
   // Include playback only for this hands-free session; never persist the grant.
@@ -8045,6 +8065,7 @@ dismissWindows.setFallback(() => {
     $('dict-delete').click();
     $('dict-status').textContent = 'Recording discarded. Nothing transcribed or sent.'; return true;
   }
+  userCancelsDictation();
   if (handsfree) { stopHandsfree(); return true; }
   return false;
 });

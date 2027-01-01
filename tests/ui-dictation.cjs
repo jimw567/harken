@@ -253,12 +253,14 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
     const record=async()=>{if(await page.locator('#settings-dialog').isVisible())await page.locator('#settings-close').click();await page.keyboard.press('Control+Shift+D');};
     const consent=page.locator('#dict-consent');
     for(const [failure,keeps] of native
-      ? [['Transcription not confirmed; no automatic retry.',false],['Invalid transcription response; no automatic retry.',false],['Transcription failed; check Harken server provider configuration. No automatic retry.',true]]
+      ? [['Transcription not confirmed; no automatic retry.',false],['Invalid transcription response; no automatic retry.',false],['Transcription failed; check Harken server provider configuration. No automatic retry.',true],['late',false]]
       : [['network',false],['gateway',false],['garbled',false],['timeout',false],['refused',true]]){
       if(!await consent.isChecked())await consent.check();
       const draft=await page.locator('#prompt').inputValue();
-      failPaid=failure;calls.length=0;await page.evaluate(short=>{window.shortUpload=short;},failure==='timeout');
+      // Late: the desktop bridge answers after the page's own upload limit.
+      const late=failure==='late';failPaid=late?null:failure;delayResponse=late;releaseResponse=null;calls.length=0;await page.evaluate(short=>{window.shortUpload=short;},late||failure==='timeout');
       await record();await page.waitForFunction(()=>dictRecorder?.state==='recording');await page.keyboard.press('Control+Shift+D');
+      if(late){await page.waitForFunction(()=>dictAbort?.signal.aborted);releaseResponse();delayResponse=false;}
       await page.waitForFunction(()=>!dictPending&&document.getElementById('settings-dialog').open);
       assert.deepEqual(calls.map(p=>p.provider),['deepgram'],failure);
       assert.equal(await consent.isChecked(),keeps,failure);
@@ -271,6 +273,7 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), path=require(
       assert.equal(calls.length,1,failure);
     }
     // A deliberate cancel is not a failure and keeps the opt-in.
+    await page.evaluate(()=>{window.shortUpload=false;});if(!await consent.isChecked())await consent.check();
     failPaid=null;delayResponse=true;releaseResponse=null;
     await record();await page.waitForFunction(()=>dictRecorder?.state==='recording');await page.keyboard.press('Control+Shift+D');
     while(!releaseResponse)await new Promise(resolve=>setTimeout(resolve,10));
