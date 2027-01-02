@@ -2,14 +2,14 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions distinguish development 0.4.0 from the unchanged published 0.2.3 beta. Development 0.4.0 is a breaking API requiring matching 0.4.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
+Harken is a browser or desktop window into existing terminal coding sessions. It does not start an agent. These instructions describe Harken 0.5.0, which requires matching 0.5.x UI/server/native components. Every server starts with coordinated sending available and requires an explicit private durable `--state-dir`; there is no read-only server mode. Use a trusted Linux session host.
 
 ## Install and Start
 
 If upgrading from TCP, follow [transport migration](../SECURITY.md#transport-migration)
 before stopping the old server.
 
-Requirements: Linux, Python 3.10 or newer, Herdr 0.9.5 or a compatible [private prompt socket](integration-findings.md), and an existing supported session. For development 0.4.0, install from this source checkout:
+Requirements: Linux, Python 3.10 or newer, Herdr 0.9.5 or a compatible [private prompt socket](integration-findings.md), and an existing supported session. To install 0.5.0 from this source checkout:
 
 ```sh
 python -m pip install .
@@ -22,17 +22,16 @@ directory outside HOME and temporary cleanup, owned by your account with mode
 `0700`. It is required even if you only intend to read conversations. Keep the
 same directory across restarts; losing it loses durable duplicate protection.
 
-Refresh the bundled UI and rebuild a matching 0.4.x native client if using
-desktop. There is no 0.4.0 release download implied here. The following URL
-installs only the old, unchanged published 0.2.3 wheel:
+Reload the browser after upgrading and use a matching 0.5.x desktop client.
+Packages for published versions are on the [releases page](https://github.com/jimw567/harken/releases).
+The following URL installs the published 0.4.0 server, which requires 0.4.x clients:
 
 ```sh
-python -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl
+python -m pip install --upgrade https://github.com/jimw567/harken/releases/download/v0.4.0/harken_server-0.4.0-py3-none-any.whl
 ```
 
-The old Windows 0.2.3 installer remains on the same
-[release page](https://github.com/jimw567/harken/releases/tag/v0.2.3) and requires
-a 0.2.x server, not this development server.
+Its matching Windows and macOS apps are on the
+[0.4.0 release page](https://github.com/jimw567/harken/releases/tag/v0.4.0).
 
 Harken lists only Claude sessions that Herdr reports with a session ID, which needs the Herdr Claude integration. Run `herdr integration install claude` once, then restart or resume existing Claude sessions. The server prints a warning at startup if the integration is missing.
 
@@ -107,8 +106,8 @@ session authorization, client compatibility, identity, and delivery checks.
 The required private state directory contains sensitive prompts, delivery
 records, and screenshots. File permissions are not encryption.
 
-Select the intended session and verify its identity. Click Send once. Development
-0.4.0 forwards ordinary text and screenshot references directly to the same CLI,
+Select the intended session and verify its identity. Click Send once. Harken
+forwards ordinary text and screenshot references directly to the same CLI,
 even while working/running; the native CLI owns when to process them. Commands,
 whitelisted skills, and model selection remain idle/done-only with no earlier
 unconfirmed accepted input; exact argument-free `/compact` submits directly

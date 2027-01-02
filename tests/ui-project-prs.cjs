@@ -25,7 +25,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
   page.on('pageerror', error => errors.push(error.message));
   async function read(endpoint) {
     requests.push(endpoint);
-    if (endpoint === '/api/health') return {status:'ok', server_version:'0.4.0', protocol_version:1};
+    if (endpoint === '/api/health') return {status:'ok', server_version:'0.5.0', protocol_version:1};
     if (endpoint === '/api/threads') {
       if (failThreads) throw Error('Synthetic disconnect');
       return { order_revision:'1'.repeat(32), threads, ...(enabled ? {project_prs_enabled:true} : {})};
@@ -48,7 +48,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
   if (native) {
     await page.exposeFunction('fixtureInvoke', async (command, args) => {
       if (command === 'native_stt_status' || command === 'native_voices') throw Error('Native dictation and voices are outside this fixture');
-      if (command === 'app_info') return {version:'0.4.0', protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0', protocol_version:1};
       if (command === 'connect' || command === 'disconnect') return {};
       if (command === 'open_external') { opened.push(args.url); return; }
       if (command === 'get_json') return read(args.path);
@@ -103,14 +103,14 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
   async function draftUnchanged(text) { assert.equal(await page.locator('#prompt').inputValue(), text); }
   async function tableColumns(item = response.items[0]) {
     const headers = page.locator('#project-prs-table thead th');
-    assert.deepEqual(await headers.allTextContents(), ['PR', 'Title', 'Author', 'Base', 'State', 'Review', 'My Review', 'CI', 'Created', 'Updated']);
+    assert.deepEqual(await headers.allTextContents(), ['PR', 'Title', 'Author', 'Base', 'State', 'Review', 'CI', 'Next Step', 'Updated']);
     assert.equal(await page.locator('#project-prs-table').isVisible(), true);
     assert.equal(await page.locator('#project-prs-items').evaluate(node => node.tagName), 'TBODY');
     const row = page.locator('#project-prs-items tr.project-pr-data-row').first(), cells = row.locator('td');
-    assert.equal(await cells.count(), 10, 'Data row aligns with all ten headers');
-    assert.deepEqual((await cells.allTextContents()).slice(0, 10), ['#' + item.number + (item.p0 ? 'P0' : ''), item.title, item.author, item.base, item.state, item.review, item.my_review || '-', item.ci, item.created || '-', item.updated || '-']);
+    assert.equal(await cells.count(), 9, 'Data row aligns with all nine headers');
+    assert.deepEqual(await cells.allTextContents(), ['#' + item.number + (item.p0 ? 'P0' : ''), item.title, item.author, item.base, item.state, item.review, item.ci, '-', item.updated || '-']);
     const actions = page.locator('#project-prs-items .project-pr-action-row').first().locator('td'), buttons = actions.locator('button[data-pr-action]');
-    assert.equal(await actions.getAttribute('colspan'), '10', 'Action row spans every data column');
+    assert.equal(await actions.getAttribute('colspan'), '9', 'Action row spans every data column');
     assert.deepEqual(await buttons.allTextContents(), ['Review', 'Re-review', 'Post comments', 'Approve', 'Merge']);
     assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.dataset.prAction)), ['review', 'rereview', 'post', 'approve', 'merge']);
     assert.equal(await actions.locator('details,summary,.project-pr-expand').count(), 0, 'All actions are direct buttons');
@@ -120,7 +120,8 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     assert.equal(await page.locator('.project-pr-detail').count(), 0);
   }
   async function actionAvailability(disabled, message) {
-    const rows = await page.locator('#project-prs-items tr.project-pr-data-row').count();
+    const rows = await page.locator('#project-prs-items tr.project-pr-data-row').evaluateAll(nodes=>nodes.filter(row=>row.cells[4].textContent!=='DRAFT').length);
+    assert.equal(await page.locator('tr.project-pr-data-row').filter({has:page.locator('[data-label=State]',{hasText:'DRAFT'})}).locator('+ tr [data-pr-action]').count(),0);
     const buttons = page.locator('#project-prs-items button[data-pr-action]');
     assert.equal(await buttons.count(), rows * 5, 'Other-authored PRs have four reviewer actions and Merge');
     assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.disabled)), Array.from({length:rows},()=>[disabled,disabled,disabled,disabled,true]).flat(), message);
@@ -130,7 +131,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     const buttons = actions.locator('button[data-pr-action]');
     const row = page.locator('#project-prs-items tr.project-pr-data-row').first(), cells = row.locator('td');
     assert.equal(await actions.locator('details,summary,.project-pr-expand').count(), 0, 'No Details toggle or Actions disclosure');
-    for (const cell of await cells.all()) assert.equal(await cell.isVisible(), true, 'All ten data fields are visible');
+    for (const cell of await cells.all()) assert.equal(await cell.isVisible(), true, 'All nine data fields are visible');
     assert.equal(await actions.evaluate(cell=>{const action=cell.getBoundingClientRect(),data=cell.parentElement.previousElementSibling.getBoundingClientRect();return action.top>=data.bottom-1;}),true,'Actions occupy their own row below the PR data');
     assert.deepEqual(await page.locator('#project-prs-items').evaluate(node=>[...node.children].map(row=>row.className)),Array.from({length:await page.locator('#project-prs-items .project-pr-data-row').count()},()=>['project-pr-data-row','project-pr-action-row']).flat(),'Every PR keeps its own paired data/action rows');
     assert.equal(await actions.locator(':scope > .project-pr-action-buttons button').count(), 5);
@@ -140,7 +141,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
       if (width <= 650) assert((await button.boundingBox()).height >= 44, 'Phone actions retain touch-sized targets');
     }
     if (width <= 650) {
-      for (const index of [2,3,4,5,6,7,8,9]) assert(await cells.nth(index).getAttribute('data-label'), 'Phone metadata has a visible field label');
+      assert.deepEqual(await cells.evaluateAll(nodes=>nodes.slice(2).map(n=>n.dataset.label)), ['Author','Base','State','Review','CI','Next Step','Updated'], 'Phone metadata has visible field labels');
       await noOverflow();
     }
     assert.equal(await actions.evaluate(cell => { const parent = cell.getBoundingClientRect(); return [...cell.querySelectorAll('.project-pr-action-buttons button')].every(button => { const rect = button.getBoundingClientRect(); return rect.left >= parent.left && rect.right <= parent.right; }); }), true, 'All applicable full-name buttons fit the action area');
@@ -156,7 +157,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     });
     assert.equal(geometry.overflow, false); assert(geometry.left >= 0 && geometry.right <= geometry.width + 0.5);
     if (width > 650) assert(geometry.summaryHeight <= geometry.lineHeight + 1, 'Desktop summary remains one line');
-    assert(geometry.rowCounts.every(count => count === geometry.headers), 'Data rows retain the ten-column table DOM');
+    assert(geometry.rowCounts.every(count => count === geometry.headers), 'Data rows retain the nine-column table DOM');
     if (width <= 650) {
       assert(Math.abs(geometry.left) < 1 && Math.abs(geometry.right - geometry.width) < 1 && Math.abs(geometry.top) < 1 && Math.abs(geometry.bottom - geometry.height) < 1, 'Phone project data fills the viewport');
       assert.equal(geometry.headerHidden, true, 'Phone cards hide the table header');
@@ -173,7 +174,7 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     assert.equal(geometry.aligned, true, 'Headers and cells share column positions');
     assert.equal(geometry.singleLine, false, 'Desktop columns wrap to fit the available width');
     assert.equal(geometry.minWidth, 0, 'Desktop table has no fixed minimum width');
-    assert(geometry.tableWidth <= geometry.wrapperWidth + 1,'All ten columns fit without horizontal scrolling');
+    assert(geometry.tableWidth <= geometry.wrapperWidth + 1,'All nine columns fit without horizontal scrolling');
     assert.equal(await page.locator('#project-prs-items [data-pr-action]').evaluateAll(nodes=>{const box=document.getElementById('project-prs-table-scroll').getBoundingClientRect();return nodes.every(node=>{const rect=node.getBoundingClientRect();return rect.left>=box.left-1&&rect.right<=box.right+1;});}),true,'Action buttons fit beneath the data');
   }
   async function panelWidth() { return page.locator('#project-prs-panel').evaluate(node => node.getBoundingClientRect().width); }
@@ -222,12 +223,12 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     async function fitGeometry(){return page.evaluate(()=>{const wrap=document.getElementById('project-prs-table-scroll'),table=document.getElementById('project-prs-table');return{available:wrap.clientWidth,scroll:wrap.scrollWidth,table:table.getBoundingClientRect().width,title:table.querySelector('th:nth-child(2)').getBoundingClientRect().width};});}
     const wideFit=await fitGeometry();assert(wideFit.scroll<=wideFit.available+1,'Wide table fits the pane');
     const beforeWrapping=response;
-    response=snapshot({items:[{...snapshot().items[0],title:'TASK-42 '+('A long linked pull request title with enough text to require several lines. '.repeat(7)).slice(0,490),title_links:[{text:'TASK-42',url:issueUrl}],author:'long-author-name',base:'feature/long-branch-name',review:'pending 12/20 - waiting for requested reviewers',my_review:'RE-REVIEW R2 - author replied to all open threads'}]});
+    response=snapshot({updated_at:new Date(Date.now()-1000).toISOString(),items:[{...snapshot().items[0],head_sha:'a'.repeat(40),viewer_is_reviewer:true, next_step_expires_at:Math.floor(Date.now()/1000)+300,next_step:{role:'reviewing',label:'Re-review the latest changes and check all outstanding replies',detail:'',needs_me:true,secondary:[],head_sha:'a'.repeat(40)},title:'TASK-42 '+('A long linked pull request title with enough text to require several lines. '.repeat(7)).slice(0,490),title_links:[{text:'TASK-42',url:issueUrl}],author:'long-author-name',base:'feature/long-branch-name',review:'pending 12/20 - waiting for requested reviewers',my_review:'RE-REVIEW R2 - author replied to all open threads'}]});
     await refreshSnapshot();
     async function expectWrapping() {
       const cells=await page.locator('#project-prs-items tr.project-pr-data-row').first().locator('.project-pr-cell-content').evaluateAll(nodes=>nodes.map(node=>({height:node.getBoundingClientRect().height,line:parseFloat(getComputedStyle(node).lineHeight),scroll:node.scrollHeight,width:node.clientWidth,scrollWidth:node.scrollWidth,wrap:getComputedStyle(node).whiteSpace,clamp:getComputedStyle(node).webkitLineClamp})));
       assert(cells.every(cell=>cell.wrap==='normal'&&cell.clamp!=='2'&&cell.scroll<=cell.height+1&&cell.scrollWidth<=cell.width+1),'All text wraps fully without clamping');
-      for(const index of [4,5])assert(cells[index].height>cells[index].line,'Review and My Review visibly wrap complete status');
+      for(const index of [4,6])assert(cells[index].height>cells[index].line,'Review and Next Step visibly wrap complete status');
       const fit=await fitGeometry();assert(fit.scroll<=fit.available+1,'Table fits even with long statuses');
       assert.equal(await page.locator('.project-pr-title a').textContent(),'TASK-42','Wrapping preserves producer title links');
     }
@@ -321,52 +322,40 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     response = snapshot({items:[{...snapshot().items[0], review_tooltip:snapshot().items[0].review}]});
     await refreshSnapshot();
     assert.equal(await reviewCell.getAttribute('title'), null, 'Identical-value tooltip is omitted');
-    const myReviewCell=page.locator('#project-prs-items tr.project-pr-data-row').first().locator('td').nth(6);
-    const mySummary=myReviewCell.locator('.project-my-review-toggle');
+    const nextCell=page.locator('#project-prs-items tr.project-pr-data-row').first().locator('[data-label="Next Step"]');
+    const mySummary=nextCell.locator('.project-my-review-toggle');
     const myDetails=page.locator('#project-prs-items .project-my-review-explanation').first();
     const reviewActions=()=>page.locator('#project-prs-items [data-pr-action]').evaluateAll(nodes=>nodes.map(n=>[n.dataset.prAction,n.disabled,n.prPrompt]));
     const gatesBefore=await reviewActions();
-    async function checkHelp(label, expectedStatus, expectedNext) {
+    async function checkHelp(label, tip, created='12-01') {
       const reads=requests.filter(p=>p.startsWith('/api/project-prs?')).length;
-      assert.equal(await myReviewCell.textContent(),label);
+      assert.equal(await nextCell.textContent(),'-','Legacy labels never imply a Next Step');
       const hover=await mySummary.getAttribute('title');
-      assert.match(hover,/^Status\n(?:- [^\n]+\n)+\nNext\n[^\n]+$/);
-      assert.match(hover,expectedStatus);assert.match(hover.split('\nNext\n')[1],expectedNext);
+      const lines=['My Review: '+label,...(tip && tip!==label?[tip]:[]),'Created: '+created];
+      assert.equal(hover,lines.join('\n'));
       assert.equal(await mySummary.getAttribute('aria-controls'),await myDetails.getAttribute('id'));
       assert(await myDetails.isHidden());await mySummary.click();assert(await myDetails.isVisible());
-      const bullets=await myDetails.locator('li').allTextContents();
-      assert.deepEqual(await myDetails.locator(':scope > div').allTextContents(),['Status','Next']);
-      assert.equal(hover,['Status',...bullets.map(s=>'- '+s),'','Next',await myDetails.locator(':scope > span').textContent()].join('\n'));
+      assert.deepEqual(await myDetails.locator('p').allTextContents(),lines);
       assert(await myDetails.evaluate(n=>n.scrollWidth<=n.clientWidth+1&&n.clientWidth>n.closest('td').clientWidth*.8));
       await mySummary.focus();await page.keyboard.press('Enter');assert(await myDetails.isHidden());
       assert.equal(requests.filter(p=>p.startsWith('/api/project-prs?')).length,reads,'No extra reads');
       return hover;
     }
-    for(const [label,status,next,tip] of [
-      ['REQUESTED',/first review/,/Review the PR/],
-      ['RE-REVIEW R3',/round 3 requested/,/Re-review/, 'Round 3 requested; 2 completed review rounds. Direct review request pending. 1/2 of your threads resolved.'],
-      ['RE-REVIEW R2',/round 2 requested/,/Re-review/,'RE-REVIEW R2'],
-      ['REPLIED 1/2 R2',/1\/2 of your open threads/,/replies/,'2 completed review rounds. 3/5 of your threads resolved. 1/2 of your open threads have an author reply awaiting your follow-up.'],
-      ['WAITING 0/3',/0\/3 of your threads resolved/,/Wait for the author/],
-      ['RESOLVED 3/3',/Resolution does not verify a fix/,/Verify the changes/],
-      ['REVIEWED R2',/2 completed review rounds/,/No action needed/],
-      ['APPROVED',/last verdict was approval/,/latest changes/,'1 completed review round. Latest commit timestamp is newer than your approval.'],
-      ['-',/No personal review status/,/expected a request/],
-      ['?',/unavailable or incomplete/,/review history/]
+    for(const [label,tip] of [
+      ['REQUESTED'],['RE-REVIEW R3','Round 3 requested; 2 completed review rounds. Direct review request pending. 1/2 of your threads resolved.'],
+      ['RE-REVIEW R2','RE-REVIEW R2'],['REPLIED 1/2 R2','2 completed review rounds. 3/5 of your threads resolved. 1/2 of your open threads have an author reply awaiting your follow-up.'],
+      ['WAITING 0/3'],['RESOLVED 3/3'],['REVIEWED R2'],['APPROVED','1 completed review round. Latest commit timestamp is newer than your approval.'],['-'],['?']
     ]) {
       response=snapshot({items:[{...snapshot().items[0],my_review:label,my_review_tooltip:tip}]});await refreshSnapshot();
-      const help=await checkHelp(label,status,next);
-      if(label==='RE-REVIEW R3')assert.match(help,/2 completed review rounds/);
-      if(label.startsWith('REPLIED'))assert.match(help,/3\/5 of your threads resolved/);
-      if(label==='APPROVED')assert.match(help,/newer than your approval/);
+      await checkHelp(label,tip);
       assert.deepEqual(await reviewActions(),gatesBefore,'Personal review details cannot change actions');
     }
     response=snapshot({items:[{...snapshot().items[0],viewer_is_author:true,my_review:'-'}]});await refreshSnapshot();
-    await checkHelp('-',/This is your PR/,/overall Review/);
-    response=snapshot({status:'stale',stale:true});await refreshSnapshot();
-    await checkHelp('REQUESTED',/out of date/,/current status/);
-    response=snapshot({items:[{...snapshot().items[0],my_review:'APPROVED',my_review_tooltip:'Literal <img src=x onerror="window.tooltipInjected=true">'}]});await refreshSnapshot();
-    await checkHelp('APPROVED',/Literal <img/,/latest commit/);
+    await checkHelp('-');
+    response=snapshot({status:'stale',stale:true});await refreshSnapshot();await checkHelp('REQUESTED');
+    const literal='Literal <img src=x onerror="window.tooltipInjected=true">';
+    response=snapshot({items:[{...snapshot().items[0],my_review:'APPROVED',my_review_tooltip:literal}]});await refreshSnapshot();
+    await checkHelp('APPROVED',literal);
     assert.equal(await myDetails.locator('img').count(),0);assert.equal(await page.evaluate(()=>Boolean(window.tooltipInjected)),false);
     const head='a'.repeat(40);
     const approvalItem={...snapshot().items[0],head_sha:head,review_tooltip:'One current-head approval.'};
@@ -401,34 +390,31 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     assert.notEqual(await unknownSummary.evaluate(n=>getComputedStyle(n).color),'rgb(255, 230, 0)','Unknown is not nonblocking yellow');
     assert.equal(await reviewCell.locator('.project-field-updated').evaluate(n=>getComputedStyle(n).borderLeftWidth),'2px','Update remains a separate border');
     const readyNote=page.locator('.project-pr-readiness');
-    assert.equal(await readyNote.getAttribute('data-state'),'ELIGIBLE');
-    assert.equal(await readyNote.locator('summary').textContent(),'Merge: eligible | Executor: unsupported','Normal eligibility never implies executor support');
-    assert.equal(await readyNote.evaluate(n=>n.open),false);
-    assert.deepEqual(await readyNote.locator('li').allTextContents(),[...readiness.reasons,...readiness.executor.reasons],'Only supplied reasons, not invented footnotes');
+    assert.equal(await readyNote.count(),0,'No separate merge verdict is rendered');
+    const mergeButton=page.locator('[data-pr-action=merge]');
+    assert(await mergeButton.isDisabled(),'Normal eligibility never implies executor support');
+    assert.match(await mergeButton.getAttribute('aria-description'),/Submission cannot handle this policy/);
     const compactActions=page.locator('.project-pr-actions');
-    assert.equal(await compactActions.locator('p').count(),0,'No status paragraphs or footnotes');
+    assert.equal(await compactActions.locator('p:not(.project-my-review-explanation > p), p:visible').count(),0,'No status paragraphs or footnotes outside closed PR details');
     assert.doesNotMatch(await compactActions.innerText(),/Snapshot only|SHA256|Checked |Expires |separately confirmed/);
-    assert.doesNotMatch(await compactActions.innerText(),/Normal requirements satisfied|Submission cannot handle/,'Reasons stay on tap, not duplicated in the closed strip');
-    const detailReads=requests.length;await readyNote.locator('summary').click();
-    assert.equal(await readyNote.evaluate(n=>n.open),true);assert.equal(requests.length,detailReads);
-    assert.equal(await readyNote.locator('img').count(),0);
-    await readyNote.locator('summary').focus();await page.keyboard.press('Enter');
-    assert.equal(await readyNote.evaluate(n=>n.open),false,'Keyboard can close readiness reasons');
-    if(width<=650)assert((await readyNote.locator('summary').boundingBox()).height>=44);
+    assert.doesNotMatch(await compactActions.innerText(),/Normal requirements satisfied|Submission cannot handle/,'Merge reasons do not appear in the status strip');
     assert.deepEqual(await approvalButtons(),originalGates,'Unsupported executor keeps Merge disabled and all other actions unchanged');
     response.items[0].merge_status={state:'CLEAN',head_sha:head,base_sha:readiness.base_sha,base_ref:'main',can_update:false};
     response.items[0].review_resolution={head_sha:head,review_decision:'APPROVED',complete:true,unresolved:0,outdated:0,can_resolve:false,required:false};
     await refreshSnapshot();
-    assert.deepEqual(await page.locator('.project-pr-statuses').evaluate(node=>[...node.children].map(child=>child.querySelector('summary')?.textContent||child.textContent)),['Merge: eligible | Executor: unsupported','Conflicts: none','0 unresolved | Resolution: optional'],'Distinct statuses share one wrapping strip without paragraphs');
+    assert.deepEqual(await page.locator('.project-pr-statuses').evaluate(node=>[...node.children].map(child=>child.textContent)),['Conflicts: none'],'Conversation resolution and merge verdicts do not render separate status fields');
     assert.equal(await reviewCell.locator('.project-approval-status').count(),0,'Formal approval plus eligibility never manufactures a clean assessment');
     await noOverflow();
     if(process.env.HARKEN_UI_EVIDENCE_DIR)await page.screenshot({path:path.join(process.env.HARKEN_UI_EVIDENCE_DIR,'readiness-'+width+'-'+(native?'native':'browser')+'.png')});
     const overlong={...readiness,expires_at:new Date(Date.parse(checked)+900001).toISOString()};
     response=snapshot({items:[{...approvalItem,merge_readiness:overlong}]});await refreshSnapshot();
-    assert.equal(await readyNote.count(),0,'A report valid for even 1 ms over 15 minutes is refused');
+    assert.equal(await mergeButton.getAttribute('aria-description'),'Current-head merge readiness is unavailable.',
+      'A report valid for even 1 ms over 15 minutes is refused');
     for(const state of ['BLOCKED','UNKNOWN','UNSUPPORTED']){
       response=snapshot({items:[{...approvalItem,merge_readiness:{...readiness,state}}]});await refreshSnapshot();
-      assert.equal(await readyNote.getAttribute('data-state'),state);assert.deepEqual(await approvalButtons(),originalGates);
+      assert.equal(await readyNote.count(),0);
+      assert.match(await mergeButton.getAttribute('aria-description'),new RegExp('Merge is '+state.toLowerCase()));
+      assert.deepEqual(await approvalButtons(),originalGates);
     }
     for(const state of ['clean','followups']){
       response=snapshot({items:[{...approvalItem,approval_classification:{...classification,state,summary:'Original assessment.',evidence_sha256:'e'.repeat(64)},approval_presentation:{head_sha:head,review_decision:'APPROVED',state,summary:'Original assessment.'}}]});await refreshSnapshot();
@@ -445,8 +431,8 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     }
     response=snapshot({items:[{...approvalItem,approval_classification:classification,merge_readiness:readiness}]});await refreshSnapshot();
     await page.evaluate(()=>{for(const node of document.querySelectorAll('[data-pr-report-expires]'))node.dataset.prReportExpires=String(Date.now()-1);expireProjectPrReports();});
-    assert.equal(await readyNote.locator('summary').textContent(),'Merge: expired | Executor: unknown');
-    assert.equal(await readyNote.locator('li').count(),0,'Expiry removes the former eligible reasons');
+    assert.equal(await readyNote.count(),0,'Expiry does not introduce a verdict');
+    assert.equal(await mergeButton.getAttribute('aria-description'),'Current-head merge readiness is unavailable.');
     assert.equal(await reviewCell.locator('summary').textContent(),'Approved | Classification: expired');
     for(const changes of [{head_sha:'f'.repeat(40)},{status:'unavailable'},{stale:true,status:'stale'},{truncated:true}]){
       const item={...approvalItem,merge_readiness:readiness,approval_classification:classification,...(changes.head_sha?changes:{})};
@@ -473,11 +459,11 @@ async function scenario(browser, base, {native = false, width = 1280, timezoneId
     const originalTimes=JSON.stringify(response);await refreshSnapshot();
     assert.equal(JSON.stringify(response),originalTimes,'Source timestamps and semantic evidence are not modified');
     assert.equal(await reviewCell.getAttribute('title'),localizedTooltip,'Review hover uses device-local instants');
-    const localizedHelp=await checkHelp('REQUESTED',/Last reviewed/,/Review the PR/);
+    const localizedHelp=await checkHelp('REQUESTED',localizedTooltip,localReviewStamp);
     assert(localizedHelp.includes('Last reviewed '+localReviewStamp+'.') && localizedHelp.includes('Summer '+localSummer+'.'));
     assert.equal(await myDetails.locator('img').count(),0,'Localized explanations remain literal text');
     const dateCells=page.locator('#project-prs-items tr.project-pr-data-row').first().locator('td');
-    for(const index of [8,9]){assert.equal(await dateCells.nth(index).textContent(),localReviewStamp);assert.equal(await dateCells.nth(index).getAttribute('title'),localReviewStamp);}
+    assert.equal(await dateCells.nth(8).textContent(),localReviewStamp);assert.equal(await dateCells.nth(8).getAttribute('title'),localReviewStamp);
     response=snapshot({items:[{...approvalItem,approval_presentation:{...approval,summary:mixedTooltip}}]});await refreshSnapshot();
     assert((await reviewCell.locator('summary').getAttribute('title')).includes(localizedTooltip),'Approval explanation uses same local display');
     for(const invalid of ['2026-02-30T01:01:00Z','2025-02-29 01:01 UTC','2026-12-24T24:01:00Z','2026-12-24T01:01:00+24:00','2026-12-24T01:01:00','2026-12-24','12-24','2026-12-24 01:01 PST']){

@@ -4,7 +4,7 @@
 
 Date: 2026-12-14. Initial read-only investigation, not a completed feasibility certification.
 
-Current development 0.4.0 supersedes the read-only-only decision below: every
+Harken 0.4.0 superseded the read-only-only decision below: every
 server starts with coordinated sending available and requires an explicit private
 durable `--state-dir` outside HOME. There is no read-only server mode, and this
 is not atomic concurrent control. Ordinary

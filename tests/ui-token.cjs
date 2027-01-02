@@ -19,7 +19,7 @@ async function scenario(browser, base, mobile, missing) {
     if (failure === 'server') return route.fulfill({status:503,json:{error:'Synthetic server unavailable'}});
     if (failure === 'forbidden') return route.fulfill({status:403,json:{error:'Synthetic host forbidden'}});
     if (request.headers().authorization !== 'Bearer ' + current) return route.fulfill({status:401,json:{error:'Authentication required'}});
-    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.4.0',protocol_version:1}
+    const data = endpoint === '/api/health' ? {status:'ok',server_version:'0.5.0',protocol_version:1}
       : endpoint === '/api/threads' ? {threads:[{id:thread,title:'Token fixture',project:'/fixture',cli:'claude',server:'fixture',status:'idle'}]}
       : endpoint === '/api/submission' ? {submission:null}
       : endpoint === '/api/dictation/providers' ? {providers:[]}

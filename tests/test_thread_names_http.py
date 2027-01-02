@@ -54,6 +54,89 @@ class NamesHTTPTests(unittest.TestCase):
                 self.assertEqual(request()[1]['threads'][0]['title'], 'Native topic three')
                 self.assertEqual(request()[1]['order_revision'], order)
 
+    def test_auto_tracks_observed_title_changes_not_status(self):
+        rows = [fixture.agent(title='Native', _native_title='Native', _herdr_title='Initial')]
+        with tempfile.TemporaryDirectory() as directory, patch.object(server.ResponseIndex, 'scan', return_value=({}, {})), \
+             fixture.running_server(directory, rows, discover_all=True) as request:
+            def poll(expected, **changes):
+                rows[0].update(changes)
+                if '_native_title' in changes:
+                    rows[0]['title'] = changes['_native_title'] or 'Saved fallback'
+                code, data = request()
+                self.assertEqual(code, 200)
+                thread = data['threads'][0]
+                self.assertEqual(thread['title'], expected)
+                self.assertFalse({'_native_title','_herdr_title'} & thread.keys())
+                exported = json.loads((Path(directory)/'thread-map.json').read_text())
+                self.assertEqual(exported['threads'][0]['title'], expected)
+                return thread
+            def save(thread, title):
+                payload = dict(thread=thread['id'], mode='pinned' if title else 'auto', title=title,
+                               revision=thread['title_revision'])
+                code, data = request('/api/thread-name', method='POST', payload=payload)
+                self.assertEqual(code, 200)
+                return data['threads'][0]
+            original = poll('Initial')  # An existing label is used on first sight.
+            poll('Initial', status='working')
+            poll('Renamed', _native_title='Renamed')
+            poll('Native', _native_title='Native', _herdr_title=None)
+            poll('Temporary', _herdr_title='Temporary')
+            poll('Temporary', status='working')
+            poll('Temporary', _native_title=None)
+            poll('Temporary', _native_title='Native')
+            poll('New topic', _native_title='New topic')
+            poll('New topic', status='idle')
+            poll('Second', _herdr_title='Second')
+            poll('New topic', _herdr_title=None)
+            poll('Second', _herdr_title='Second')
+            current = poll('Both', _native_title='Both', _herdr_title='Changed together')
+            self.assertEqual(original['title_revision'], current['title_revision'])
+            pinned = save(current, 'Pinned')
+            poll('Pinned', _herdr_title='While pinned')
+            self.assertEqual(save(pinned, None)['title'], 'While pinned')
+            poll('Both', session='00000000-0000-4000-8000-999999999999')
+            poll('New display', _herdr_title='New display')
+            poll('Both', terminal='replacement')
+
+    def test_restart_keeps_existing_label_until_a_native_change(self):
+        rows = [fixture.agent(title='Native', _native_title='Native', _herdr_title='Label')]
+        with tempfile.TemporaryDirectory() as directory, patch.object(server.ResponseIndex, 'scan', return_value=({}, {})):
+            for changes, expected in (({}, 'Label'), ({}, 'Label'), ({'_native_title':'Later', 'title':'Later'}, 'Later')):
+                with fixture.running_server(directory, rows, discover_all=True) as request:
+                    self.assertEqual(request()[1]['threads'][0]['title'], 'Label')
+                    rows[0].update(changes)
+                    self.assertEqual(request()[1]['threads'][0]['title'], expected)
+                    rows[0]['_herdr_title'] = None
+                    self.assertEqual(request()[1]['threads'][0]['title'], rows[0]['_native_title'])
+                    rows[0]['_herdr_title'] = 'Label'
+            with fixture.running_server(directory, rows, discover_all=True) as request:
+                thread = request()[1]['threads'][0]
+                payload = dict(thread=thread['id'], mode='pinned', title='Pinned', revision=thread['title_revision'])
+                self.assertEqual(request('/api/thread-name', method='POST', payload=payload)[0], 200)
+            with fixture.running_server(directory, rows, discover_all=True) as request:
+                self.assertEqual(request()[1]['threads'][0]['title'], 'Pinned')
+
+    def test_replacement_session_does_not_inherit_the_pane_label(self):
+        titles = server.thread_names.AutoTitles()
+        def observe(*agents, complete=True):
+            rows = [dict(a, title=a['_native_title']) for a in agents]
+            titles.observe(rows, complete)
+            return [row['title'] for row in rows]
+        old = fixture.agent(_native_title='Old', _herdr_title='Label')
+        new = dict(old, id='e'*64, session='00000000-0000-4000-8000-999999999999', _native_title='New')
+        self.assertEqual(observe(old), ['Label'])
+        self.assertEqual(observe(new), ['New'])  # Discovery gives a new session a new thread ID.
+        self.assertEqual(observe(dict(new, _herdr_title='New label')), ['New label'])
+        for complete in (True, False):
+            titles = server.thread_names.AutoTitles()
+            self.assertEqual(observe(old), ['Label'])
+            self.assertEqual(observe(complete=complete), [])
+            self.assertEqual(observe(new), ['New'])  # Even after the pane was briefly empty.
+        titles = server.thread_names.AutoTitles()
+        observe(old); observe()
+        self.assertEqual(observe(old), ['Label'])  # The same session returned.
+        self.assertEqual(observe(old, dict(new, pane='other')), ['Label', 'Label'])
+
     def test_auth_origin_schema_unknown_and_changed_binding(self):
         rows = [fixture.agent()]
         with tempfile.TemporaryDirectory() as directory, patch.object(server.ResponseIndex, 'scan', return_value=({}, {})), \

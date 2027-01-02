@@ -4,7 +4,7 @@ Start with the [shared rules](AGENTS.md). They apply to human contributors,
 coding agents and reviewers. [Design examples](docs/design-principles.md)
 show how to apply them when two goals compete.
 
-**0.4.0 Beta feature freeze:** focus on confirmed defects, tests, documentation
+**0.5.0 Beta feature freeze:** focus on confirmed defects, tests, documentation
 and release preparation. Propose new capabilities for later rather than adding
 them to a fix. A user-facing change needs an explicit request or maintainer
 approval, including changes to wording, default behavior and removed controls.

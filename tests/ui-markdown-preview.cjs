@@ -10,13 +10,13 @@ async function scenario(browser,base,width,native=false){
  page.on('pageerror',e=>errors.push(e.message));
  const file=()=>({kind:'file',path:currentPath,language:'markdown',sha256:'c'.repeat(64),text,start_line:1,total_lines:text?text.split('\n').length-(text.endsWith('\n')?1:0):0,complete:true});
  async function read(endpoint){const u=new URL(endpoint,base),p=u.pathname;requests.push(p);
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,title:'Preview fixture',project:'/workspace/demo',server:'fixture',cli:'claude',status:'idle'},{id:other,title:'Other fixture',project:'/workspace/other',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission:null};if(p==='/api/dictation/providers')return{providers:[]};if(p==='/api/messages')return{messages:[]};
   if(p==='/api/project-files'){assert.equal(u.searchParams.get('thread'),id);const p=u.searchParams.get('path');if(!p)return{kind:'directory',path:'',entries:[{name:currentPath,path:currentPath,kind:'file'}],truncated:false};assert.equal(p,currentPath);if(slow){slow=false;await new Promise(resolve=>release=resolve);}if(denied)throw Error('Denied fixture');return file();}
   if(p==='/api/models')return{options:[]};throw Error('Unexpected fixture route');
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};assert.equal(command,'get_json');return read(args.path);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.addInitScript(()=>{window.previewExecuted=false;window.copiedSource=null;Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedSource=value;}}});});
  const assets=new Set(['/','/app.js','/code-viewer.js','/style.css','/vendor/marked.js','/vendor/purify.js','/vendor/highlight.min.js','/favicon.svg','/favicon.png']);
  await page.route('**/*',async route=>{const r=route.request(),u=new URL(r.url());if(u.origin!==base||r.method()!=='GET'){unexpected.push({method:r.method(),origin:u.origin,path:u.pathname});return route.abort();}if(u.pathname.startsWith('/api/')){try{return await route.fulfill({json:await read(r.url())});}catch{return route.fulfill({status:403,json:{error:'Blocked fixture'}});}}if(!assets.has(u.pathname)){unexpected.push({path:u.pathname});return route.abort();}return route.continue();});
@@ -35,7 +35,9 @@ async function scenario(browser,base,width,native=false){
   text='# New content\n';await page.locator('#code-viewer-refresh').click();await page.waitForFunction(()=>document.querySelector('#code-viewer-source').getAttribute('aria-pressed')==='true'&&!document.querySelector('#code-viewer-copy').disabled);assert.equal(await page.locator('#code-viewer-preview').textContent(),'');await page.locator('#code-viewer-preview-toggle').click();assert.equal(await page.locator('#code-viewer-preview h1').textContent(),'New content');
   if(process.env.CODE_VIEWER_SCREENSHOTS){fs.mkdirSync(process.env.CODE_VIEWER_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.CODE_VIEWER_SCREENSHOTS,'markdown-'+(native?'native':width)+'.png')});}
   // Toggle preserves each mode's independent scroll position without rereading.
-  text=Array.from({length:180},(_,i)=>'Paragraph '+i+' with **emphasis**.\n\n').join('');await page.locator('#code-viewer-refresh').click();await page.waitForFunction(()=>!document.querySelector('#code-viewer-copy').disabled);
+  text=Array.from({length:180},(_,i)=>'Paragraph '+i+' with **emphasis**.\n\n').join('');await page.locator('#code-viewer-refresh').click();
+  // Copy is enabled one frame before the viewer moves to its first line. Wait for that move.
+  await page.waitForFunction(()=>!document.querySelector('#code-viewer-copy').disabled&&document.querySelector('#code-viewer-line').value==='1');
   await page.locator('#code-viewer-scroll').evaluate(n=>{n.scrollTop=400;});const sourceTop=await page.locator('#code-viewer-scroll').evaluate(n=>n.scrollTop);
   await page.locator('#code-viewer-preview-toggle').click();await page.locator('#code-viewer-preview').evaluate(n=>{n.scrollTop=250;});const previewTop=await page.locator('#code-viewer-preview').evaluate(n=>n.scrollTop);
   await page.locator('#code-viewer-source').click();assert.equal(await page.locator('#code-viewer-scroll').evaluate(n=>n.scrollTop),sourceTop);

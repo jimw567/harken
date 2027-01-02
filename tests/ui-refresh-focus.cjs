@@ -11,7 +11,7 @@ async function scenario(browser,base,{width=1280,mobile=false,interaction=false,
  await page.route('**/api/**',async route=>{
   if(route.request().method()!=='GET'){writes.push(route.request().url());return route.abort();}
   const p=new URL(route.request().url()).pathname;
-  if(p==='/api/health')return route.fulfill({json:{server_version:'0.4.0',protocol_version:1}});
+  if(p==='/api/health')return route.fulfill({json:{server_version:'0.5.0',protocol_version:1}});
   if(p==='/api/threads'){
    if(first){first=false;await new Promise(resolve=>held=resolve);}
    if(fail)return route.fulfill({status:503,json:{error:'Synthetic unavailable'}});

@@ -3,8 +3,7 @@
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
 Harken uses the same browser UI and bearer-token authentication on desktop and
-mobile. Current development 0.4.0 requires matching 0.4.x components; published
-0.2.3 packages remain unchanged. See [compatibility](version-compatibility.md).
+mobile. Harken 0.5.0 requires matching 0.5.x components. See [compatibility](version-compatibility.md).
 Choose either path below; HTTPS is optional, not a replacement for SSH.
 Both routes end at the Linux user's private Unix socket. See [migration](../SECURITY.md#transport-migration).
 Use the exact socket path printed at startup, replacing example UID 1000 below.
@@ -255,7 +254,7 @@ the candidate against `/api/health` on the existing origin only, without URL
 tokens or redirects. A rejected token leaves the saved token untouched. A valid
 token replaces this tab's saved token and reloads the same tab, rechecking
 version compatibility. Saved drafts, selection, and pending request IDs remain;
-no prompt is retried. Development 0.4.0 has no Harken scheduler or queue UI;
+no prompt is retried. There is no Harken scheduler or queue UI;
 legacy queue/attachment items remain intact, paused and inert. Local screenshot previews and page-only
 conversation history are lost on reload. The native desktop client continues
 to use its existing SSH connection form.

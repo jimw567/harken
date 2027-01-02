@@ -21,7 +21,7 @@ async function scenario(browser,base,width){
    else if(url.pathname==='/api/attachments')data={attachment_id:payload.upload_id};
    else return route.abort();
   }
-  else if(url.pathname==='/api/health')data={server_version:'0.4.0',protocol_version:1};
+  else if(url.pathname==='/api/health')data={server_version:'0.5.0',protocol_version:1};
   else if(url.pathname==='/api/threads')data={attachments_enabled:true,project_prs_enabled:true,threads:[{id:claude,number:1,title:'Claude fixture',project:'/fixture',cli:'claude',status:'idle'},...(present?[{id:codex,number:2,title:'Codex fixture',project:'/fixture',cli:'codex',status,read_only:!enabled,codex_send:enabled,capabilities:enabled?capabilities:{}}]:[])]};
   else if(url.pathname==='/api/submission')data={submission:url.searchParams.get('thread')===codex?submission:null};
   else if(url.pathname==='/api/models')data={options:[],notice:'Model changes are unavailable'};

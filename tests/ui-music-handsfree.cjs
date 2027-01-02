@@ -34,7 +34,7 @@ async function scenario(browser,base,mobile){
  await page.route('**/api/**',route=>{
   if(route.request().method()!=='GET'){posts.push(route.request().url());return route.fulfill({json:{}});}
   const p=new URL(route.request().url()).pathname;
-  const data=p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:[{id,title:'Music gesture fixture',project:'/fixture',cli:'claude',status}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[{id:'local',configured:true,local:true,has_cost:false}]}:{messages:[]};
+  const data=p==='/api/health'?{server_version:'0.5.0',protocol_version:1}:p==='/api/threads'?{threads:[{id,title:'Music gesture fixture',project:'/fixture',cli:'claude',status}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[{id:'local',configured:true,local:true,has_cost:false}]}:{messages:[]};
   return route.fulfill({json:data});
  });
  await page.goto(base+'/#token=fixture');await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected)&&dictProviders.length);

@@ -30,7 +30,7 @@ async function scenario(browser,base,mobile){
  await context.route('**/api/**',route=>{
   const req=route.request(),p=new URL(req.url()).pathname;
   if(req.method()!=='GET'){writes.push(req.url());return route.abort();}
-  const data=p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:[{id,number:1,title:'Wake lock fixture',project:'/fixture',cli:'claude',status:'idle'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[{id:'local',local:true,configured:true,has_cost:false,model:'fixture'}]}:{messages:[]};
+  const data=p==='/api/health'?{server_version:'0.5.0',protocol_version:1}:p==='/api/threads'?{threads:[{id,number:1,title:'Wake lock fixture',project:'/fixture',cli:'claude',status:'idle'}]}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[{id:'local',local:true,configured:true,has_cost:false,model:'fixture'}]}:{messages:[]};
   return route.fulfill({json:data});
  });
  await page.goto(base+'/#token=fixture');await page.waitForFunction(()=>threads.length&&!busy);

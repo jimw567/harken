@@ -11,7 +11,7 @@ async function scenario(browser, base, native) {
   let messages = [{id:'old',role:'assistant',text:'Historical response'}];
   const fixture = url => {
     const endpoint = new URL(url, base).pathname;
-    if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (endpoint === '/api/health') return {status:'ok',server_version:'0.5.0',protocol_version:1};
     if (endpoint === '/api/threads') return {threads:[{id:thread,title:'Readback fixture',project:'/fixture',server:'fixture',cli:'claude',status}]};
     if (endpoint === '/api/submission') return {submission:null};
     if (endpoint === '/api/models') return {options:[]};
@@ -31,7 +31,7 @@ async function scenario(browser, base, native) {
   });
   if (native) {
     await context.exposeFunction('fixtureInvoke', async (command,args) => {if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
-      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect') return {};
       if (command === 'get_json') return fixture(args.path);
       mutations.push(command); throw Error('Unexpected native mutation');
@@ -105,6 +105,18 @@ async function scenario(browser, base, native) {
   await page.locator('#handsfree').click();
   await page.waitForFunction(() => handsfree && dictRecorder?.state === 'recording');
   assert.equal(await page.locator('#auto-read').isChecked(), true);
+  for (const [id, text] of [['device','Your turn: Reload the page.'],
+      ['consent','Authorization required: Reply restart to restart the service.']]) {
+    messages.push({id,role:'assistant',text}); await refresh(page);
+    assert.equal(await page.evaluate(() => window.spoken.at(-1)), text);
+    assert.equal(await page.locator('.proceed-action').count(), 0);
+    // These are incoming responses, not replies to a voice send. Playback
+    // must finish and listening must resume without requiring a send cue.
+    assert(await page.locator('#speech-stop').isVisible());
+    await page.evaluate(() => window.utterance.onend());
+    await page.waitForFunction(() => handsfree && !speaking && dictRecorder?.state === 'recording');
+    assert(await page.locator('#dict-record.recording').isVisible());
+  }
   messages.push({id:'handsfree',role:'assistant',text:'Hands-free response'}); await refresh(page);
   assert.equal(await page.evaluate(() => window.spoken.at(-1)), 'Hands-free response');
   await page.evaluate(() => {window.lateHandsfreeEnd=window.utterance.onend;});

@@ -10,31 +10,31 @@ on PATH. Installing the wheel does not install/start Herdr or launch an agent.
 The wheel includes the browser UI and third-party notices. No speech models,
 audio, credentials or journals are bundled.
 
-## Development 0.4.0 Versus Published 0.2.3
+## 0.5.0 and Published Releases
 
 If upgrading from TCP, follow [transport migration](../SECURITY.md#transport-migration)
 before stopping the old server.
 
-The URLs below still install the old, unmodified public 0.2.3 packages. They do
-not provide development 0.4.0, and no 0.4.0 release asset is implied. For current
-development use `python3 -m pip install .` from this checkout, restart the server,
-refresh its UI, and rebuild a matching 0.4.x desktop client if used. The 0.4.x API
-is incompatible with 0.2.x UI/server/native components. Use Herdr 0.9.5 or a
+The URLs below install the published 0.4.0 server. For 0.5.0, use
+`python3 -m pip install .` from this checkout, or its wheel once it is listed on
+the [releases page](https://github.com/jimw567/harken/releases). Then restart
+the server, reload the browser and use a matching 0.5.x desktop client. 0.5.x is
+incompatible with 0.4.x and older components. Use Herdr 0.9.5 or a
 compatible private prompt socket. See [compatibility](version-compatibility.md).
 
-## Full URL installation (Published 0.2.3)
+## Full URL installation (Published 0.4.0)
 
 pip can install a wheel directly from a publicly downloadable HTTPS URL:
 
 ```sh
-python3 -m pip install 'https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl'
+python3 -m pip install 'https://github.com/jimw567/harken/releases/download/v0.4.0/harken_server-0.4.0-py3-none-any.whl'
 ```
 
-The URL targets the 0.2.3 beta wheel. For GitHub Releases, use the wheel asset's
+The URL targets the 0.4.0 beta wheel. For GitHub Releases, use the wheel asset's
 browser download URL, not a release HTML page or an Actions artifact ZIP. Optional speech dependencies can use a direct reference:
 
 ```sh
-python3 -m pip install 'harken-server[local-stt] @ https://github.com/jimw567/harken/releases/download/v0.2.3/harken_server-0.2.3-py3-none-any.whl'
+python3 -m pip install 'harken-server[local-stt] @ https://github.com/jimw567/harken/releases/download/v0.4.0/harken_server-0.4.0-py3-none-any.whl'
 ```
 
 Use a virtual environment appropriate to your host. A separate model download
@@ -47,7 +47,7 @@ harken-server --version
 harken-server --discover --state-dir /ABSOLUTE/PRIVATE/STATE_DIR
 ```
 
-These startup instructions apply to development 0.4.0 installed from this
+These startup instructions apply to 0.5.0 installed from this
 checkout. Replace the placeholder with a durable, private host-local directory
 outside HOME and temporary cleanup, owned by your account with mode `0700`.
 Every startup requires explicit `--state-dir`, including browsing/search-only
@@ -93,7 +93,7 @@ python3 -m build --wheel
 
 Builds should run in a scratch staging directory if the checkout must stay free
 of generated output. Current development output:
-`dist/harken_server-0.4.0-py3-none-any.whl` (use the actual checkout version).
+`dist/harken_server-0.5.0-py3-none-any.whl` (use the actual checkout version).
 Publishing a release asset is a separate explicit action; no PyPI upload occurs.
 
 Validation includes an isolated wheel installation with bundled UI/license

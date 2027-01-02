@@ -12,7 +12,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  page.on('pageerror',e=>errors.push(e.message));
  async function read(endpoint){
   const url=new URL(endpoint,base),p=url.pathname,id=url.searchParams.get('thread');reads.push({p,id});
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads'){if(heldListing){heldListing=false;await new Promise(resolve=>releaseListing=resolve);}return{threads:rows};}
   if(p==='/api/submission'){
    if(id===holdStatus){holdStatus=null;await new Promise(resolve=>releaseStatus=resolve);if(failOld)throw Error('Old thread failed');}
@@ -26,7 +26,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   if(p==='/api/dictation/providers')return{providers:[]};
   return{options:[]};
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Not configured');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);writes.push(command);throw Error('No mutations');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Not configured');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);writes.push(command);throw Error('No mutations');});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.route('**/api/**',async route=>{const req=route.request();if(req.method()!=='GET'){writes.push(req.method());return route.abort();}try{return await route.fulfill({json:await read(req.url())});}catch{return route.fulfill({status:503,json:{error:'Old thread failed'}});}});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length&&!busy);
@@ -57,13 +57,12 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  await page.waitForTimeout(100);
  assert(reads.slice(beforeReads).some(r=>r.p==='/api/messages'&&r.id===second),'Message GET overlaps pending status GET');
  releaseStatus();await page.waitForFunction(()=>!busy&&statusReady.has(selected));
- // A switch while an older poll waits starts its own refresh immediately when
- // that poll retires, without needing a three-second interval/focus event.
+ // Navigation must finish even if the old message GET never resolves.
  holdMessages=second;releaseMessages=null;await page.evaluate(()=>{void refresh();});await waitRelease(()=>releaseMessages);
  const turnReads=reads.length;
  await page.evaluate(id=>selectThread(id),first);assert.match(await page.locator('#messages').textContent(),/Saved answer one/);
- releaseMessages();
  await page.waitForFunction(()=>!busy&&statusReady.has(selected),null,{timeout:2000});
+ releaseMessages();
  assert(reads.slice(turnReads).some(r=>r.p==='/api/messages'&&r.id===first),'Switch is not lost behind in-flight poll');
  assert.doesNotMatch(await page.locator('#messages').textContent(),/Saved answer two/,'Old-thread output cannot replace selected history');
  // Stale status failures must not disconnect the destination or clear its draft.

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +64,69 @@ class ConnectorTests(unittest.TestCase):
 
     def read(self):
         return self.reader.read('/work/example/src')
+
+    def test_overlapping_reads_are_not_reported_as_an_outage(self):
+        # Two clients can poll together. The second waits for the short read.
+        entered, waiting = threading.Event(), threading.Event()
+        original = connector.read_fd
+
+        def slow(*args):
+            entered.set()
+            waiting.wait(5)
+            return original(*args)
+
+        results = []
+
+        def listing():
+            revisions = {}
+            self.reader.summaries(['/work/example/src'], revisions=revisions)
+            results.append(revisions['/work/example/src'][0][1])
+
+        with patch.object(connector, 'read_fd', side_effect=slow):
+            first = threading.Thread(target=listing)
+            second = threading.Thread(target=listing)
+            first.start()
+            self.assertTrue(entered.wait(5))
+            second.start()
+            second.join(0.05)  # Let the second reader meet the held lock.
+            waiting.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual(results, ['ok', 'ok'])
+
+    def test_bound_next_step_is_optional_fresh_and_literal(self):
+        row = self.blob['items'][0]
+        now = datetime.fromisoformat(self.blob['updated_at'])
+        step = dict(label='Check replies', role='reviewing', needs_me=True,
+                    detail='Literal <b>fact</b>', secondary=['Check CI'], head_sha='a'*40)
+        row.update(viewer_is_author=False, viewer_is_reviewer=True, head_sha='a'*40,
+                   author='contributor', base='main', next_step=step, attention_fields=['my_review', 'ci'],
+                   next_step_expires_at=int(now.timestamp()) + 300)
+        self.publish()
+        result = self.read()['items'][0]
+        self.assertEqual(result['next_step'], step)
+        self.assertIs(result['viewer_is_reviewer'], True)
+        for changes in [dict(stale=True), dict(truncated=True), {}]:
+            at = now if changes else now + timedelta(seconds=300)
+            result = connector.validate_snapshot(self.blob | changes, self.blob['repository'], now=at)
+            self.assertNotIn('next_step', result['items'][0])
+            self.assertNotIn('next_step_expires_at', result['items'][0])
+            self.assertEqual(result['items'][0]['attention_fields'], ['ci'])
+        self.path.unlink()
+        self.assertNotIn('next_step', self.read()['items'][0])
+        for changes in [dict(state='DRAFT'), dict(viewer_is_author=True), dict(viewer_is_reviewer=1),
+                        dict(viewer_is_reviewer=False), dict(next_step_expires_at=True),
+                        dict(next_step_expires_at=int(now.timestamp())+7201), dict(base=''),
+                        *(dict(next_step=step | bad) for bad in [dict(head_sha='b'*40), dict(role='mine'),
+                          dict(needs_me=1), dict(label=' '), dict(detail='a'*2001), dict(secondary=[''] ),
+                          dict(secondary=['a']*17), dict(command='ignored')])]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                connector.validate_snapshot(self.blob | {'items':[row | changes]}, self.blob['repository'], now=now)
+        del row['next_step']
+        with self.assertRaises(ValueError):
+            connector.validate_snapshot(self.blob, self.blob['repository'], now=now)
+        del row['next_step_expires_at']
+        self.assertTrue(connector.validate_snapshot(self.blob, self.blob['repository'])['items'][0]['viewer_is_reviewer'])
 
     def test_disabled_and_unmapped_have_no_source_reads(self):
         with patch.object(connector.os, 'open', side_effect=AssertionError('No inbox read')):
@@ -946,6 +1010,17 @@ class ConnectorTests(unittest.TestCase):
             self.assertEqual(listing['project_pr_counts'], {'/work/example': 1})
             status_code, data = self.request(handler, endpoint)
             self.assertEqual(status_code, 200); self.assertEqual(data['items'][0]['number'], 42)
+            project = agent['project']
+            revisions = listing['project_pr_revisions']
+            self.assertEqual(revisions, {project: [[data['snapshot_id'], 'ok']]})
+            self.assertEqual(self.request(handler, '/api/threads')[1]['project_pr_revisions'], revisions)
+            self.publish()  # Replacement invalidates action pins even without semantic changes.
+            replacement = self.request(handler, '/api/threads')[1]['project_pr_revisions']
+            self.assertNotEqual(replacement, revisions)
+            with patch.object(connector, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = datetime.now(timezone.utc) + timedelta(hours=3)
+                expired = self.request(handler, '/api/threads')[1]['project_pr_revisions']
+            self.assertEqual(expired, {project: [[replacement[project][0][0], 'stale']]})
             for query in ('', '?thread=../secret', '?thread=' + agent['id'] + '&path=secret', '?thread=' + agent['id'] + '&thread=' + agent['id']):
                 self.assertEqual(self.request(handler, '/api/project-prs' + query)[0], 400)
             self.assertEqual(self.request(handler, '/api/project-prs?thread=' + 'b' * 64)[0], 404)
@@ -1738,6 +1813,8 @@ class MultiRepositoryConnectorTests(unittest.TestCase):
             expected = {'repositories':[{'repository':section['repository'], **section['change_tracking'], 'unseen':True}
                                         for section in result['repositories']]}
             self.assertEqual(listing['project_pr_updates']['/work/example'], expected)
+            self.assertEqual(listing['project_pr_revisions']['/work/example'],
+                             [[section['snapshot_id'], section['status']] for section in (first, second)])
             marker = self.marker(first)
             payload = self.receipt(marker)
             code, reply = self.post(handler, '/api/project-prs/action', payload)

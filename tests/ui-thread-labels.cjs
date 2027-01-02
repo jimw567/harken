@@ -15,7 +15,7 @@ async function scenario(browser,base,width){
   const req=route.request(),p=new URL(req.url()).pathname;
   if(req.method()!=='GET'){writes.push(p);return route.abort();}
   if(p==='/api/project-prs')projectReads.push(p);
-  return route.fulfill({json:p==='/api/health'?{server_version:'0.4.0',protocol_version:1}:p==='/api/threads'?{threads:threadRows.map((row,index)=>shells?{...row,...shells[index]}:row),project_prs_enabled:true,project_pr_counts:counts,project_pr_updates:updates}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});
+  return route.fulfill({json:p==='/api/health'?{server_version:'0.5.0',protocol_version:1}:p==='/api/threads'?{threads:threadRows.map((row,index)=>shells?{...row,...shells[index]}:row),project_prs_enabled:true,project_pr_counts:counts,project_pr_updates:updates}:p==='/api/submission'?{submission:null}:p==='/api/dictation/providers'?{providers:[]}:{messages:[]}});
  });
  await page.goto(base+'/#token=fixture');await page.waitForFunction(()=>threads.length===4&&!busy);
  if(width<=650)await page.locator('#sidebar-toggle').click();

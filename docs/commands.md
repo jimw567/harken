@@ -2,13 +2,13 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-Development 0.4.0 forwards ordinary text directly even while working/running,
+Harken forwards ordinary text directly even while working/running,
 but every command, whitelisted skill, and model-selection action requires
 idle/done and no earlier unconfirmed accepted input. Harken does not schedule
 commands for later; approval/blocked/unknown or unverified identities fail closed.
 `accepted` / **Sent to CLI** is a transport acknowledgment, not native queue
 confirmation, transcript observation, or execution. These rules require matching
-0.4.x UI/server/native components, not the unchanged published 0.2.3 packages.
+0.5.x UI/server/native components.
 
 Initial allowlist: exactly `/cost` and `/context`, with no arguments, leading/trailing whitespace, or additional lines. These information commands use the existing coordinated submission path, consent, idle/identity rechecks, durable deduplication, and no automatic replay. They do not enable general slash-command forwarding.
 
@@ -65,7 +65,7 @@ hands-free capture/readback stops too, preventing a late voice command from
 submitting work. Herdr still lacks an atomic expected-identity/turn interrupt,
 so a small preflight-to-key race remains; avoid other controllers.
 
-Stop requires the server interrupt capability and a matching 0.4.x desktop client
+Stop requires the server interrupt capability and a matching 0.5.x desktop client
 with the `interrupt_agent` bridge. It does not restore retired queue controls.
 Tests use synthetic sessions; no live Escape was sent for this documentation update.
 

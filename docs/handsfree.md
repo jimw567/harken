@@ -12,7 +12,8 @@ requesting access again each time. While transcription, CLI work, readback, or
 a spoken status announcement is in progress, its audio tracks are disabled (muted) and no
 MediaRecorder runs. The browser/OS may still show a microphone-use indicator
 because the stream remains granted. Stop hands-free, thread selection changes,
-disconnect, page closure, and capture errors release the stream. A disconnected
+page closure, and capture errors release the stream. A
+[lost connection](#lost-connection) only pauses it. A disconnected
 or revoked device stops the mode; restarting requires an explicit click.
 Ordinary one-shot dictation still releases its stream after each clip. Permission
 persistence remains browser-controlled; this does not bypass permission prompts.
@@ -23,8 +24,9 @@ vocabulary hints, goes to that provider and incurs a charge until you stop.
 Settings > Voice shows the active providers and charges for dictation and
 readback. The composer keeps the listening indicator and Stop controls.
 No cloud provider is selected automatically, even if local transcription is
-unavailable. Changing providers, revoking consent or disconnecting stops
-capture and clears audio, results and hints. Server restarts, reconnects and provider changes require a fresh opt-in. On-device Mac
+unavailable. Changing providers or revoking consent stops
+capture and clears audio, results and hints. Paid services and provider changes
+always require a fresh opt-in, including after a server restart or reconnect. On-device Mac
 transcription stays on the Mac; the local server provider sends audio only to
 the Harken server host.
 No transcript rewriting or additional model service is used.
@@ -34,7 +36,7 @@ No transcript rewriting or additional model service is used.
 Enabling hands-free also requests a local browser Screen Wake Lock while Harken
 is visible, including pauses for transcription, CLI work, and response readback.
 The composer shows whether the screen is kept awake or may lock. Stop, a thread
-change, disconnect, page exit, and capture failure release the lock. Backgrounding
+change, page exit, and capture failure release the lock. Backgrounding
 Harken releases it; returning requests it again only if the same hands-free
 session is still on. An OS revocation is not retried on a timer or every poll.
 
@@ -55,10 +57,44 @@ blocked, unverified, or an earlier voice turn is still waiting. Typed/manual
 Send retains its existing busy-send behavior; no Harken scheduler or voice queue
 is added. Slash commands,
 whitelisted skills, screenshots, and markup-leading drafts cannot be voice-sent.
+
+See [Enable Follow-up Actions](follow-up-actions.md) for a test prompt and
+copyable Claude Code and Codex instructions. Harken bolds the final label.
+Readback includes the label and plain-text instruction, not the button.
+**Your turn:** means you need to act on your device. **Authorization required:**
+means the agent needs explicit permission. Saying `Proceed` for either sends
+nothing. [Restart Harken Server](follow-up-actions.md#restart-harken-server)
+and [Raise PR](follow-up-actions.md#raise-pr) require separate confirmation.
+Neither has a spoken shortcut.
+
+Only **Next:** can offer **Proceed**, for example `Next: Run the local tests.`
+On iPhone, the button sits directly below the suggestion. On desktop, you can
+also hover over **Proceed** to read it.
+
+Tap **Proceed** or say `Proceed` or `Proceed.` alone in hands-free mode. This
+sends only `Proceed with the suggested next step in your preceding response.`
+It leaves the draft and screenshots untouched. `Next`, `Please proceed` and
+`How should we proceed?` remain dictation. Ordinary dictation never submits.
+The action requires a verified current final answer, an idle or done session
+and no outstanding submission. It does not replace dedicated PR controls or
+any required authorization. No prompt is sent merely because a suggestion appears.
+
 Exactly `discard` clears the draft and says **"Discarded"** before listening
 resumes. Exactly `stop listening` turns hands-free off, releases the microphone
 and screen wake lock, and says **"Stopped listening"** without restarting capture.
-The draft is preserved when stopping. Confirmations use local speech only, with
+The draft is preserved when stopping. Exactly `pause listening` or
+`pause the listening` keeps hands-free
+on, mutes the microphone and says **"Paused until the next reply"**. Use it when
+there is nothing to do but wait. When a new reply arrives and the CLI is idle,
+Harken reads it, announces readiness and listens again. Tap the hands-free button
+to resume sooner. If Harken sees no running work, it says **"Paused. A reply may
+not come. Listening resumes in 10 minutes."** This does not mean that nothing is
+running: it only sees the current turn, background shells and loops of Claude
+sessions. If no reply comes within 10 minutes, or within a minute after the work
+it saw has ended, Harken says **"No reply yet"** and listens again.
+The fixed mishearings `ask listening`, `paws listening` and `pose listening`,
+with or without `the`, also pause when spoken on their own.
+The screen stays awake during the pause. Confirmations use local speech only, with
 visible fallback when speech is unavailable. These acknowledgments apply only
 to exact standalone commands, never words mentioned inside a longer prompt.
 No wake phrase is required. Case, horizontal spacing, and trailing sentence
@@ -68,7 +104,10 @@ phrases: `send it`, `submit`, `Hey Harken, over and out`, and
 The retired `submit message`, its known misrecognition `summit message`, and
 explicit near-misses `over n out`, `over & out`, and `over and doubt` are ignored
 as standalone utterances with a visible NOT SENT notice. They neither send nor
-enter the draft. There are no fuzzy send aliases; other ordinary speech still
+enter the draft. With a draft waiting, Harken also says **"Not sent. Say over and
+out again."** Four fixed mishearings of the send command that nobody
+would dictate alone, `oberand out`, `o-brand out`, `o brand out` and
+`over and now`, do send when spoken on their own. There are no other send aliases; other ordinary speech still
 appends verbatim. A longer prompt mentioning both `discard` and `stop listening`
 stays ordinary draft text and does not open Voice settings. Control-only sequences
 such as `over and out. over and out.` still pause hands-free with the draft
@@ -105,6 +144,10 @@ an unchanged persistent composer status line:
   `over and out` as a separate utterance to send it.
 - **"Ready for prompt"** after CLI work and readback finish, when there is no
   unsent draft. Speak the next prompt.
+- **"You can say proceed."** right after either phrase, when the latest answer
+  offers **Proceed**. It is spoken once per suggestion, or again after you
+  restart hands-free. If the button appears later, Harken adds the hint after a
+  short silence.
 - **"Over and out"** after the send command receives a matching
   `accepted`/`observed` transport acknowledgment. It means the draft was forwarded,
   not that the CLI started or finished processing it. Rejected, uncertain, or
@@ -166,7 +209,8 @@ notices also remain until a later action or successful playback updates them.
 Speech pauses/discards active capture, then unmutes the retained stream only
 for the same active listening epoch and thread.
 
-Auto-read starts off on every page load, including token reconnects. It requires
+Auto-read starts off on every page load and after a token change. With a local
+voice, it stays on through a brief [lost connection](#lost-connection). It requires
 an explicit choice in the current page; older browser-wide saved settings,
 other tabs, restored checkbox values, and one-off Read aloud actions do not
 enable automatic playback. It is not persisted to localStorage or sessionStorage.
@@ -207,9 +251,37 @@ for up to that window. Duplicate UUIDs never replay, even after restart. Harken
 cannot inspect, cancel, reorder, or confirm the native CLI queue. Already forwarded
 prompts cannot be recalled; the separate Stop agent action requests one Escape
 with identity checks/cooldown and no native queue cancellation promise. Avoid
-concurrent terminal typing or other controllers. Matching 0.4.x UI/server/native
-components are required; the published 0.2.3 packages remain unchanged. No real microphone, provider or paid call is used by
+concurrent terminal typing or other controllers. Matching 0.5.x UI/server/native
+components are required. No real microphone, provider or paid call is used by
 the synthetic browser tests.
+
+## Lost connection
+
+A lost connection or a server restart pauses hands-free instead of ending it:
+
+- Harken says **"Connection lost"** and mutes the microphone. A reply that is
+  being read aloud finishes first.
+- When the connection is back, Harken says **"Reconnected."**, reads any reply
+  you missed, then says **"Ready for prompt"** or **"Draft ready"** and listens
+  again. If you can say proceed, it says so again.
+- If a phrase was cut off, Harken adds **"Please repeat what you said."** It
+  never adds or sends a cut-off phrase, and never repeats a send.
+
+Hands-free ends, and Harken says why, when:
+
+- the connection is lost for more than five minutes
+- the server rejects the sign-in, or the server was updated and the page needs a reload
+- the session ended, or the local transcription service is no longer available
+- the desktop app needs you to reconnect
+- transcription or readback uses a paid service, which needs a fresh opt-in
+- a paid transcription was interrupted or got no complete answer in time, which also
+  needs a fresh opt-in. Turning hands-free off yourself keeps the opt-in
+- your last message was not confirmed within about 30 seconds. Harken checks this once it
+  can reach the server, so during an outage it can take longer. It never sends the message
+  again, so check the CLI first. A reply being read aloud finishes before the warning.
+
+A locked phone or a closed page cannot continue by itself. Announcements need a
+local voice; without one, the on-screen status still shows the state.
 
 ## Gateway read-back voice
 

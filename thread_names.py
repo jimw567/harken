@@ -111,6 +111,53 @@ def _identity(agent):
     return thread, binding
 
 
+class AutoTitles:
+    """Observe title values only during serialized, authorized thread listings."""
+    def __init__(self):
+        self.previous = {}
+        self.panes = {}  # Last binding per pane, kept after its session leaves.
+
+    def observe(self, agents, complete):
+        # Discovery has no per-source clocks. Simultaneous changes use native,
+        # not a guess based on activity or polling times. First sight uses an
+        # existing display label, which usually predates a server restart. Tools
+        # that never clear their label can therefore leave it outdated here
+        # until the native title or the label changes.
+        seen = {}
+        for agent in agents:
+            thread, binding = _identity(agent)
+            if thread in seen:
+                raise ValueError('Duplicate agent identity')
+            native = agent.pop('_native_title', None)
+            display = agent.pop('_herdr_title', None)
+            prior = self.previous.get(thread)
+            # A replacement session in a known pane may see its predecessor's
+            # label, so only an unknown pane or the same binding is trusted.
+            pane = agent['server'], agent['pane']
+            use_display = bool(display and not prior and self.panes.get(pane, binding) == binding)
+            self.panes.pop(pane, None)
+            self.panes[pane] = binding
+            if prior and prior[0] == binding:
+                _, old_native, old_display, was_display = prior
+                # A missing terminal title or a saved-name fallback is not a
+                # native rename. Remember the last actual terminal value.
+                use_display = bool(display and (display != old_display or was_display)
+                                   and not (native and native != old_native))
+                native = native or old_native
+            if display and (use_display or not native):
+                agent['title'] = display
+            seen[thread] = (binding, native, display, use_display)
+        # A temporarily unreachable server must not reset other bindings.
+        if not complete:
+            for thread, prior in self.previous.items():
+                if len(seen) >= MAX_AGENTS:
+                    break
+                seen.setdefault(thread, prior)
+        self.previous = seen
+        while len(self.panes) > MAX_AGENTS:
+            self.panes.pop(next(iter(self.panes)))
+
+
 def _default(thread, binding):
     revision = hashlib.sha256(('harken-title-default-v1:' + binding).encode('ascii')).hexdigest()[:32]
     return dict(thread=thread, binding=binding, mode='auto', title=None, revision=revision)

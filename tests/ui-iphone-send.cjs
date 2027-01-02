@@ -28,7 +28,7 @@ async function scenario(browser, engine, width) {
       if (request.method() === 'GET') {
         if (assets.has(name)) return route.fulfill({path: path.resolve(__dirname, '../ui', name)});
         const responses = {
-          'api/health': {status: 'ok', server_version: '0.4.0', protocol_version: 1},
+          'api/health': {status: 'ok', server_version: '0.5.0', protocol_version: 1},
           'api/threads': {threads: [{id, title: 'Fixture', project: '/fixture', server: 'fixture', cli: 'claude', status: 'idle'}]},
           'api/submission': {submission: receipt}, 'api/messages': {messages: []},
           'api/models': {options: []}, 'api/dictation/providers': {providers: []},

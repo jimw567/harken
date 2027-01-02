@@ -354,6 +354,20 @@ def claude_session_title(agent, session):
     return 'Untitled session'
 
 
+def _live_title(value):
+    if not isinstance(value, str) or len(value) > 4096:
+        return None
+    title = display_text(value).strip()
+    if title and title.isprintable() and len(title.encode('utf-8')) <= 4096:
+        return title
+    return None
+
+
+def _title_sources(agent):
+    return {'_native_title': _live_title(agent.get('terminal_title_stripped')),
+            '_herdr_title': _live_title(agent.get('title'))}
+
+
 def discover():
     result = subprocess.run(['herdr', 'session', 'list'], capture_output=True, text=True, timeout=8)
     if result.returncode:
@@ -390,7 +404,7 @@ def discover():
                     agents.append({'id': hashlib.sha256(key.encode()).hexdigest(),
                                    'server': server, 'pane': pane, 'terminal': terminal, 'session': session,
                                    'project': current.get('cwd') or '(unknown)',
-                                   'title': current.get('terminal_title_stripped') or 'Codex session',
+                                   'title': current.get('terminal_title_stripped') or 'Codex session', **_title_sources(current),
                                    'status': current.get('agent_status', 'unknown'), 'cli': 'codex', 'model': None,
                                    'capabilities': capabilities,
                                    'conversation': conversation, 'codex_home': current.get('_codex_home'),
@@ -407,7 +421,7 @@ def discover():
             agents.append({'id': hashlib.sha256(key.encode()).hexdigest(),
                            'server': server, 'pane': agent['pane_id'], 'terminal': agent['terminal_id'], 'session': sid,
                            'project': agent.get('cwd') or '(unknown)',
-                           'title': claude_session_title(agent, sid),
+                           'title': claude_session_title(agent, sid), **_title_sources(agent),
                            'status': agent.get('agent_status', 'unknown'),
                            'cli': 'claude', 'model': None,
                            'capabilities': {'change_cli': False, 'change_model': False},
@@ -503,20 +517,25 @@ def _review_agent_launch(row, parent, prompt):
     return task, output, blocks[0]['tool_use_id']
 
 
-def _consume_review_completion(row, prompt, pending):
-    # User text (even a verbatim pasted notification) cannot supply native row
-    # provenance. Never infer a launch from the notification or open its path.
+def _native_completion(row, prompt):
+    # A pasted notification cannot supply native row provenance.
     origin = row.get('origin')
-    if (not pending or not isinstance(origin, dict) or origin.get('kind') != 'task-notification'
+    if (not isinstance(origin, dict) or origin.get('kind') != 'task-notification'
             or origin.get('producer') != 'session-task' or not isinstance(origin.get('runId'), str)
             or not origin['runId'] or row.get('promptSource') != 'system' or row.get('rowSource') != 'recorded'
             or row.get('turnOrigin') != 'task_notification' or row.get('queueSkipAttachments') is not True
             or not isinstance(row.get('promptId'), str) or not row['promptId'] or row.get('turnPromptId') != row['promptId']
             or row['promptId'] == prompt.get('promptId') or row.get('sessionId') != prompt.get('sessionId')
-            or row['message'].get('role') != 'user'):
-        return False
+            or not isinstance(row.get('message'), dict) or row['message'].get('role') != 'user'):
+        return None
     text = row['message'].get('content')
-    if not isinstance(text, str):
+    return text if isinstance(text, str) else None
+
+
+def _consume_review_completion(row, prompt, pending):
+    # Never infer a launch from the notification or open its path.
+    text = _native_completion(row, prompt) if pending else None
+    if not text:
         return False
     match = re.match(r'<task-notification>\n<task-id>(a[0-9a-f]{16})</task-id>\n'
                      r'(?:<tool-use-id>([^<>\r\n]+)</tool-use-id>\n)?'
@@ -538,7 +557,437 @@ def _consume_review_completion(row, prompt, pending):
     return True
 
 
-def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=()):
+def _unchanged_bytes(path, source_info, start, end):
+    """Read part of the exact transcript version already on screen."""
+    def unchanged(stream):
+        current = os.fstat(stream.fileno())
+        return all(getattr(current, field) == getattr(source_info, field)
+                   for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
+
+    try:
+        with path.open('rb') as stream:
+            if not unchanged(stream):
+                return None
+            stream.seek(start)
+            data = stream.read(end - start)
+            return data if len(data) == end - start and unchanged(stream) else None
+    except OSError:
+        return None
+
+
+def _cleared_launch_id(path, source_info):
+    """The process launch ID that native rows keep after /clear, or None.
+
+    /clear starts a new session file in the same process. Its rows then name
+    the new session in sessionId and the launch in session_id. Accept that one
+    ID only when this file opens with the native command, before any input or
+    reply, and the launch session's own transcript is beside it.
+    """
+    data = _unchanged_bytes(path, source_info, 0, min(source_info.st_size, 1024 * 1024))
+    cleared = False
+    for line in (data or b'').splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            return None
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict) or row.get('sessionId', path.stem) != path.stem:
+            return None
+        if 'session_id' in row:
+            launch = row['session_id']
+            try:
+                return (launch if cleared and response_status._uuid(launch) and launch != path.stem
+                        and path.with_name(launch + '.jsonl').is_file() else None)
+            except OSError:
+                return None
+        if cleared:
+            continue
+        if row.get('type') == 'assistant':
+            return None
+        if row.get('type') == 'user' and not row.get('isMeta'):
+            message = row.get('message')
+            command = parse_command_envelope(message.get('content')) if isinstance(message, dict) else None
+            if (not command or command['command-name'] != '/clear' or command['command-args'].strip()
+                    or message.get('role') != 'user' or row.get('isSidechain')):
+                return None
+            cleared = True
+    return None
+
+
+def _transcript_rows(data, data_offset):
+    rows, offsets, counts = [], {}, {}
+    complete_tail = True
+    offset = data_offset
+    for line in data.splitlines(keepends=True):
+        line_offset, offset = offset, offset + len(line)
+        if not line.endswith(b'\n'):
+            complete_tail = False
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            complete_tail = False
+            continue
+        if (not isinstance(row, dict) or (row.get('type') in ('user', 'assistant')
+                and not (isinstance(row.get('uuid'), str) and row['uuid']))):
+            complete_tail = False
+        if isinstance(row, dict) and isinstance(row.get('uuid'), str) and row['uuid']:
+            uid = row['uuid']
+            counts[uid] = counts.get(uid, 0) + 1
+            if not row.get('isSidechain'):
+                rows.append(row)
+                offsets[uid] = line_offset
+    return rows, offsets, counts, complete_tail
+
+
+def _request_bookkeeping(row):
+    """UUID-less context snapshots are not new turns or live tool results."""
+    kind = row.get('type')
+    if 'uuid' in row or 'parentUuid' in row or 'sourceToolAssistantUUID' in row:
+        return False
+    if 'message' not in row:
+        return kind in ('api-request', 'api-request-blob', 'file-history-snapshot', 'last-prompt',
+                        'custom-title', 'ai-title', 'agent-name', 'mode', 'permission-mode',
+                        'atis-latch', 'pr-link', 'api-request-route')
+    message = row['message']
+    if (kind != 'api-request-blob' or not response_status._digest(row.get('hash'))
+            or not isinstance(message, dict) or message.get('role') not in ('assistant', 'user')):
+        return False
+    blocks = message.get('content')
+    allowed = ('tool_use',) if message['role'] == 'assistant' else ('text', 'tool_result')
+    return (isinstance(blocks, list) and bool(blocks)
+            and all(isinstance(b, dict) and b.get('type') in allowed for b in blocks))
+
+
+def _no_output_recovery(row, turn):
+    message = row.get('message')
+    return (row.get('type') == 'user' and row.get('isMeta') is True and row.get('turnCompanion') is True
+            and row.get('promptId') == turn and 'turnOrigin' not in row and 'sourceToolAssistantUUID' not in row
+            and isinstance(message, dict) and message.get('role') == 'user' and isinstance(message.get('content'), str)
+            and re.fullmatch(r'(?:(<system-reminder>)\s*)?\[Your previous response had no visible output\. '
+                             r'Please continue and produce a user-visible response\.\]'
+                             r'(?(1)\s*</system-reminder>)', message['content'].strip()))
+
+
+def _silent_work(records, segment, counts, session):
+    """Return 'empty' or 'tools' only for a complete, linked request sequence.
+
+    Parallel results branch off their own calls, not necessarily off the
+    preceding row. Check every physical record, including those siblings.
+    """
+    prompt, stop = segment[0], segment[-2]
+    turn = prompt['promptId']
+    calls, pending, started = {}, {}, {}
+    previous = None
+    requested = recovery = False
+    for row in records:
+        kind = row.get('type')
+        default = session if kind == 'file-history-snapshot' else None
+        if (row.get('sessionId', default) != session or row.get('session_id', session) != session
+                or row.get('turnPromptId', turn) != turn or row.get('promptId', turn) != turn
+                or row.get('isSidechain') or row.get('isCompactSummary') or row.get('isApiErrorMessage')
+                or row.get('error') or row.get('interrupted') or 'sourceToolUseID' in row):
+            return None
+        if 'uuid' not in row:
+            if kind == 'call-started':
+                tool = row.get('toolUseId')
+                if (not requested or recovery or not isinstance(tool, str) or tool in started
+                        or 'message' in row or 'sourceToolAssistantUUID' in row or 'parentUuid' in row):
+                    return None
+                started[tool] = (row.get('name'), row.get('input'))
+            elif not _request_bookkeeping(row):
+                return None
+            elif kind == 'api-request':
+                if requested or pending or row.get('querySource', 'repl_main_thread') != 'repl_main_thread':
+                    return None
+                requested = True
+            continue
+        uid = row['uuid']
+        if not response_status._uuid(uid) or counts.get(uid) != 1:
+            return None
+        if previous is None:
+            if row != prompt or 'sourceToolAssistantUUID' in row:
+                return None
+            previous = uid
+            continue
+        source = row.get('sourceToolAssistantUUID')
+        if 'sourceToolAssistantUUID' in row:
+            if not isinstance(source, str) or source not in pending or row.get('parentUuid') != source:
+                return None
+        elif row.get('parentUuid') != previous:
+            return None
+        previous = uid
+        if row == stop:
+            if (not requested or pending or (calls and not recovery)
+                    or any(calls.get(key) != value for key, value in started.items())):
+                return None
+            return 'tools' if calls else 'empty'
+        if recovery:
+            return None
+        message = row.get('message')
+        if kind == 'attachment':
+            attachment = row.get('attachment')
+            if not requested or source or 'message' in row or not isinstance(attachment, dict):
+                return None
+            if attachment.get('type') == 'hook_success':
+                tool = attachment.get('toolUseID')
+                if (attachment.get('hookEvent') != 'PreToolUse' or attachment.get('exitCode') != 0
+                        or not isinstance(tool, str) or tool not in calls):
+                    return None
+            elif attachment.get('type') != 'deferred_tools_record':
+                return None
+            continue
+        if not requested or not isinstance(message, dict) or message.get('role') != kind:
+            return None
+        if _no_output_recovery(row, turn):
+            if pending:
+                return None
+            requested, recovery = False, True
+            continue
+        blocks = message.get('content')
+        if (row.get('isMeta') or row.get('turnCompanion') or not isinstance(blocks, list)
+                or len(blocks) != 1 or not isinstance(blocks[0], dict)):
+            return None
+        block = blocks[0]
+        if kind == 'assistant' and not source and message.get('stop_reason') == 'tool_use':
+            tool, name, args = block.get('id'), block.get('name'), block.get('input')
+            if (block.get('type') != 'tool_use' or not isinstance(tool, str) or not tool or tool in calls
+                    or not isinstance(name, str) or not name or not isinstance(args, dict)
+                    or args.get('run_in_background', False) is not False
+                    or name in ('Agent', 'Task', 'Monitor', 'CronCreate', 'Workflow', 'ScheduleWakeup')):
+                return None
+            calls[tool] = (name, args)
+            pending[uid] = tool
+        elif kind == 'user' and source and row.get('promptId') == turn:
+            result = row.get('toolUseResult')
+            if (block.get('type') != 'tool_result' or block.get('is_error', False) is not False
+                    or block.get('tool_use_id') != pending[source]
+                    or not isinstance(result, (dict, list)) or isinstance(result, dict) and
+                    (result.get('interrupted') or result.get('error') or 'backgroundTaskId' in result
+                     or 'backgroundOutputPath' in result)):
+                return None
+            del pending[source]
+            if not pending:
+                requested = False
+        else:
+            return None
+    return None
+
+
+def _silent_turns(data, start, chain, counts, offsets, session, receipts, latest_interrupt, settle):
+    """Prove a stopped turn from the active chain and physical records."""
+    def consistent(row):
+        # File history is the only supported record without a session ID.
+        default = session if row.get('type') == 'file-history-snapshot' else None
+        return (row.get('sessionId', default) == session and row.get('session_id', session) == session
+                and not row.get('isSidechain') and not row.get('isCompactSummary')
+                and not row.get('isApiErrorMessage') and not row.get('error') and not row.get('interrupted')
+                and 'sourceToolUseID' not in row and 'sourceToolAssistantUUID' not in row)
+
+    def human(row):
+        return (row.get('type') == 'user' and row.get('turnOrigin') == 'human' and consistent(row)
+                and not row.get('isMeta') and not row.get('turnCompanion') and response_status._uuid(row['uuid'])
+                and response_status._uuid(row.get('promptId')) and row.get('turnPromptId') == row['promptId']
+                and isinstance(row.get('message'), dict) and row['message'].get('role') == 'user'
+                and isinstance(row['message'].get('content'), str) and row['message']['content'].strip()
+                and not row['message']['content'].lstrip().startswith(('<', '[Request interrupted by user')))
+
+    def peer(row):
+        origin = row.get('origin')
+        message = row.get('message')
+        return (row.get('type') == 'user' and consistent(row) and row.get('isMeta') is True
+                and row.get('turnOrigin') == 'peer' and row.get('promptSource') == 'system'
+                and row.get('queueSkipSlashCommands') is True and row.get('queueSkipAttachments') is True
+                and response_status._uuid(row.get('promptId')) and row.get('turnPromptId') == row['promptId']
+                and isinstance(origin, dict) and origin.get('verifiedLocal') is True and origin.get('kind') == 'peer'
+                and response_status._uuid(origin.get('msg_id')) and isinstance(origin.get('body'), str)
+                and origin['body'].strip() and isinstance(message, dict) and message.get('role') == 'user'
+                and isinstance(message.get('content'), str) and origin['body'] in message['content'])
+
+    if not response_status._uuid(session):
+        return
+    # Walk back from a clean stop. Only the newest turn can carry an
+    # unreceipted peer status. Never attach it to visible history.
+    for j, end in enumerate(chain):
+        if end.get('subtype') != 'turn_duration' or j + 2 >= len(chain):
+            continue
+        stop = chain[j + 1]
+        i = j + 2
+        # Do not reparse completed answers. Tool turns must end in the
+        # CLI's own recovery attempt; an idle session alone proves nothing.
+        if chain[i].get('type') != 'user':
+            continue
+        if chain[i].get('turnCompanion') is True:
+            i += 1
+            while i < len(chain) and (chain[i].get('type') in ('assistant', 'attachment')
+                                      or 'sourceToolAssistantUUID' in chain[i]):
+                i += 1
+        if i == len(chain):
+            continue
+        prompt = chain[i]
+        uid = prompt['uuid']
+        is_peer = peer(prompt)
+        if is_peer:
+            arrival = connectors.explicit_stamp(prompt.get('timestamp'))
+            if uid in receipts or (latest_interrupt is not None and
+                                   (not arrival or latest_interrupt >= arrival.timestamp())):
+                continue
+            rid, interrupted = prompt['origin']['msg_id'], None
+        elif uid in receipts and human(prompt):
+            rid, thread, digest, baseline, interrupted = receipts[uid]
+            text = prompt['message']['content']
+            encoded = json.dumps(dict(request_id=rid, thread=thread, text=text), sort_keys=True)
+            if (not start <= baseline <= offsets[uid] or len(text) > 32768 or text.lstrip().startswith(('/', '<'))
+                    or digest != hashlib.sha256(encoded.encode()).hexdigest()):
+                continue
+        else:
+            continue
+        turn = prompt['promptId']
+        if (stop.get('type') != 'system' or stop.get('subtype') != 'stop_hook_summary'
+                or stop.get('preventedContinuation') is not False or stop.get('hasOutput') is not False
+                or stop.get('hookErrors') != [] or stop.get('failedHookErrorIndexes') != [] or stop.get('stopReason')
+                or end.get('type') != 'system' or end.get('subtype') != 'turn_duration'
+                or type(end.get('durationMs')) is not int or end['durationMs'] <= 0):
+            continue
+        if interrupted is not None:
+            finished = connectors.stamp(end.get('timestamp'))
+            if not finished or interrupted <= finished.timestamp():
+                continue
+        # Only a distinct, linked human prompt seals a historical boundary.
+        # A late answer, attachment, task notification or fork cannot do so.
+        after = j
+        if after and chain[after - 1].get('subtype') == 'away_summary':
+            recap = chain[after - 1]
+            if (recap.get('type') != 'system' or recap.get('isMeta') is not False
+                    or 'preventedContinuation' in recap or offsets[recap['uuid']] <= offsets[end['uuid']]
+                    or not isinstance(recap.get('content'), str) or not recap['content'].strip()):
+                continue
+            after -= 1
+        later = chain[after - 1] if after else None
+        if later and (is_peer or not human(later) or later['promptId'] == turn
+                      or counts[later['uuid']] != 1 or offsets[later['uuid']] <= offsets[end['uuid']]):
+            continue
+        segment = chain[j:i + 1][::-1]
+        tail = chain[after:j + 2][::-1]
+        if any(not consistent(r) or r.get('promptId', turn) != turn or r.get('turnPromptId', turn) != turn
+               or counts[r['uuid']] != 1 or not response_status._uuid(r['uuid']) or 'message' in r
+               or type(r.get('isMeta', False)) is not bool for r in tail):
+            continue
+        # _silent_work checks uniqueness for the whole physical span, not
+        # just the winning branch. Reject a chain that runs back in the file.
+        if any(offsets[a['uuid']] >= offsets[b['uuid']] for a, b in zip(segment, segment[1:])):
+            continue
+        finish = offsets[later['uuid']] - start if later else len(data)
+        raw = data[offsets[uid] - start:finish]
+        try:
+            records = settle([response_status._json(line) for line in raw.splitlines()])
+        except (ValueError, RecursionError):
+            continue
+        if not records or records[0] != prompt or records[-len(tail):] != tail:
+            continue
+        work = _silent_work(records, segment, counts, session)
+        if work and (not is_peer or work == 'tools'):
+            # Include the duration itself, but not a subsequent idle recap.
+            boundary = offsets[tail[2]['uuid']] - offsets[uid] if len(tail) == 3 else len(raw)
+            proof = (rid, hashlib.sha256(raw[:boundary]).digest())
+            yield uid, proof, bool(later), 'peer' if is_peer else work
+
+
+class SilentTurnTracker:
+    """Two independent stable reads, separated by a settling interval.
+
+    Keep only proof hashes, never prompts. Pending reads cannot use the
+    unchanged-response shortcut. A later turn cannot claim an earlier reply.
+    """
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seen = {}
+
+    def decorate(self, binding, messages, candidates, ready):
+        with self.lock:
+            now = time.monotonic()
+            prior = self.seen.pop(binding, {})
+            current, confirmed = {}, {}
+            for uid, proof, historical, kind in candidates:
+                key = (uid, proof)
+                since, settled = prior.get(key, (now, False))
+                if not ready and not (historical and settled):
+                    continue
+                current[key] = (since, settled or now - since >= 1)
+                if current[key][1]:
+                    confirmed[uid] = kind
+            if current:
+                self.seen[binding] = current
+                if len(self.seen) > 128:
+                    self.seen.pop(next(iter(self.seen)))
+            for message in messages:
+                if message['role'] == 'user' and message['id'] in confirmed:
+                    message['silent_turn'] = True
+                    if confirmed[message['id']] == 'tools':
+                        message['silent_after_tools'] = True
+            return len(current) != len(confirmed), 'peer' in confirmed.values()
+
+
+def _input_queued(before, tail, truncated=False):
+    """Whether saved input is still waiting after the reply that starts this tail.
+
+    before is the retained transcript up to that reply. A removal names only
+    text, so identical text queued earlier is assumed to be the copy removed.
+    When older history is missing, that earlier copy may be out of sight.
+    """
+    queued, earlier, unseen = [], None, False
+    for line in tail.splitlines()[1:]:
+        if b'queue-operation' in line:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                return True
+            if isinstance(row, dict) and row.get('type') == 'queue-operation':
+                operation, item = row.get('operation'), row.get('content')
+                if operation == 'enqueue':
+                    queued.append(item)
+                elif operation == 'remove':
+                    if earlier is None:
+                        earlier, known = _queued_before(before)
+                        unseen = truncated and not known
+                    if item in earlier:
+                        earlier.remove(item)
+                    elif item in queued and not unseen:
+                        queued.remove(item)
+                elif operation == 'popAll':
+                    queued, earlier, unseen = [], [], False
+                else:
+                    # A dequeue starts a new turn and never names its item.
+                    return True
+    return bool(queued)
+
+
+def _queued_before(data):
+    """Items that may still wait, and whether the queue was once seen empty.
+
+    A dequeue names nothing, so it clears nothing.
+    """
+    items, known = [], False
+    for line in data.splitlines():
+        if b'queue-operation' in line:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict) and row.get('type') == 'queue-operation':
+                operation, item = row.get('operation'), row.get('content')
+                if operation == 'enqueue':
+                    items.append(item)
+                elif operation == 'remove' and item in items:
+                    items.remove(item)
+                elif operation == 'popAll':
+                    items, known = [], True
+    return items, known
+
+
+def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=(),
+           silent_receipts=None, silent_candidates=None, latest_interrupt=None):
     """Bounded active-chain tail, with optional exact receipt-backed review origins."""
     from datetime import datetime, timedelta, timezone
     with path.open('rb') as stream:
@@ -551,22 +1000,7 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=()):
         source_info = os.fstat(stream.fileno())
         data = stream.read(max_bytes)
         after_read = os.fstat(stream.fileno())
-    rows, offsets, counts = [], {}, {}
-    offset = data_offset
-    for line in data.splitlines(keepends=True):
-        line_offset, offset = offset, offset + len(line)
-        if not line.endswith(b'\n'):
-            continue
-        try:
-            row = json.loads(line)
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if isinstance(row, dict) and isinstance(row.get('uuid'), str) and row['uuid']:
-            uid = row['uuid']
-            counts[uid] = counts.get(uid, 0) + 1
-            if not row.get('isSidechain'):
-                rows.append(row)
-                offsets[uid] = line_offset
+    rows, offsets, counts, complete_tail = _transcript_rows(data, data_offset)
     by_id = {r['uuid']: r for r in rows}
     chain, seen = [], set()
     current = rows[-1] if rows else None
@@ -592,6 +1026,24 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=()):
     verified, sessions = {}, set()
     stable = ((source_info.st_dev, source_info.st_ino, source_info.st_size, source_info.st_mtime_ns, source_info.st_ctime_ns)
               == (after_read.st_dev, after_read.st_ino, after_read.st_size, after_read.st_mtime_ns, after_read.st_ctime_ns))
+    launch_id = []
+
+    def settle(records):
+        """Read a proven launch ID as this session; leave any other ID to fail."""
+        foreign = [r for r in records if isinstance(r, dict) and r.get('session_id', path.stem) != path.stem]
+        if foreign and not launch_id:
+            launch_id.append(_cleared_launch_id(path, source_info))
+        for r in foreign:
+            if launch_id[0] and r['session_id'] == launch_id[0]:
+                r['session_id'] = path.stem
+        return records
+
+    if (silent_receipts is not None and silent_candidates is not None and stable and complete_tail
+            and data_offset + len(data) == source_info.st_size
+            and active_chain and active_chain[-1].get('parentUuid') not in seen):
+        settle(rows)
+        silent_candidates.extend(_silent_turns(data, data_offset, active_chain, counts, offsets,
+                                               path.stem, silent_receipts, latest_interrupt, settle))
     for receipt in review_origins if stable else ():
         uid = receipt['observed_uuid']
         row = by_id.get(uid)
@@ -844,10 +1296,124 @@ def recent(path, limit=None, max_bytes=2 * 1024 * 1024, *, review_origins=()):
             origin = message.get('harken_pr_origin')
             if message['role'] == 'assistant' and origin and origin['prompt_id'] in ambiguous:
                 message.pop('harken_pr_origin', None)
+    # The last *visible* message may predate hidden input, tools or an
+    # incomplete write. Only skip known, linked end-of-turn bookkeeping.
+    final = None
+    if stable and complete_tail and selected and 'response_status' in selected[-1]:
+        for index, row in enumerate(active_chain, 1):
+            uid = row['uuid']
+            if rows[-index] is not row or counts[uid] != 1 or row.get('sessionId', path.stem) != path.stem:
+                break
+            if uid == selected[-1]['id']:
+                content = row['message']['content']
+                prose = [block for block in content if not isinstance(block, dict)
+                         or block.get('type') not in ('thinking', 'redacted_thinking')]
+                if (not row.get('isApiErrorMessage') and all(isinstance(block, dict)
+                        and block.get('type') == 'text' and isinstance(block.get('text'), str) for block in prose)
+                        and '\n'.join(block['text'] for block in prose) == selected[-1]['text']):
+                    final = uid
+                    # The end of this reply has all the context an action needs,
+                    # whatever started the turn. Newer queued input still wins.
+                    if (any(marker in selected[-1]['text'] for marker in ('Next:', RESTART_LINE, RAISE_PR_LINE))
+                            and _input_queued(data[:offsets[uid] - data_offset], data[offsets[uid] - data_offset:],
+                                              truncated=data_offset > 0)):
+                        final = None
+                break
+            if row.get('type') != 'system':
+                break
+            if row.get('subtype') == 'away_summary':
+                # Native idle recap, never a new answer. Require the same linked
+                # tail as duration/stop records, with no embedded message or stop.
+                if (row.get('sessionId') != path.stem or row.get('isMeta') is not False
+                        or not isinstance(row.get('content'), str) or not row['content'].strip()
+                        or 'message' in row or 'preventedContinuation' in row or row.get('isCompactSummary')):
+                    break
+            elif not (row.get('subtype') == 'turn_duration' or
+                      (row.get('subtype') == 'stop_hook_summary' and row.get('preventedContinuation') is False)):
+                break
     return {'messages': selected, 'activity': activity, 'model': model, 'model_timestamp': model_timestamp,
+            **({'final_response': final} if final else {}),
             'model_source': 'last-assistant-response' if model else None,
             'bounded': bool(start or pruned),
             'notice': 'Recent saved messages; token streaming is not yet supported.'}
+
+
+PROCEED_TEXT = 'Proceed with the suggested next step in your preceding response.'
+RESTART_LINE = 'Authorization required: Reply rhs to restart the Harken backend with its existing settings.'
+RESTART_TEXT = 'Restart only the existing Harken backend once with its current settings. Verify the intended changes and preserve authentication, state and native sessions. Stop if unsafe or unrelated changes would go live. Verify service and session continuity afterward.'
+
+
+RAISE_PR_TEXT = 'raise PR'
+RAISE_PR_LINE = 'Authorization required: Reply "raise PR" to commit, push and raise the prepared PR against the specified fork using the PR skill.'
+
+
+def raise_pr_scope(text):
+    """Require a literal pair of repository:branch pins, not free-form instructions."""
+    parts = text.split('\n\n')
+    if (len(parts) < 2 or parts[-1] != RAISE_PR_LINE or text.count('PR scope:') != 1
+            or not parts[-2].startswith('PR scope: ') or len(parts[-2]) > 1024
+            or re.search(r'(?m)^ {0,3}(?:```|~~~)', text)):
+        return None
+    endpoints = parts[-2][len('PR scope: '):].split(' -> ')
+    if len(endpoints) != 2:
+        return None
+    pins = []
+    for endpoint in endpoints:
+        repo, _, ref = endpoint.partition(':')
+        if not re.fullmatch(r'[A-Za-z0-9_./-]+', ref) or not connectors.safe_base_ref(ref):
+            return None
+        try:
+            pins.append((connectors.repository(repo), ref))
+        except ValueError:
+            return None
+    if pins[0] == pins[1] or pins[0][0].split('/')[0] != pins[1][0].split('/')[0]:
+        return None
+    return parts[-2]
+
+
+def proceed_id(agent, result):
+    return follow_up_id(agent, result, PROCEED_TEXT)
+
+
+def follow_up_id(agent, result, action):
+    """One stable journal key per recommendation, not a bearer credential.
+
+    UUIDv8 is application-defined. Existing transports carry it unchanged;
+    ordinary sends use random v4 IDs. Only the client parses Markdown, but
+    the server independently requires the fixed prompt and current final turn.
+    """
+    messages = result.get('messages', [])
+    if not messages or not result.get('final_response') or result.get('terminal_preview') or result.get('read_only'):
+        return None
+    last = messages[-1]
+    text = last['text'].replace('\r\n', '\n').rstrip()
+    if action == RESTART_TEXT:
+        # Only the CLI in this server checkout may receive a restart request.
+        # It still owns preflight and execution; Harken never runs a launcher.
+        if (agent.get('project') != str(ROOT) or last.get('kind')
+                or text.split('\n\n')[-1] != RESTART_LINE):
+            return None
+    elif action == RAISE_PR_TEXT:
+        if (not agent.get('project') or last.get('kind') or not raise_pr_scope(text)
+                or sum(m.get('id') == last['id'] for m in messages) != 1):
+            return None
+    elif action != PROCEED_TEXT or not re.search(r'(?:\A|\n\n)(?:Next:|\*\*Next:\*\*) [^\s][^\n]*\Z', text):
+        return None
+    if (last['role'] != 'assistant' or last['id'] != result['final_response'] or len(last['text']) >= 64000
+            or last.get('harken_pr_origin') or last.get('harken_pr_interrupted') or 'harken-pr-' in text
+            or re.search(r'(?m)^(?:\*\*)?Status:', text)
+            or len(re.findall(r'(?m)^(?:\*\*)?(?:Next:|Your turn:|Authorization required:)', text)) != 1):
+        return None
+    # Bind the reply, never the prompt: a peer or background job may have started
+    # the turn. The user's own click or confirmation is the consent.
+    binding = [agent['id'], agent['session'], agent.get('conversation'), agent.get('project'),
+               None, response_fingerprint(result)]
+    if action != PROCEED_TEXT:
+        binding.append(action)
+    raw = bytearray(hashlib.sha256(json.dumps(binding).encode()).digest()[:16])
+    raw[6] = 0x80 | (raw[6] & 0x0f)
+    raw[8] = 0x80 | (raw[8] & 0x3f)
+    return str(uuid.UUID(bytes=bytes(raw)))
 
 
 def response_fingerprint(result):
@@ -1092,6 +1658,11 @@ class LoopStatusIndex:
                 self.owners = {key: value for key, value in self.owners.items() if key in live}
         return thread_registry.Discovery(result, complete=getattr(agents, 'complete', True))
 
+    def has_cached_work(self, key):
+        with self.lock:
+            fields, _ = self.cache.get(key, ({}, None))
+            return fields.get('pending') is True
+
     def _sample(self, agent, owner=None):
         sampled = time.monotonic()
         return live_loop_status(agent, self.state_dir, owner), sampled
@@ -1142,6 +1713,11 @@ class BackgroundShellIndex:
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def has_cached_work(self, key):
+        with self.lock:
+            count, sampled = self.cache.get(key, (None, None))
+            return type(count) is int and 0 < count <= 999 and 0 <= time.monotonic() - sampled < 6
 
     @staticmethod
     def _sample(agent):
@@ -1975,6 +2551,68 @@ class SubmissionJournal:
             db.execute('UPDATE requests SET state=?,detail=?,observed_uuid=? WHERE request_id=?', (state, detail, chosen, row['request_id']))
             return self.public(db.execute('SELECT * FROM requests WHERE request_id=?', (row['request_id'],)).fetchone())
 
+    def proceed_revision(self, agent):
+        # A send on another client invalidates cached controls even before a
+        # transcript echo. Do not expire receipts on a messages GET.
+        db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            return db.execute('SELECT max(rowid) FROM requests WHERE thread=?', (agent['id'],)).fetchone()[0]
+        finally:
+            db.close()
+
+    def silent_receipts(self, agent, path, info):
+        """Bounded display-only proof. Never read prompt bodies or reconcile here."""
+        if not response_status._uuid(agent.get('session')) or path.stem != agent['session']:
+            return None, None
+        db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            deadline = time.monotonic() + 0.1
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            # Match the indexed receipt binding and unique owner, not the latest
+            # request or a text search. The dispatch digest covers the exact
+            # canonical plain-text payload; commands and attachments stay out.
+            rows = db.execute('''SELECT observed_uuid, request_id, digest, offset,
+                    (SELECT min(created_at) FROM interrupts i WHERE i.session_key=r.session_key
+                     AND i.created_at>=r.created_at AND i.state IN ('requested','unknown'))
+                FROM requests r WHERE thread=? AND session_key=? AND provider='claude'
+                AND state='observed' AND forwarded_at>0 AND source=? AND dev=? AND inode=?
+                AND offset BETWEEN ? AND ? AND observed_uuid IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM requests other WHERE other.observed_uuid=r.observed_uuid
+                                AND other.request_id!=r.request_id)
+                ORDER BY r.rowid DESC LIMIT 128''',
+                (agent['id'], agent['session'], str(path), info.st_dev, info.st_ino,
+                 max(0, info.st_size - 2 * 1024 * 1024), info.st_size))
+            receipts = {uid: (rid, agent['id'], digest, offset, interrupted)
+                        for uid, rid, digest, offset, interrupted in rows
+                        if response_status._uuid(uid) and response_status._uuid(rid)
+                        and type(offset) is int and response_status._digest(digest)}
+            # Peer inputs have no submission row. Include the last interrupt
+            # in the revision and veto even an uncertain Escape since arrival.
+            latest = db.execute('''SELECT max(created_at) FROM interrupts WHERE session_key=?
+                                AND state IN ('requested','unknown')''', (agent['session'],)).fetchone()[0]
+            return receipts, latest
+        except sqlite3.Error:
+            return None, None  # Optional evidence unavailable; no notice.
+        finally:
+            db.close()
+
+    def offer_proceed(self, agent, result):
+        messages = result.get('messages')
+        if not messages or not result.get('final_response'):
+            return
+        ending = messages[-1]['text'].rstrip().rsplit('\n', 1)[-1]
+        field, action = {RESTART_LINE: ('restart_id', RESTART_TEXT),
+                         RAISE_PR_LINE: ('raise_pr_id', RAISE_PR_TEXT)}.get(ending, ('proceed_id', PROCEED_TEXT))
+        rid = follow_up_id(agent, result, action)
+        if not rid:
+            return
+        db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            if not db.execute('SELECT 1 FROM requests WHERE request_id=?', (rid,)).fetchone():
+                result[field] = rid
+        finally:
+            db.close()
+
     def review_origins(self, agent, path):
         """Bounded read-only receipt candidates, not authorization or copied history.
 
@@ -2150,7 +2788,7 @@ class SubmissionJournal:
                     return
             time.sleep(delay)
 
-    def send(self, payload, agents, *, _model_selection=False):
+    def send(self, payload, agents, *, _model_selection=False, input_waiting=None):
         if not isinstance(payload, dict):
             raise ValueError('Expected submission object')
         payload = dict(payload)
@@ -2161,6 +2799,12 @@ class SubmissionJournal:
             if ids is not None:
                 raise ValueError('PR actions cannot include attachments')
         original_text = payload.get('text')
+        rid = payload.get('request_id')
+        follow_up = isinstance(rid, str) and rid[14:15] == '8' and rid[19:20] in ('8', '9', 'a', 'b')
+        if original_text == RESTART_TEXT and not follow_up:
+            raise ValueError('Restart action requires its current offer ID')
+        if follow_up and (original_text not in (PROCEED_TEXT, RESTART_TEXT, RAISE_PR_TEXT) or ids is not None or pr_action is not None):
+            raise ValueError('Follow-up requires its fixed prompt without attachments or other actions')
         if ids is not None:
             payload['text'] = self.attachments.prompt(payload.get('thread'), payload.get('text'), ids, agents)
         expected = {'request_id', 'thread', 'text'} | ({'attachment_ids'} if ids is not None else set()) | ({'pr_action'} if pr_action is not None else set())
@@ -2177,7 +2821,7 @@ class SubmissionJournal:
         if ids is not None:
             payload['original_text'] = original_text
         ordinary = not text.lstrip().startswith('/')
-        allowed_states = ('idle', 'done', 'working', 'running') if ordinary else ('idle', 'done')
+        allowed_states = ('idle', 'done', 'working', 'running') if ordinary and not follow_up else ('idle', 'done')
         encoded = json.dumps(payload, sort_keys=True)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         agent = next((a for a in agents if a['id'] == thread), None)
@@ -2190,7 +2834,7 @@ class SubmissionJournal:
             agent = next((a for a in agents if a['id'] == thread), None)
             session_key = agent['session'] if agent else ''
             pending = None
-            candidates = db.execute("SELECT * FROM requests WHERE (thread=? OR session_key=? OR session_key='') AND (state IN ('submitted','unknown') OR (state='accepted' AND ?)) ORDER BY rowid", (thread, session_key, not ordinary)).fetchall()
+            candidates = db.execute("SELECT * FROM requests WHERE (thread=? OR session_key=? OR session_key='') AND (state IN ('submitted','unknown') OR (state='accepted' AND ?)) ORDER BY rowid", (thread, session_key, not ordinary or follow_up)).fetchall()
             for candidate in candidates:
                 candidate = self.reconcile(db, candidate)
                 if candidate['state'] in ('accepted', 'submitted', 'unknown'):
@@ -2206,7 +2850,7 @@ class SubmissionJournal:
                 clearing = db.execute("SELECT 1 FROM requests WHERE thread=? AND state='context-clear-requested'", (thread,)).fetchone()
                 command = agent.get('conversation') and ((text.split(' ', 1)[0] in agent.get('capabilities', {}).get('commands', []) and codex_adapter.command_allowed(text))
                     or (_model_selection and agent.get('capabilities', {}).get('change_model') is True and text.startswith('/model ')))
-                busy = ordinary and agent.get('conversation') and agent.get('capabilities', {}).get('send_while_busy') is True
+                busy = ordinary and not follow_up and agent.get('conversation') and agent.get('capabilities', {}).get('send_while_busy') is True
                 states = ('idle', 'done', 'working', 'running') if busy else ('idle', 'done')
                 if clearing:
                     detail = 'Codex clear is awaiting a verified conversation transition; nothing sent'
@@ -2229,7 +2873,7 @@ class SubmissionJournal:
                 # Herdr still provides no atomic identity/empty-draft guard.
                 current = run('--session', agent['server'], 'agent', 'get', agent['pane'])['agent']
                 identity = current.get('agent_session') or {}
-                if current.get('agent') == 'claude' and current.get('pane_id') == agent['pane'] and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id' and identity.get('value') == agent['session'] and current.get('agent_status') in allowed_states:
+                if current.get('agent') == 'claude' and current.get('pane_id') == agent['pane'] and current.get('terminal_id') == agent['terminal'] and identity.get('kind') == 'id' and identity.get('value') == agent['session'] and current.get('agent_status') in allowed_states and (not follow_up or current.get('cwd') == agent.get('project')):
                     try:
                         source = transcript(agent)
                     except ValueError:
@@ -2244,6 +2888,20 @@ class SubmissionJournal:
                     detail = 'Identity changed or session not ready for this input'
             elif agent:
                 detail = 'Agent is not ready; commands require idle/done'
+            if follow_up and dispatch_ready:
+                # Under the same paced dispatch lock as duplicate detection and
+                # the durable intent. Never fall back to an ordinary busy send.
+                dispatch_ready = False
+                detail = 'Suggested step changed or could not be verified; nothing sent'
+                if source and info and not agent.get('read_only') and not agent.get('pending_input'):
+                    codex = agent.get('cli') == 'codex'
+                    if not codex or agent.get('capabilities', {}).get('structured_messages') is True:
+                        result = (codex_adapter.recent(source, display_text, agent['conversation']) if codex
+                                  else recent(source, review_origins=self.review_origins(agent, source)))
+                        after = source.stat()
+                        dispatch_ready = (rid == follow_up_id(agent, result, original_text) and not (input_waiting and input_waiting(thread)) and
+                            (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns) ==
+                            (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns))
             state = 'unknown' if dispatch_ready else 'rejected'
             db.execute('INSERT INTO requests (request_id,thread,digest,state,detail,payload,source,dev,inode,offset,observed_uuid,session_key,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?)', (rid, thread, digest, state, 'Dispatch outcome unknown; never retry' if dispatch_ready else detail, encoded, str(source) if source else None, info.st_dev if info else None, info.st_ino if info else None, info.st_size if info else None, session_key, time.time()))
             db.execute('UPDATE requests SET provider=?,conversation_key=?,provider_home=? WHERE request_id=?', (agent.get('cli', 'claude') if agent else 'claude', (agent.get('conversation') or '') if agent else '', (agent.get('codex_home') or '') if agent else '', rid))
@@ -2541,10 +3199,12 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
     registry = thread_registry.ThreadRegistry(state_dir)
     activity = thread_activity.Store(journal)
     names = thread_names.Store(journal)
+    auto_titles = thread_names.AutoTitles()
     colors = project_colors.Store(journal)
     response_statuses = response_status.Store(state_dir)
     project_views = connector_views.Store(journal)
     response_index = ResponseIndex()
+    silent_turns = SilentTurnTracker()
     background_shells = BackgroundShellIndex()
     loop_statuses = LoopStatusIndex(state_dir)
     dictation.configure_gateway(load_voice_gateway(state_dir))
@@ -2558,6 +3218,21 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
 
     inputs = input_relay.Relay(lambda event, binding: resolve_input(event, binding, live_agents()))
 
+    def quiet_binding(agent, discovered):
+        if (not getattr(discovered, 'complete', True) or agent.get('cli') != 'claude'
+                or not code_viewer.binding(agent) or inputs.waiting(agent['id'])):
+            return False
+        matches = [a for a in discovered if a['id'] == agent['id'] or a['session'] == agent['session']]
+        if len(matches) != 1 or code_viewer.binding(matches[0]) != code_viewer.binding(agent):
+            return False
+        current = matches[0]
+        # Reuse positive sidebar hints only as vetoes. Never sample the
+        # terminal from a message read or treat a missing hint as proof.
+        key = tuple(current[field] for field in ('id', 'server', 'pane', 'terminal', 'session'))
+        return (current.get('status') in ('idle', 'done') and not current.get('pending_input')
+                and not current.get('background_shells') and not current.get('read_only')
+                and not background_shells.has_cached_work(key) and not loop_statuses.has_cached_work(key))
+
     def ordered_threads(reorder=None, rename=None):
         # Bind /clear and authorize before assigning/exporting. Discovery runs
         # under the registry's cross-process lock. Never route CLI work by number.
@@ -2565,6 +3240,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
             agents = live_agents()
             current = [a for a in agents
                 if a.get('status') not in ('ended', 'exited', 'stopped', 'dead', 'terminated', 'closed')]
+            auto_titles.observe(current, complete=getattr(agents, 'complete', True))
             named = names.decorate(current)
             if rename is not None:
                 agent = next((a for a in current if a['id'] == rename['thread']), None)
@@ -2582,11 +3258,13 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
         for row in result['threads']:
             if pending := inputs.waiting(row['id']):
                 row['pending_input'] = pending
-        pr_counts, pr_updates = project_prs.summaries((a.get('project') for a in result['threads']), project_views)
+        pr_revisions = {}
+        pr_counts, pr_updates = project_prs.summaries((a.get('project') for a in result['threads']),
+                                                    project_views, revisions=pr_revisions)
         return {'voice_instance': voice_instance, 'attachments_enabled': attachments.enabled(), 'allowed_skills': sorted(journal.allowed_skills),
                 'project_prs_enabled': project_prs.enabled, 'thread_activity_enabled': True, 'thread_names_enabled': True, 'order_revision': result['order_revision'],
                 'discovery_complete': result['discovery_complete'],
-                'project_pr_counts': pr_counts, 'project_pr_updates': pr_updates,
+                'project_pr_counts': pr_counts, 'project_pr_updates': pr_updates, 'project_pr_revisions': pr_revisions,
                 'threads': [{k: v for k, v in a.items() if k not in ('session', 'terminal', 'conversation', 'codex_home', 'response_token')} for a in result['threads']]}
 
     # Load/create credentials only after the listener binds successfully below.
@@ -2908,7 +3586,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                     agent = next((row for row in agents if row['id'] == payload.get('thread')), None)
                     if agent is None or not pr_action_matches(project_prs.read(agent.get('project')), action):
                         raise ValueError('PR action snapshot changed or is not fresh and complete')
-                return self.reply(200, {'submission': journal.send(payload, agents)})
+                return self.reply(200, {'submission': journal.send(payload, agents, input_waiting=inputs.waiting)})
             except (ValueError, UnicodeError):
                 return self.reply(409, {'error': 'Invalid submission or request ID conflict; nothing retried'})
             except (OSError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired):
@@ -2982,7 +3660,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                 if parsed.path == '/api/dictation/providers' and not parsed.query:
                     return self.reply(200, dict(dictation.providers(), voice_instance=voice_instance))
                 if parsed.path == '/api/health':
-                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.4.0', 'protocol_version': 1, 'music_library': True, 'ui_bundle_revision': ui_bundle_revision})
+                    return self.reply(200, {'status': 'ok', 'mode': 'coordinated', 'server_version': '0.5.0', 'protocol_version': 1, 'music_library': True, 'ui_bundle_revision': ui_bundle_revision})
                 try:
                     if parsed.path == '/api/threads':
                         return self.reply(200, ordered_threads())
@@ -3124,11 +3802,14 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                                 result['terminal_preview'] = display_text(screen)
                                 result['notice'] = 'Codex requires attention in its original terminal. This screen is display-only; no approval will be sent.'
                             if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                                stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, agent['status'], result.get('terminal_preview'), int(time.time() // 60))
+                                stamp = (key, agent['session'], agent.get('project'), agent['conversation'], info.st_dev,
+                                         info.st_ino, info.st_size, info.st_mtime_ns, agent['status'],
+                                         result.get('terminal_preview'), int(time.time() // 60), journal.proceed_revision(agent))
                                 revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
                                 if query.get('revision') == [revision]:
                                     return self.reply(200, {'unchanged': True, 'revision': revision})
                                 result['revision'] = revision
+                                journal.offer_proceed(agent, result)
                             result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                             return self.reply(200, result)
                         if agent.get('cli') == 'codex':
@@ -3153,18 +3834,25 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         code_snapshot = code_sources.snapshot(agent)
                         origin_candidates = journal.review_origins(agent, paths[0])
                         origin_revision = hashlib.sha256(json.dumps(origin_candidates, sort_keys=True).encode()).hexdigest()
+                        receipts = journal.silent_receipts(agent, paths[0], info)
+                        quiet = quiet_binding(agent, agents)
+                        binding = code_viewer.binding(agent)
                         stamp = (key, agent['session'], info.st_dev, info.st_ino, info.st_size,
                                  info.st_mtime_ns, info.st_ctime_ns, int(time.time() // 60), status_revision,
-                                 code_snapshot.revision, origin_revision)
+                                 code_snapshot.revision, origin_revision, agent.get('project'), journal.proceed_revision(agent),
+                                 receipts, quiet)
                         revision = hmac.new(conversation_search.secret, repr(stamp).encode(), hashlib.sha256).hexdigest()
                         if query.get('revision') == [revision]:
                             code_current = code_sources.snapshot(agent).revision == code_snapshot.revision
-                            if not any(code_viewer.binding(a) == code_viewer.binding(agent)
-                                       and code_viewer.binding(a) is not None for a in live_agents()):
+                            fresh = live_agents()
+                            if not binding or not any(code_viewer.binding(a) == binding for a in fresh):
                                 return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
-                            if code_current:
+                            if (code_current and quiet == quiet_binding(agent, fresh)
+                                    and response_status._stable(info, paths[0].stat())):
                                 return self.reply(200, {'unchanged': True, 'revision': revision})
-                        result = recent(paths[0], review_origins=origin_candidates)
+                        candidates = []
+                        result = recent(paths[0], review_origins=origin_candidates,
+                                        silent_receipts=receipts[0], latest_interrupt=receipts[1], silent_candidates=candidates)
                         result = response_statuses.decorate(agent, paths[0], result, status_mapping)
                         result['messages'] = code_sources.decorate_messages(code_snapshot, result.get('messages', []))
                         after = paths[0].stat()
@@ -3172,12 +3860,21 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
                         if not code_current:
                             for message in result['messages']:
                                 message.pop('code_references', None)
-                        if not any(code_viewer.binding(a) == code_viewer.binding(agent)
-                                   and code_viewer.binding(a) is not None for a in live_agents()):
+                        fresh = live_agents()
+                        if not binding or not any(code_viewer.binding(a) == binding for a in fresh):
                             return self.reply(404, {'error': 'Session ended, changed, or not allowed'})
-                        if (code_current and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                                == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-                            result['revision'] = revision
+                        still_quiet = quiet_binding(agent, fresh)
+                        same_receipts = not candidates or receipts == journal.silent_receipts(agent, paths[0], after)
+                        if (code_current and same_receipts and response_status._stable(info, after)
+                                and response_status._stable(info, paths[0].stat())):
+                            settling, peer = silent_turns.decorate(binding, result['messages'], candidates, quiet and still_quiet)
+                            if peer:
+                                result['silent_peer_turn'] = True
+                            if not settling and quiet == still_quiet:
+                                result['revision'] = revision
+                            journal.offer_proceed(agent, result)
+                        else:
+                            silent_turns.decorate(binding, (), (), False)
                         result['response_token'] = activity.token_for(agent, response_fingerprint(result))
                         return self.reply(200, result)
                     return self.reply(404, {'error': 'Unknown endpoint'})
@@ -3249,7 +3946,7 @@ def serve(port, allowed, discover_all=False, *, state_dir, public=None, qr=False
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', action='version', version='harken-server 0.4.0')
+    parser.add_argument('--version', action='version', version='harken-server 0.5.0')
     parser.add_argument('--port', type=int, default=4317, help='Browser forward port and private socket suffix; desktop requires 4317. No TCP listener.')
     parser.add_argument('--public-origin', type=public_origin, help='Explicit HTTPS browser origin behind a VPN-only reverse proxy; proxy to the owner-only Unix socket')
     access = parser.add_mutually_exclusive_group(required=True)

@@ -204,8 +204,13 @@ def current_recent_merges(snapshot, now=None):
         result['items'] = []
         for source in snapshot.get('items', []):
             row = dict(source)
-            reports = readiness_reports(row, now) if (snapshot.get('status') == 'ok'
-                and snapshot.get('stale') is False and snapshot.get('truncated') is False) else {}
+            fresh = (snapshot.get('status') == 'ok' and snapshot.get('stale') is False
+                     and snapshot.get('truncated') is False)
+            if 'next_step' in row and (not fresh or row['next_step_expires_at'] <= now.timestamp()):
+                row.pop('next_step')
+                row.pop('next_step_expires_at')
+                discard_step_attention(row)
+            reports = readiness_reports(row, now) if fresh else {}
             for field in ('approval_classification', 'merge_readiness'):
                 row.pop(field, None)
             row.update(reports)
@@ -288,6 +293,44 @@ def readiness_reports(row, now):
     return result
 
 
+def discard_step_attention(item):
+    # Only a supplied personal turn expires. Legacy highlights and unrelated
+    # attention evidence are independent, as are all action watermarks.
+    if 'attention_fields' in item:
+        item['attention_fields'] = [field for field in item['attention_fields'] if field != 'my_review']
+
+
+def next_step_fields(row, item, source_time, now, complete):
+    """Validate producer-owned display evidence independently of action gates."""
+    fields = {}
+    if 'viewer_is_reviewer' in row:
+        if (row['viewer_is_reviewer'] is not True or item.get('viewer_is_author') is not False
+                or item['state'] != 'OPEN' or not item.get('head_sha')):
+            raise ValueError('Invalid PR reviewer binding')
+        fields['viewer_is_reviewer'] = True
+    if 'next_step' not in row and 'next_step_expires_at' not in row:
+        return fields
+    step, expires = row.get('next_step'), row.get('next_step_expires_at')
+    role = 'mine' if item.get('viewer_is_author') else 'reviewing' if fields else 'other'
+    if (item['state'] != 'OPEN' or 'viewer_is_author' not in item or not item.get('head_sha')
+            or not item['base'] or not item['author'] or not isinstance(step, dict)
+            or set(step) != {'role', 'needs_me', 'head_sha', 'label', 'detail', 'secondary'}
+            or step['head_sha'] != item['head_sha'] or step['role'] != role
+            or type(step['needs_me']) is not bool or type(expires) is not int
+            or not isinstance(step['secondary'], list) or len(step['secondary']) > 16
+            or not source_time or not 0 < expires <= source_time.timestamp() + 7200):
+        raise ValueError('Invalid PR next step')
+    label = clean(step['label'], 100)
+    detail = clean(step['detail'], 2000)
+    secondary = [clean(text, 100) for text in step['secondary']]
+    if not label or not all(secondary):
+        raise ValueError('Empty PR next step label')
+    if complete and source_time <= now and now.timestamp() < expires:
+        fields.update(next_step=dict(step, label=label, detail=detail, secondary=secondary),
+                      next_step_expires_at=expires)
+    return fields
+
+
 def validate_snapshot(blob, repo, *, now=None):
     """Small normalized contract, produced and filtered outside Harken."""
     if (not isinstance(blob, dict) or type(blob.get('schema_version')) is not int or blob['schema_version'] != 1
@@ -366,6 +409,8 @@ def validate_snapshot(blob, repo, *, now=None):
             if type(row['viewer_is_author']) is not bool:
                 raise ValueError('Invalid PR ownership')
             items[-1]['viewer_is_author'] = row['viewer_is_author']
+        items[-1].update(next_step_fields(row, items[-1], source_time, now or datetime.now(timezone.utc),
+                                          not blob['stale'] and not blob.get('truncated')))
         if 'review_resolution' in row:
             value = row['review_resolution']
             if (not isinstance(value, dict) or set(value) != {'head_sha', 'review_decision', 'complete', 'unresolved', 'outdated', 'can_resolve', 'required'}
@@ -387,6 +432,8 @@ def validate_snapshot(blob, repo, *, now=None):
                     or len(set(fields)) != len(fields)):
                 raise ValueError('Invalid producer attention fields')
             items[-1]['attention_fields'] = list(fields)
+            if 'next_step' in row and 'next_step' not in items[-1]:
+                discard_step_attention(items[-1])
         items[-1].update(readiness_reports(row, now or datetime.now(timezone.utc)))
         if (items[-1].get('approval_classification', {}).get('state') == 'unknown'
                 or 'approval_classification' in row and 'approval_classification' not in items[-1]):
@@ -457,7 +504,7 @@ def action_snapshot(snapshot, action):
     matches = [section for section in snapshot_sections(snapshot)
                if section.get('snapshot_id') == action['snapshot_id']
                and section.get('change_tracking') == marker
-               and sum(row.get('number') == action['number'] for row in section.get('items', [])
+               and sum(row.get('number') == action['number'] and row.get('state') != 'DRAFT' for row in section.get('items', [])
                        if isinstance(row, dict)) == 1]
     if len(matches) != 1:
         return None
@@ -541,7 +588,7 @@ class ProjectPRs:
         path = Path(os.path.normpath(project))
         return next(((key, repo) for root, key, repo in self.projects if path == root or root in path.parents), None)
 
-    def summaries(self, projects, views=None):
+    def summaries(self, projects, views=None, *, revisions=None):
         """Local producer versions and counts; never compare PR field values."""
         counts, updates, snapshots = {}, {}, {}
         for project in dict.fromkeys(projects):
@@ -553,6 +600,10 @@ class ProjectPRs:
                 snapshots[mapping] = views.decorate(snapshot) if views else snapshot
             snapshot = snapshots[mapping]
             sections = snapshot_sections(snapshot)
+            if revisions is not None:
+                # Replacement invalidates exact action pins even if no field changed.
+                # Freshness can also lapse without a replacement.
+                revisions[project] = [[section.get('snapshot_id'), section['status']] for section in sections]
             if snapshot.get('status') in ('ok', 'stale'):
                 counts[project] = sum(len(section['items']) for section in sections)
             markers = [{'repository':section['repository'], **section['change_tracking'],
@@ -579,7 +630,8 @@ class ProjectPRs:
         if not self.enabled or mapping is None:
             return result
         key, repo = mapping
-        if not self.lock.acquire(blocking=False):
+        # Overlapping polls wait for a short read. A stuck one still fails closed.
+        if not self.lock.acquire(timeout=0.25):
             return unavailable_snapshot(self.last_good.get(key, result))
         try:
             inbox_fd = private_directory(self.inbox)

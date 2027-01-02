@@ -32,14 +32,14 @@ async function scenario(browser,base,{mobile=false,native=false}={}){
  });
  page.on('pageerror',e=>errors.push(e.message));
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,number:1,title:'Music fixture',project:'/fixture',cli:'claude',status},{id:other,number:2,title:'Other',project:'/other',cli:'claude',status:otherStatus}]};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false}]};
   return{messages};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
   if(command==='get_json'){if(fail)throw Error('Disconnected');return read(args.path);}
   if(command==='native_voices')return{voices:[{name:'Fixture native voice',lang:'en-US'}]};
   if(command==='native_speak')return new Promise(resolve=>page.evaluate(()=>window.musicPausedAtNativeSpeech=window.musicPlayers.every(p=>p.paused)).then(()=>{nativeMusicFinish=resolve;}));

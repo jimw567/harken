@@ -564,7 +564,7 @@ class RegistryHTTPTests(unittest.TestCase):
                 stamp = json.loads(export.read_text())['updated_at']
                 self.assertEqual(request('/api/models?thread=1')[0], 404)  # Numbers never route requests.
                 self.assertEqual(request('/api/thread-map')[0], 404)
-                self.assertEqual(request('/api/health')[1]['server_version'], '0.4.0')
+                self.assertEqual(request('/api/health')[1]['server_version'], '0.5.0')
                 self.assertEqual(json.loads(export.read_text())['updated_at'], stamp)
                 rows[:] = [dict(one, project='/fixture/alias')]
                 self.assertEqual(request()[1]['threads'][0]['number'], 1)

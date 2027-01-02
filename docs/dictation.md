@@ -64,7 +64,7 @@ or interrupts an agent. The composer shows a timer while recording, then
 transcription finishes, fails or is canceled, even with Settings closed.
 The transcript appends only when the original thread is still selected and
 editable; otherwise review it under Voice settings and results. No automatic
-Send action occurs. In development 0.4.0 there is no Harken scheduler or queue;
+Send action occurs. There is no Harken scheduler or queue;
 an explicit Send forwards ordinary input once even while working/running, and
 the native CLI owns when to process it. Closing settings does not stop the mic.
 
@@ -84,7 +84,8 @@ connection only. Microphone permission, selecting a provider and enabling
 [gateway readback](handsfree.md#gateway-read-back-voice) do not grant this
 permission. Uncheck the box to revoke it. Switching transcription providers,
 revoking permission or disconnecting clears the recording, results and hints.
-Reloading, reconnecting or restarting the server requires a new opt-in. Cloud
+For paid services, reloading, reconnecting or restarting the server requires a
+new opt-in. Local [hands-free continues after a lost connection](handsfree.md#lost-connection). Cloud
 requests include the `voice_instance` from the authenticated provider list.
 A different server instance rejects them before calling a provider, even
 if the gateway name, address and login credential are unchanged.

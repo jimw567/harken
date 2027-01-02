@@ -1348,14 +1348,14 @@ mod tests {
     }
     #[test]
     fn preview_versions_require_same_major_minor_and_protocol() {
-        for version in ["0.4.0", "0.4.1", "0.4.99", "0.4.2-rc.1+build.4"] {
+        for version in ["0.5.0", "0.5.1", "0.5.99", "0.5.2-rc.1+build.4"] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_ok(), "{}", version);
         }
-        for version in ["0.2.3", "0.3.0", "1.4.1", "0.1.9", "0.4", "0.4.01", "v0.4.1", "0.4.1junk", "0.4.1\n", "0.4.1-01", "0.4.1+", "0.4.18446744073709551616", ""] {
+        for version in ["0.2.3", "0.4.0", "0.4.1", "0.6.0", "1.5.1", "0.1.9", "0.5", "0.5.01", "v0.5.1", "0.5.1junk", "0.5.1\n", "0.5.1-01", "0.5.1+", "0.5.18446744073709551616", ""] {
             assert!(validate_health(&serde_json::json!({"server_version":version, "protocol_version":1})).is_err(), "{}", version);
         }
         for protocol in [serde_json::json!(null), serde_json::json!("1"), serde_json::json!(true), serde_json::json!(2)] {
-            assert!(validate_health(&serde_json::json!({"server_version":"0.4.0", "protocol_version":protocol})).is_err());
+            assert!(validate_health(&serde_json::json!({"server_version":"0.5.0", "protocol_version":protocol})).is_err());
         }
         assert!(validate_health(&serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":1})).is_ok());
         for value in [serde_json::json!({}), serde_json::json!({"server_version":"0.1.0", "protocol_version":1}), serde_json::json!({"server_version":env!("CARGO_PKG_VERSION"), "protocol_version":2})] {

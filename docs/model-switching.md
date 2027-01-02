@@ -35,7 +35,7 @@ catalog. A CLI may add built-in/account-specific choices not exposed in settings
 those cannot currently be enumerated. This is not guaranteed complete parity
 with every CLI's /model menu.
 
-In development 0.4.0, click a model only while the session is idle/done, the
+Click a model only while the session is idle/done, the
 connection is compatible and authorized, and no earlier accepted input remains
 unconfirmed. Coordinated sending is available from server startup. Ordinary prompts
 can be forwarded while working/running, but model changes cannot. A dedicated
@@ -73,6 +73,5 @@ are not yet resolved. Model changes retain identity checks, durable deduplicatio
 and residual terminal-draft races. Avoid terminal typing and other controllers.
 
 Tests use synthetic catalogs and mocked CLI calls; live switching is untested.
-Restart the development 0.4.0 server and refresh its matching UI. Native desktop
-requires a matching rebuilt 0.4.x client with model_select IPC support. Published
-0.2.3 packages are unchanged and incompatible with the 0.4.x API.
+Restart the server after upgrading and refresh its matching UI. Native desktop
+requires a matching 0.5.x client.

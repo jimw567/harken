@@ -36,7 +36,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
  },idsOf(fixtures).reverse());
  async function read(url){
   const parsed=new URL(url,base),p=parsed.pathname;calls.push({method:'GET',path:p});
-  if(p==='/api/health')return{status:'ok',server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{status:'ok',server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads'){
    const result=control.registry.listing();
    result.discovery_complete=control.discoveryComplete;
@@ -64,7 +64,7 @@ async function client(browser,base,shared,{native=false,mobile=false}={}){
   await page.exposeFunction('fixtureInvoke',async(command,args)=>{
    if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
    calls.push({command,args});
-   if(command==='app_info')return{version:'0.4.0',protocol_version:1};
+   if(command==='app_info')return{version:'0.5.0',protocol_version:1};
    if(command==='connect'){control.host=args.target;return{};}
    if(command==='disconnect')return{};
    if(command==='get_json')return read(args.path);
@@ -243,15 +243,16 @@ async function numbered(client,expected){
   await a.keyboard.press('Escape');
   await a.getByRole('menuitem',{name:'Move down',exact:true}).click();await desktop.settle();assert.equal(desktop.writes.length,beforeGuard);
   expected=idsOf(shared.listing().threads);await numbered(desktop,expected);
-  await desktop.menu(expected[0]).click();await a.keyboard.press('Escape');assert.equal(await desktop.menu(expected[0]).evaluate(node=>node===document.activeElement),true);
+  await desktop.menu(expected[0]).click();await a.keyboard.press('Escape');assert.deepEqual(await a.evaluate(()=>[document.activeElement.closest('.thread-row')?.dataset.threadId,document.activeElement.className]),[expected[0],'thread-actions']);
   // Removing a menu's source cannot recreate or move that identity.
   await desktop.menu(expected[1]).click();shared.replace(shared.listing().threads.filter(row=>row.id!==expected[1]));
   await desktop.refresh();beforeGuard=desktop.writes.length;await a.getByRole('menuitem',{name:'Move down',exact:true}).click();await desktop.settle();assert.equal(desktop.writes.length,beforeGuard);
   expected=idsOf(shared.listing().threads);await numbered(desktop,expected);
   // A drag survives unchanged polls, preserves selection, and confirms via the server.
   const beforeDrag=expected.slice(),selectedBeforeDrag=await a.evaluate(()=>selected);
-  const source=a.locator('.thread-row[data-thread-id="'+expected[1]+'"] .thread-drag'),target=a.locator('.thread-row[data-thread-id="'+expected[3]+'"]');
-  const sourceBox=await source.boundingBox(),targetBox=await target.boundingBox();
+  // Find and measure in one step: a poll between the two would replace the row.
+  const box=selector=>a.evaluate(selector=>{const {x,y}=document.querySelector(selector).getBoundingClientRect();return{x,y};},selector);
+  const sourceBox=await box('.thread-row[data-thread-id="'+expected[1]+'"] .thread-drag'),targetBox=await box('.thread-row[data-thread-id="'+expected[3]+'"]');
   await a.mouse.move(sourceBox.x+6,sourceBox.y+10);await a.mouse.down();await a.mouse.move(targetBox.x+70,targetBox.y+10,{steps:8});await desktop.refresh();await a.mouse.up();await desktop.settle();
   expected=idsOf(shared.listing().threads);assert.equal(expected[3],beforeDrag[1]);await numbered(desktop,expected);assert.equal(await a.evaluate(()=>selected),selectedBeforeDrag);
   // Existing visible history remains useful after context clear and a shared reorder.
@@ -260,7 +261,7 @@ async function numbered(client,expected){
   desktop.control.messages=[{id:'after-clear',role:'assistant',text:'Response in fresh context'}];await desktop.refresh();
   assert.match(await a.locator('#messages').innerText(),/History before clear/);assert.match(await a.locator('#messages').innerText(),/Response in fresh context/);
   // A canceled pointer gesture never sends an order mutation.
-  const canceledSource=a.locator('.thread-row[data-thread-id="'+expected[1]+'"] .thread-drag'),cancelBox=await canceledSource.boundingBox();
+  const canceledSource=a.locator('.thread-row[data-thread-id="'+expected[1]+'"] .thread-drag'),cancelBox=await box('.thread-row[data-thread-id="'+expected[1]+'"] .thread-drag');
   beforeGuard=desktop.writes.length;await a.mouse.move(cancelBox.x+6,cancelBox.y+10);await a.mouse.down();
   await canceledSource.dispatchEvent('pointercancel',{pointerId:1});await a.mouse.up();await desktop.settle();assert.equal(desktop.writes.length,beforeGuard);
   // Native connection generations reject an old response even on the same host.
@@ -286,7 +287,7 @@ async function numbered(client,expected){
   expected=idsOf(shared.listing().threads);await numbered(phone,expected);
   assert.equal(await phone.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await phone.page.evaluate(()=>document.documentElement.style.setProperty('--conversation-size','16px'));
-  assert.equal(await phone.page.locator('.thread-number').first().evaluate(node=>getComputedStyle(node).fontSize),'16px');
+  assert.equal(await phone.page.evaluate(()=>getComputedStyle(document.querySelector('.thread-number')).fontSize),'16px');
   for(const current of clients){
    assert.deepEqual(await current.localOrder(),current.initialLocalOrder,'Shared reorders must not create or rewrite local order preferences');
    assert.deepEqual(current.errors,[]);

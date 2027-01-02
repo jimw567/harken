@@ -17,14 +17,14 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{window.micOpens++;throw Error('No microphone expected');}});
  });
  function read(url){const p=new URL(url,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{threads:[{id,title:'Work fixture',project:'/fixture',cli:'claude',status},{id:other,title:'Other',project:'/other',cli:'claude',status:'idle'}]};
   if(p==='/api/submission')return{submission:null};
   if(p==='/api/dictation/providers')return{providers:[{id:'local',configured:true,local:true,has_cost:false}]};
   return{messages};
  }
  if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{
-  if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};
+  if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};
   if(command==='native_voices')return{voices:[{name:'Fixture system voice',lang:'en-US'}]};
   if(command==='native_stt_status')throw Error('Not configured');
   if(command==='get_json'){if(fail)throw Error('Fixture disconnected');return read(args.path);}
@@ -83,8 +83,11 @@ async function scenario(browser,base,{native=false,mobile=false}={}){
  await page.evaluate(id=>selectThread(id),other);await page.waitForFunction(()=>!busy);await refresh(180000);
  assert.equal((await texts()).length,stoppedCount+1,'Thread switch never speaks old status');
  await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy);await arm();
- fail=true;await refresh(30000);assert.equal((await texts()).length,stoppedCount+1,'Failed poll never says still working');assert.equal(await page.evaluate(()=>handsfree),false);
- fail=false;await refresh();
+ fail=true;await refresh(30000);assert.deepEqual((await texts()).slice(stoppedCount+1),['Connection lost'],'Failed poll never says still working');assert.equal(await page.evaluate(()=>handsfree),true);
+ await finish();await refresh(30000);await refresh(30000);assert.equal((await texts()).length,stoppedCount+2,'A continuing outage is announced once, with no work status');
+ fail=false;await refresh();assert.equal((await texts()).at(-1),'Reconnected.');await finish();
+ await refresh();await refresh(30000);assert.equal((await texts()).at(-1),working,'Work status returns after the connection');await finish();
+ await page.evaluate(()=>stopHandsfree());
  if(!native){
   await arm();await page.evaluate(()=>window.failStatusSpeech=true);
   const feedback=await page.locator('#voice-feedback').textContent();await refresh(30000);

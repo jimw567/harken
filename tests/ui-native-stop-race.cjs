@@ -22,7 +22,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'c'.repeat(64);
     let instance='b'.repeat(32), holdDiscovery=false, deliver;
     const fixture = url => {
       const endpoint = new URL(url, 'http://x').pathname;
-      if (endpoint === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+      if (endpoint === '/api/health') return {status:'ok',server_version:'0.5.0',protocol_version:1};
       if (endpoint === '/api/threads') return {voice_instance:instance,send_enabled:true,threads:[{id:thread,title:'Stop fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'}]};
       if (endpoint === '/api/submission') return {submission:null};
       if (endpoint === '/api/models') return {options:[]};
@@ -31,7 +31,7 @@ const root = path.resolve(__dirname, '../ui'), thread = 'c'.repeat(64);
       throw Error('Unexpected fixture path ' + endpoint);
     };
     await context.exposeFunction('fixtureInvoke', async (command,args) => {
-      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect' && (!args.target || !args.token)) {
         calls.push('invalid-pairing');
         throw Error('Invalid pairing fixture');

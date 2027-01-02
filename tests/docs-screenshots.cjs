@@ -127,11 +127,10 @@ const messages=[
     const button=list.locator(`[data-pr-action="merge"][aria-label$="for PR #${number}"]`);
     assert(await button.isVisible());
     assert.equal(await button.isEnabled(),state==='eligible');
-    const summary=list.getByText(`Merge: ${state} | Executor: supported`,{exact:true});
-    assert(await summary.isVisible());
+    assert.equal(await list.locator('.project-pr-readiness').count(),0);
     // The phone shows the first card; the second is below the fold.
-    if(desktop||number===42)for(const control of [summary,button]){
-     assert(await control.evaluate(node=>{
+    if(desktop||number===42){
+     assert(await button.evaluate(node=>{
       const box=node.getBoundingClientRect();
       return box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&
        node.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));

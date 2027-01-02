@@ -16,7 +16,7 @@ async function scenario(browser, base, native, mobile) {
     const parsed = new URL(url, base), p = parsed.pathname; requests.push(p);
     assert.notEqual(p, '/api/queue', 'UI must not read retired scheduling API');
     if (disconnected) throw Error('Synthetic disconnected fixture');
-    if (p === '/api/health') return {status:'ok',server_version:'0.4.0',protocol_version:1};
+    if (p === '/api/health') return {status:'ok',server_version:'0.5.0',protocol_version:1};
     // Deliberately retain old fields here to prove they cannot gate control.
     if (p === '/api/threads') return {send_enabled:enabled,...(capability === undefined ? {} : {busy_send_enabled:capability}),queue_enabled:oldQueueCapability,interrupt_enabled:false,attachments_enabled:true,allowed_skills:['/pr'],threads:[
       {id,title:'Direct fixture',project:'/fixture',server:'fixture',cli:'claude',status},
@@ -44,7 +44,7 @@ async function scenario(browser, base, native, mobile) {
   if (native) {
     await page.exposeFunction('fixtureInvoke',async (command,args) => {if(command==='native_stt_status'||command==='native_voices')throw Error('Native dictation and voices are outside this fixture');
       assert.notEqual(command,'queue_action');
-      if (command === 'app_info') return {version:'0.4.0',protocol_version:1};
+      if (command === 'app_info') return {version:'0.5.0',protocol_version:1};
       if (command === 'connect' || command === 'disconnect') return {};
       if (command === 'get_json') return read(args.path);
       if (command === 'send_prompt') return mutate('send',{thread:args.thread,request_id:args.requestId,text:args.text,...(args.attachmentIds ? {attachment_ids:args.attachmentIds} : {})});

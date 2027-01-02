@@ -18,7 +18,7 @@ one-shot reminder counts too; the short label does not prove recurring work.
 observation can say verified. When it ages, a tool runs, a turn is interrupted,
 or a read fails, last-known pending work remains visible with the explanation
 "Last known active; current scheduler status is unverified." An unknown scheduler
-response must not turn a sleeping five-minute loop into idle/quiet. Independent
+response must not turn a sleeping five-minute loop into done/idle/quiet. Independent
 UI timing downgrades verification even if listings fail, reorder preserves DOM,
 or the page resumes from the background.
 

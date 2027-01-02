@@ -20,14 +20,14 @@ challenged. Extend this table when a new workflow ships.
 | Read a conversation during refresh | No jump even for a single frame at the bottom or while reading older text; no idle space above the composer | `ui-mobile-voice-flow.cjs`, `ui-thread-scroll.cjs` | Safari browser chrome, keyboard and touch scrolling |
 | Dictate with Settings closed | Stop and time limit both show progress while waiting. Cancel clears it, preserves the draft and ignores late text. No implicit send | `ui-mobile-voice-flow.cjs`, `ui-dictation.cjs`, `ui-recording-limit.cjs` | Real mic permissions, stop timing and recognition |
 | Edit and send dictated text | Exactly one edited prompt reaches the intended thread. Response, readback and next readiness appear in order | `ui-mobile-voice-flow.cjs`, `ui-send.cjs`, `ui-voice-turns.cjs` | Spoken output, echo and actual delivery |
-| Use hands-free and readback | Capture pauses during readback; explicit voice command, stop, recovery and visual readiness work without repeated optional-cue warnings | `ui-handsfree.cjs`, `ui-voice-stop.cjs`, `ui-work-status.cjs`, `ui-ios-readback.cjs` | Real silence, noise, interruptions and blocked audio |
+| Use hands-free and readback | Capture pauses during readback; explicit voice command, stop, recovery and visual readiness work without repeated optional-cue warnings | `ui-handsfree.cjs`, `ui-voice-reconnect.cjs`, `ui-voice-stop.cjs`, `ui-work-status.cjs`, `ui-ios-readback.cjs` | Real silence, noise, interruptions and blocked audio |
 | Choose a voice provider | No silent paid fallback; dictation and readback require separate consent. Expected local model survives restart | `test_dictation.py`, `ui-gateway-readback.cjs`, `test_local_voice_check.py` | Run the speech checks below; no paid calls in CI |
-| Switch, name and monitor threads | Preserve order, selection, unread state, names and work across updates. Distinguish a backend restart from a host reboot for loop state | `ui-thread-order.cjs`, `ui-thread-names.cjs`, `ui-thread-activity.cjs`, `ui-loop-status.cjs`, `test_loop_status.py`, `ui-work-status.cjs` | Two clients sharing state and real idle transitions |
+| Switch, name and monitor threads | Preserve order, selection, unread state, names and work across updates. Distinguish a backend restart from a host reboot for loop state | `ui-thread-order.cjs`, `ui-sidebar-focus.cjs`, `ui-thread-names.cjs`, `ui-thread-activity.cjs`, `ui-loop-status.cjs`, `test_loop_status.py`, `ui-work-status.cjs` | Two clients sharing state and real idle transitions |
 | Search and revisit history | Correct conversation, selection and result survive navigation; retention and compaction respect boundaries | `ui-search.cjs`, `ui-history.cjs`, `ui-retention.cjs`, `ui-compaction-origins.cjs` | Large real histories and mobile back navigation |
 | Compose, attach, send, stop | Draft and attachments stay on the correct thread; rejected or ambiguous sends do not replay; stop targets the intended work | `ui-screenshots.cjs`, `ui-send-rejections.cjs`, `test_submission.py`, `ui-agent-stop.cjs`, `ui-queue.cjs` | Real agent busy state, permissions and reconnect |
 | Use shortcuts, commands, models and relay | Actions render once, commands respect capabilities, model changes settle on the intended thread | `ui-command-events.cjs`, `ui-skills.cjs`, `ui-model-settlement.cjs`, `ui-input-relay.cjs`, `ui-codex-structured.cjs` | Installed CLI versions and hook integration |
 | Read output, files and code | Links, formatted content, copy, status and read-only source display use the correct context. Unrelated directory activity does not block file access | `ui-display-text.cjs`, `ui-copy-selection.cjs`, `ui-response-status.cjs`, `ui-code-viewer.cjs`, `ui-project-files.cjs`, `test_code_viewer.py` | Real selection handles, clipboard and producer data |
-| Review project and PR updates | Refresh and reload agree on valid actions in long conversations. Check ownership, review history and mobile return position. Scroll, cancel, then confirm a different PR with its identity visible. Check conflicting resolution evidence, pinned resolution SHA and exclusion of authorizations from composer recall | `ui-connector-updates.cjs`, `ui-project-prs.cjs`, `ui-pr-confirmation.cjs`, `ui-review-history.cjs`, `ui-iphone-pr-return.cjs`, `ui-merge-pr.cjs`, `ui-resolve-comments.cjs`, `test_connectors.py`, `test_review_origins.py`, `ui-review-completion.cjs` | Authorized producer integration; do not mutate real PRs for a smoke test |
+| Review project and PR updates | Refresh and reload agree on valid actions in long conversations. Check ownership, review history and mobile return position. Scroll, cancel, then confirm a different PR with its identity visible. Check conflicting resolution evidence, no commit hash in a resolution request and exclusion of authorizations from composer recall | `ui-connector-updates.cjs`, `ui-project-prs.cjs`, `ui-pr-confirmation.cjs`, `ui-review-history.cjs`, `ui-iphone-pr-return.cjs`, `ui-merge-pr.cjs`, `ui-resolve-comments.cjs`, `test_connectors.py`, `test_review_origins.py`, `ui-review-completion.cjs` | Authorized producer integration; do not mutate real PRs for a smoke test |
 | Adjust settings, audio and panels | Preferences, keyboard focus and layout persist; music yields to voice | `ui-settings.cjs`, `ui-panel-persistence.cjs`, `ui-mobile-focus.cjs`, `ui-server-music.cjs`, `ui-music-handsfree.cjs` | Device audio routing, orientation and power management |
 | Use native desktop | Pairing, version compatibility, native voice events and stop races respect the same boundaries | `ui-versions.cjs`, `ui-native-voice.cjs`, `ui-native-stop-race.cjs` | Install and exercise each shipping build on its actual platform |
 
@@ -66,17 +66,42 @@ checkout root, without a browser executable override:
 ```sh
 set -eu
 unset CHROME_BIN
+HARKEN_BROWSER=chromium node tests/ui-proceed.cjs
+HARKEN_BROWSER=webkit node tests/ui-proceed.cjs
+HARKEN_BROWSER=chromium node tests/ui-restart-action.cjs
+HARKEN_BROWSER=chromium node tests/ui-sidebar-focus.cjs
+HARKEN_BROWSER=webkit node tests/ui-restart-action.cjs
+HARKEN_BROWSER=webkit node tests/ui-sidebar-focus.cjs
+HARKEN_BROWSER=chromium node tests/ui-raise-pr.cjs
+HARKEN_BROWSER=webkit node tests/ui-raise-pr.cjs
+HARKEN_BROWSER=chromium node tests/ui-silent-turn.cjs
+HARKEN_BROWSER=webkit node tests/ui-silent-turn.cjs
+HARKEN_BROWSER=chromium node tests/ui-thread-window.cjs
+HARKEN_BROWSER=webkit node tests/ui-thread-window.cjs
+HARKEN_BROWSER=chromium node tests/ui-voice-reconnect.cjs
+HARKEN_BROWSER=webkit node tests/ui-voice-reconnect.cjs
 HARKEN_BROWSER=chromium node tests/ui-mobile-voice-flow.cjs
 HARKEN_BROWSER=webkit node tests/ui-mobile-voice-flow.cjs
 HARKEN_BROWSER=chromium node tests/ui-recording-limit.cjs
 HARKEN_BROWSER=webkit node tests/ui-recording-limit.cjs
+HARKEN_BROWSER=chromium node tests/ui-pr-next-step.cjs
+HARKEN_BROWSER=webkit node tests/ui-pr-next-step.cjs
+HARKEN_BROWSER=chromium node tests/ui-pr-revalidation.cjs
+HARKEN_BROWSER=webkit node tests/ui-pr-revalidation.cjs
+HARKEN_BROWSER=chromium node tests/ui-pr-prompts.cjs
+HARKEN_BROWSER=webkit node tests/ui-pr-prompts.cjs
 HARKEN_BROWSER=chromium node tests/ui-pr-confirmation.cjs
 HARKEN_BROWSER=webkit node tests/ui-pr-confirmation.cjs
+HARKEN_BROWSER=chromium node tests/ui-composer-arrows.cjs
+HARKEN_BROWSER=webkit node tests/ui-composer-arrows.cjs
+HARKEN_BROWSER=chromium node tests/ui-prompt-tint.cjs
+HARKEN_BROWSER=webkit node tests/ui-prompt-tint.cjs
 node tests/ui-iphone-send.cjs  # runs both engines
 ```
 
 Require a PASS for each suite at all three widths (320, 390 and 430 CSS pixels)
-in both engines. Check stalled audio startup, cancellation, late resumption and
+in both engines. `ui-voice-reconnect.cjs` runs its two main cases at all three
+widths and its other cases at 390. Check stalled audio startup, cancellation, late resumption and
 interruption independently of the normal voice flow. Also run the default
 recording-limit suite for desktop and simulated native coverage.
 

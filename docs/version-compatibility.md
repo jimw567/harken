@@ -2,19 +2,24 @@
 
 **Hands-free. Adapt. Relax. Kindle. Execute. Next.**
 
-This checkout is development **0.4.0**, a breaking API change. The desktop/native
-client, bundled web UI, and server must all be from the **0.4.x** release line
+This checkout is Harken **0.5.0**. The desktop/native
+client, bundled web UI, and server must all be from the **0.5.x** release line
 and report protocol version 1. Patch differences within that line may be
-compatible, for example 0.4.0 and 0.4.1. Components from older release lines are
-incompatible with 0.4.x even if they also report protocol 1. Settings > About shows each
+compatible, for example 0.5.0 and 0.5.1. Components from older release lines are
+incompatible with 0.5.x even if they also report protocol 1. Settings > About shows each
 component's exact identity.
 
-The public **0.2.3** wheel and Windows installer remain old and unmodified. The
-existing [published release](https://github.com/jimw567/harken/releases/tag/v0.2.3)
-and download URLs still refer to 0.2.3, not development 0.4.0. No 0.4.0 release
-asset is implied. To use the development architecture, install/build from the
-current checkout and rebuild the native client; refreshing an old desktop UI
-alone cannot update its compiled bridge.
+Published packages are on the [releases page](https://github.com/jimw567/harken/releases).
+Use a server and desktop app from the same release line. Refreshing an old
+desktop UI alone cannot update its compiled bridge.
+
+## 0.4.x to 0.5.x
+
+0.5.0 adds [contextual action buttons](follow-up-actions.md). Each uses a request
+ID derived from the exact answer it follows, and the server accepts such an ID
+only for its own fixed prompt. A 0.4.x server would treat it as an ordinary
+message, so mixed versions are blocked. The protocol number is unchanged.
+Restart with the same state directory; no migration step or new option is needed.
 
 ## Private Socket Migration
 
@@ -31,15 +36,14 @@ Older observations about working/running input do not establish socket compatibi
 Every server startup requires an explicit `--state-dir` pointing to private
 durable host-local storage outside HOME and temporary cleanup, owned by the
 server account with mode `0700`. There is no implicit state directory, separate
-sending switch, or read-only server mode. This startup/API change requires the
-0.4.x release line across UI/server/native components. Reuse the same state
-directory and journal across restarts; losing it loses durable duplicate
-protection. Session authorization, identity checks, client compatibility, and
+sending switch, or read-only server mode. This requirement first applied in
+0.4.0. Reuse the same state directory and journal across restarts; losing it
+loses durable duplicate protection. Session authorization, identity checks, client compatibility, and
 durable at-most-once dispatch safeguards remain mandatory.
 
 ## Breaking Queue Removal
 
-Development 0.4.0 forwards ordinary prompts and screenshot references once to the
+Since 0.4.0, Harken forwards ordinary prompts and screenshot references once to the
 same CLI even while working/running. The native CLI owns input handling. The
 Harken scheduler/UI is gone: authenticated GET/POST `/api/queue` return HTTP
 410 Gone, and native `queue_action` is removed. There is no compatibility shim

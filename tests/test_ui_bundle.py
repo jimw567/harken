@@ -108,7 +108,7 @@ class UIBundleTests(unittest.TestCase):
         health = self.health(handler)
         revision = health['ui_bundle_revision']
         self.assertRegex(revision, r'^[a-f0-9]{64}$')
-        self.assertEqual(health['server_version'], '0.4.0')
+        self.assertEqual(health['server_version'], '0.5.0')
         self.assertEqual(health['protocol_version'], 1)
         _, _, index = self.request(handler, '/')
         parsed = IndexAssets(index.decode())

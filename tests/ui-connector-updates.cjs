@@ -16,7 +16,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
    ...(legacy?{}:{field_versions:fields,handled_version:handled.get(number)||0,updated_fields:Object.keys(fields).filter(key=>fields[key]>(handled.get(number)||0))})}))});
  page.on('pageerror',e=>errors.push(e.message));
  function read(endpoint){const p=new URL(endpoint,base).pathname;
-  if(p==='/api/health')return{server_version:'0.4.0',protocol_version:1};
+  if(p==='/api/health')return{server_version:'0.5.0',protocol_version:1};
   if(p==='/api/threads')return{project_prs_enabled:true,project_pr_counts:{'/fixture':2,'/other':2},project_pr_updates:legacy?{}:Object.fromEntries(['/fixture','/other'].map(project=>[project,{repository:repo,generation,version,unseen:unseen()}])),threads:[{id,title:'Connector fixture',project:'/fixture',server:'fixture',cli:'claude',status:'idle'},{id:other,title:'Other',project:'/other',server:'fixture',cli:'claude',status:'idle'}]};
   if(p==='/api/project-prs')return snapshot();if(p==='/api/submission')return{submission};if(p==='/api/dictation/providers')return{providers:[]};return{messages:[]};
  }
@@ -26,7 +26,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
   if(ackFails||payload.version!==version||payload.snapshot_id!==snapshotId||stale)throw Error('Snapshot changed or ack unavailable');handled.set(payload.number,Math.max(handled.get(payload.number)||0,payload.version));
   return{ack_policy:'action',repository:repo,change_tracking:{generation,version},number:payload.number,handled_version:handled.get(payload.number),update_unseen:unseen()};
  }
- if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.4.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});if(command==='project_prs_seen')return ack(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
+ if(native){await page.exposeFunction('fixtureInvoke',async(command,args)=>{if(command==='native_stt_status'||command==='native_voices')throw Error('Outside fixture');if(command==='app_info')return{version:'0.5.0',protocol_version:1};if(command==='connect')return{};if(command==='get_json')return read(args.path);if(command==='send_prompt')return send({thread:args.thread,request_id:args.requestId,text:args.text,...(args.prAction?{pr_action:args.prAction}:{})});if(command==='project_prs_seen')return ack(args.payload);throw Error('Unexpected mutation '+command);});await page.addInitScript(()=>window.__TAURI__={core:{invoke:(command,args)=>window.fixtureInvoke(command,args)}});}
  await page.route('**/api/**',async route=>{const req=route.request(),p=new URL(req.url()).pathname;if(req.method()==='GET')return route.fulfill({json:read(req.url())});if(p==='/api/send'){try{return route.fulfill({json:await send(req.postDataJSON())});}catch{return route.abort();}}assert.equal(p,'/api/project-prs/action','View acknowledgment endpoint is never called');try{return route.fulfill({json:ack(req.postDataJSON())});}catch{return route.fulfill({status:409,json:{error:'Snapshot changed'}});}});
  await page.goto(base+'/#token=fixture');if(native){await page.locator('#ssh-target').fill('fixture.example');await page.locator('#server-token').fill('fixture');await page.locator('#connect-button').click();}
  await page.waitForFunction(()=>threads.length&&!busy);await page.evaluate(id=>selectThread(id),id);await page.waitForFunction(()=>!busy&&statusReady.has(selected));
@@ -50,7 +50,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  await page.locator('#prompt').fill('Preserve unsent draft');await open();assert.equal(await highlights(42).count(),3);assert.equal(await highlights(43).count(),3);assert.equal(acks.length,0,'Opening is not an action');
  assert.equal(await button.evaluate(node=>getComputedStyle(node).color),'rgb(255, 230, 0)');assert.equal(await page.locator('.project-update-dot').count(),0);
  assert.deepEqual(await sidebarCounts.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['true','true'],'All project mappings for this repository show pending work');
- for(let column=0;column<10;column++)assert.equal(await row(42).locator('td').nth(column).locator('.project-field-updated').count(),[5,6,7].includes(column)?1:0);
+ assert.deepEqual(await row(42).locator('td').evaluateAll(cells=>cells.map(c=>c.querySelectorAll('.project-field-updated').length)),[0,0,0,0,0,1,1,1,0]);
  await refreshPanel();await refreshCore();await page.evaluate(()=>{document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('focus'));});
  assert.equal(acks.length,0);assert.equal(await highlights(42).count(),3,'Refresh/focus/polling never clear highlights');
  await page.locator('#project-prs-close').click();await open();assert.equal(acks.length,0,'Reopening never acknowledges');
@@ -84,7 +84,7 @@ async function scenario(browser,base,{native=false,width=1280}={}){
  assert.equal(await button.getAttribute('data-updated'),'false');assert.deepEqual(await sidebarCounts.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['false','false']);
  assert.equal(await row(42).locator('[data-label=Review]').textContent(),'changes 0/1','Harken does not reinterpret labels to override the producer');
  attention=['my_review'];await refreshCore();await refreshPanel();
- assert.equal(await highlights(42).count(),1);assert.equal(await row(42).locator('[data-label="My Review"] .project-field-updated').count(),1);
+ assert.equal(await highlights(42).count(),1);assert.equal(await row(42).locator('[data-label="Next Step"] .project-field-updated').count(),1);
  assert.equal(await button.getAttribute('data-updated'),'true');assert.deepEqual(await sidebarCounts.evaluateAll(nodes=>nodes.map(n=>n.dataset.updated)),['true','true']);
  attention=[];await refreshCore();await refreshPanel();assert.equal(await highlights(42).count(),0);
  attention=undefined;await refreshCore();await refreshPanel();assert.equal(await highlights(42).count(),3,'Legacy unknown attention keeps existing highlights');

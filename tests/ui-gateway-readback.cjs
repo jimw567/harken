@@ -27,7 +27,7 @@ const assert = require('node:assert/strict'), http = require('node:http'), fs = 
  const gateway={id:'gateway',name:'Test gateway',configured:true,local:false,has_cost:true,handsfree:true,speech:true,voice:'alloy',voices:['alloy','coral'],model:'fixture'};
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url());
-  if (url.pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.4.0',protocol_version:1}});
+  if (url.pathname === '/api/health') return route.fulfill({json:{status:'ok',mode:'read-only',server_version:'0.5.0',protocol_version:1}});
   if (url.pathname === '/api/speech') { speech.push(req.postDataJSON()); await speechResponse; return route.fulfill({status:503,json:{error:'gateway down'}}); }
   if (url.pathname === '/api/dictation') { clips.push(req.postDataJSON()); return route.fulfill({json:{provider:clips.at(-1).provider,model:'fixture',text:'Synthetic phrase'}}); }
   if(url.pathname==='/api/dictation/providers'){
