@@ -92,6 +92,8 @@ not come. Listening resumes in 10 minutes."** This does not mean that nothing is
 running: it only sees the current turn, background shells and loops of Claude
 sessions. If no reply comes within 10 minutes, or within a minute after the work
 it saw has ended, Harken says **"No reply yet"** and listens again.
+The fixed mishearings `ask listening`, `paws listening` and `pose listening`,
+with or without `the`, also pause when spoken on their own.
 The screen stays awake during the pause. Confirmations use local speech only, with
 visible fallback when speech is unavailable. These acknowledgments apply only
 to exact standalone commands, never words mentioned inside a longer prompt.

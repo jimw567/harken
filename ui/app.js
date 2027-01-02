@@ -7989,11 +7989,13 @@ $('handsfree').onclick = () => {
 // Observed mishearings of "over and out". Only fixed phrases that nobody would
 // dictate on purpose belong here; other near misses must not send.
 const MISHEARD_SEND = ['oberand out', 'o-brand out', 'o brand out', 'over and now'];
+// The same for "pause listening", whose first word is easily clipped.
+const MISHEARD_PAUSE = /^(?:pause|ask|paws|pose) (?:the )?listening$/;
 function normalizeVoiceCommand(text) {
   // Ignore only case, horizontal spacing and trailing punctuation. No wake
   // prefixes, embedded sentences, spelling guesses or fuzzy matches.
   const command = text.trim().toLowerCase().replace(/[.,!?;:]+$/g, '').trim().replace(/[ \t]+/g, ' ');
-  return MISHEARD_SEND.includes(command) ? 'over and out' : command;
+  return MISHEARD_SEND.includes(command) ? 'over and out' : MISHEARD_PAUSE.test(command) ? 'pause listening' : command;
 }
 function isProceedCommand(text) { return /^proceed\.?$/i.test(text.trim()); }
 function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
@@ -8004,7 +8006,7 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
     voiceResult('Heard: "stop listening". Hands-free OFF.');
     acknowledgeVoiceCommand('stopped');return;
   }
-  if (['pause listening', 'pause the listening'].includes(command)) {
+  if (command === 'pause listening') {
     voicePaused = {reply:latestVoiceReply(), since:Date.now(), work:voiceWorkSeen(), idleSince:null};
     voiceResult('Heard: "pause listening". Tap the hands-free button to resume sooner. Draft unchanged.');
     acknowledgeVoiceCommand('paused');return;
@@ -8013,7 +8015,7 @@ function voiceTranscript(text, epoch, target, proceed = null, revision = null) {
   if (blocked) { voiceResult(blocked + ' Nothing queued; draft unchanged.'); return; }
   const phrases = text.toLowerCase().split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
   const repeated = phrases.some((phrase, i) => phrase === phrases[i + 1] && phrase === phrases[i + 2]);
-  const controlPhrase = /\b(?:over[ \t]+and[ \t]+(?:out|now)|oberand[ \t]+out|o[ \t-]+brand[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|pause[ \t]+(?:the[ \t]+)?listening|discard|proceed)\b/g;
+  const controlPhrase = /\b(?:over[ \t]+and[ \t]+(?:out|now)|oberand[ \t]+out|o[ \t-]+brand[ \t]+out|submit[ \t]+message|summit[ \t]+message|stop[ \t]+listening|(?:pause|ask|paws|pose)[ \t]+(?:the[ \t]+)?listening|discard|proceed)\b/g;
   const lower = text.toLowerCase();
   // Mentioning several commands in prose is not an ambiguous command. Pause
   // only a control-only sequence such as "over and out. over and out".

@@ -462,6 +462,18 @@ const cases = {
     assert.equal(await h.draft.inputValue(), 'Keep this\nPlease pause listening now', 'Words inside a sentence are not a command');
     assert.equal(await h.page.evaluate(() => fixture.sends.length), 0);
   },
+  async 'misheard pause listening'(h) {
+    const PAUSED = 'Paused until the next reply';
+    await h.set({shells:1}); await h.draft.fill('Keep this'); await h.start(); await h.polls();
+    for (const phrase of ['Ask Listening', 'Paws listening.', 'pose the listening']) {
+      await h.mark(); await h.phrase(phrase); await h.says(PAUSED); await h.polls(); await h.paused();
+      assert.equal(await h.draft.inputValue(), 'Keep this', phrase + ' must not enter the draft');
+      await h.hf.tap(); await h.recording();
+    }
+    await h.phrase('Ask listening users what they hear'); await h.recording();
+    assert.equal(await h.draft.inputValue(), 'Keep this\nAsk listening users what they hear', 'Words inside a sentence are not a command');
+    assert.equal(await h.page.evaluate(() => fixture.sends.length), 0);
+  },
   async 'pause listening ends without a reply'(h) {
     const UNSURE = 'Paused. A reply may not come. Listening resumes in 10 minutes.', PAUSED = 'Paused until the next reply';
     // No sign of work: say so, and listen again after ten minutes, not sooner.
